@@ -109,10 +109,72 @@ pub struct TerminalPane {
     origin: gpui_kit::Point<Pixels>,
     dragging: bool,
     pub title: Option<String>,
+    /// Process id of the shell (for its working directory).
+    pid: u32,
     /// IME composition (uncommitted) text, shown inline at the cursor.
     marked: Option<String>,
     /// Caret inside the marked text (UTF-16 offsets into it).
     marked_sel: Range<usize>,
+}
+
+/// Working directory of a pane's shell. The PTY's child may be `login` (setuid, its cwd
+/// is not readable) which runs the shell as its child: follow the first child while
+/// the process itself has no readable cwd.
+pub fn shell_cwd(pid: u32) -> Option<std::path::PathBuf> {
+    let mut pid = pid;
+    for _ in 0..4 {
+        if let Some(p) = pid_cwd(pid) {
+            return Some(p);
+        }
+        pid = first_child(pid)?;
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn first_child(pid: u32) -> Option<u32> {
+    let mut buf = [0 as libc::pid_t; 16];
+    // SAFETY: the buffer is valid for the stated size.
+    let n = unsafe {
+        libc::proc_listchildpids(pid as libc::pid_t, buf.as_mut_ptr() as *mut libc::c_void, std::mem::size_of_val(&buf) as libc::c_int)
+    };
+    (n > 0).then(|| buf[0] as u32).filter(|c| *c > 0)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn first_child(_pid: u32) -> Option<u32> {
+    None
+}
+
+/// Working directory of process `pid` (macOS: `proc_pidinfo`; elsewhere None).
+#[cfg(target_os = "macos")]
+pub fn pid_cwd(pid: u32) -> Option<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    // SAFETY: plain C struct of integers/bytes, filled by proc_pidinfo; the path is read
+    // as bytes within the struct up to the first NUL.
+    unsafe {
+        let mut info: libc::proc_vnodepathinfo = std::mem::zeroed();
+        let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
+        let n = libc::proc_pidinfo(
+            pid as libc::c_int,
+            libc::PROC_PIDVNODEPATHINFO,
+            0,
+            &mut info as *mut _ as *mut libc::c_void,
+            size,
+        );
+        if n < size {
+            return None;
+        }
+        let p = info.pvi_cdir.vip_path.as_ptr() as *const u8;
+        let bytes = std::slice::from_raw_parts(p, std::mem::size_of_val(&info.pvi_cdir.vip_path));
+        let end = bytes.iter().position(|&b| b == 0)?;
+        (end > 0).then(|| std::path::PathBuf::from(std::ffi::OsStr::from_bytes(&bytes[..end])))
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn pid_cwd(_pid: u32) -> Option<std::path::PathBuf> {
+    None
 }
 
 /// Terminal cell width of a char (2 for East Asian wide / fullwidth, else 1).
@@ -183,7 +245,7 @@ impl TerminalPane {
                 .shell
                 .clone()
                 .map(|p| tty::Shell::new(p, cfg.terminal.args.clone())),
-            working_directory: cwd.or_else(|| cfg.terminal.working_directory.clone()),
+            working_directory: crate::session::effective_cwd(cwd.as_deref(), cfg.terminal.working_directory.as_deref()),
             env: {
                 // terminal.env + MINIMAL_TERMINAL_IPC/PANE, PATH with mt-edit's directory, EDITOR/VISUAL.
                 let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()));
@@ -208,6 +270,7 @@ impl TerminalPane {
             cell_height: 1,
         };
         let pty = tty::new(&options, window_size, 0).expect("failed to spawn pty");
+        let pid = pty.child().id();
         let event_loop =
             EventLoop::new(term.clone(), listener, pty, false, false).expect("event loop");
         let sender = event_loop.channel();
@@ -254,6 +317,7 @@ impl TerminalPane {
             origin: Default::default(),
             dragging: false,
             title: None,
+            pid,
             marked: None,
             marked_sel: 0..0,
         }
@@ -283,6 +347,11 @@ impl TerminalPane {
         }));
         cx.emit(PaneEvent::Changed);
         cx.notify();
+    }
+
+    /// Current working directory of the shell (None when it cannot be determined).
+    pub fn cwd(&self) -> Option<std::path::PathBuf> {
+        shell_cwd(self.pid)
     }
 
     /// Terminate the PTY / shell of this pane.
@@ -767,3 +836,20 @@ impl Render for TerminalPane {
     }
 }
 
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pid_cwd_reports_the_working_directory_of_a_process() {
+        let me = pid_cwd(std::process::id()).expect("own cwd");
+        assert_eq!(me.canonicalize().unwrap(), std::env::current_dir().unwrap().canonicalize().unwrap());
+        // a child started in another directory
+        let mut child = std::process::Command::new("sleep").arg("5").current_dir("/tmp").spawn().unwrap();
+        let got = pid_cwd(child.id());
+        let _ = child.kill();
+        assert_eq!(got.map(|p| p.canonicalize().unwrap()), Some(std::path::PathBuf::from("/tmp").canonicalize().unwrap()));
+        assert_eq!(pid_cwd(u32::MAX - 1), None);
+    }
+}

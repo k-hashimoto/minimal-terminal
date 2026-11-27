@@ -529,6 +529,98 @@ impl Buffer {
         self.insert_text(&" ".repeat(tab - col % tab));
     }
 
+    /// The selection covers a line break (Tab then indents lines instead of replacing it).
+    pub fn selection_spans_lines(&self) -> bool {
+        let r = self.sel_range();
+        self.line_col(r.start).0 != self.line_col(r.end).0
+    }
+
+    /// Indent every line touched by the selection (blank lines are left alone) as ONE
+    /// undo group; the selection is kept. A selection ending at column 0 does not
+    /// include that last line. Returns whether anything changed.
+    pub fn indent_lines(&mut self, tab: usize, spaces: bool) -> bool {
+        let unit = if spaces { " ".repeat(tab) } else { "\t".to_string() };
+        self.transform_lines(|line| if line.is_empty() { (0, String::new()) } else { (0, unit.clone()) })
+    }
+
+    /// Shift+Tab: remove one indent level from each line touched by the selection
+    /// (the cursor line without a selection): a tab character, or up to `tab`
+    /// leading spaces. One undo group; the selection is kept.
+    pub fn outdent_lines(&mut self, tab: usize) -> bool {
+        self.transform_lines(|line| {
+            let n = match line.chars().next() {
+                Some('\t') => 1,
+                _ => line.chars().take(tab).take_while(|c| *c == ' ').count(),
+            };
+            (n, String::new())
+        })
+    }
+
+    /// For each selected line, `f(line text)` = (leading chars to remove, text to insert
+    /// at the line start). All edits form one undo group.
+    fn transform_lines(&mut self, f: impl Fn(&str) -> (usize, String)) -> bool {
+        let sel = self.sel_range();
+        let (l0, _) = self.line_col(sel.start);
+        let (mut l1, c1) = self.line_col(sel.end);
+        if l1 > l0 && c1 == 0 {
+            l1 -= 1;
+        }
+        // (position, removed text, inserted text) in ascending order.
+        let mut edits: Vec<(usize, String, String)> = Vec::new();
+        for l in l0..=l1 {
+            let text = self.line_text(l);
+            let (n, ins) = f(&text);
+            if n == 0 && ins.is_empty() {
+                continue;
+            }
+            edits.push((self.line_start(l), text.chars().take(n).collect(), ins));
+        }
+        if edits.is_empty() {
+            return false;
+        }
+        let before = (self.anchor, self.cursor);
+        // Where a position ends up once all edits are applied.
+        let map = |x: usize| -> usize {
+            let mut y = x as isize;
+            for (p, rem, ins) in &edits {
+                let (p, r, i) = (*p, rem.chars().count(), ins.chars().count());
+                if x > p {
+                    y += if x >= p + r { i as isize - r as isize } else { (p + i) as isize - x as isize };
+                }
+            }
+            y as usize
+        };
+        let after = (map(self.anchor), map(self.cursor));
+        let mut group = Vec::with_capacity(edits.len());
+        for (p, rem, ins) in edits.into_iter().rev() {
+            self.splice(p, &rem, &ins);
+            group.push(Edit { pos: p, removed: rem, inserted: ins });
+        }
+        self.anchor = after.0;
+        self.cursor = after.1;
+        self.desired = None;
+        self.redo.clear();
+        if self.save_point.is_some_and(|s| s > self.undo.len()) {
+            self.save_point = None;
+        }
+        self.undo.push(Group { edits: group, before, after });
+        self.last = None;
+        true
+    }
+
+    /// Replace the whole content with `new`'s (an external change was loaded). The
+    /// cursor stays at the same line/column as far as it still exists; the undo
+    /// history is dropped and the buffer counts as saved.
+    pub fn reload_from(&mut self, new: Buffer) {
+        let (line, col) = self.line_col(self.cursor);
+        let revision = self.revision + 1;
+        *self = new;
+        self.revision = revision;
+        let l = line.min(self.line_count() - 1);
+        let pos = self.line_start(l) + col.min(self.line_len(l));
+        self.set_cursor(pos, false);
+    }
+
     pub fn backspace(&mut self) {
         if self.has_selection() {
             self.delete_selection();
@@ -1104,5 +1196,96 @@ mod tests {
         assert_eq!(s[0], Seg { col: 0, cols: 2, text: "日".into(), key: 0 });
         assert_eq!(s[1].text, "a");
         assert_eq!(segments("\u{1}x", 4, 0, 9)[0].text, "·x");
+    }
+
+    // --- block indent / outdent ---------------------------------------------
+
+    #[test]
+    fn indent_selected_lines_keeps_selection_and_is_one_undo_group() {
+        let mut b = buf("aa\nbb\n\ncc\ndd");
+        b.select(1, 9); // from inside "aa" to the end of "cc"
+        assert!(b.selection_spans_lines());
+        assert!(b.indent_lines(4, true));
+        assert_eq!(b.text(), "    aa\n    bb\n\n    cc\ndd", "blank line untouched");
+        // selection still covers the same text
+        assert_eq!(b.selected_text().unwrap(), "a\n    bb\n\n    cc");
+        assert!(b.undo());
+        assert_eq!(b.text(), "aa\nbb\n\ncc\ndd");
+        assert_eq!(b.sel_range(), 1..9, "selection restored by undo");
+        assert!(!b.undo(), "a single group");
+        assert!(b.redo());
+        assert_eq!(b.text(), "    aa\n    bb\n\n    cc\ndd");
+        assert!(!b.redo());
+    }
+
+    #[test]
+    fn indent_with_tabs_and_selection_ending_at_column_zero() {
+        let mut b = buf("a\nb\nc");
+        b.select(0, 4); // "a\nb\n" ends at the start of line 3
+        assert!(b.indent_lines(4, false));
+        assert_eq!(b.text(), "\ta\n\tb\nc", "the line the selection only touches at col 0 is skipped");
+        assert_eq!(b.sel_range(), 0..6);
+    }
+
+    #[test]
+    fn outdent_cursor_line_spaces_tab_and_partial() {
+        let mut b = buf("        x\n  y\n\tz\nw");
+        b.set_cursor(9, false); // end of line 0 ("        x"), col 9
+        assert!(b.outdent_lines(4));
+        assert_eq!(b.line_text(0), "    x");
+        assert_eq!(b.cursor(), 5, "cursor moves with the text");
+        // fewer spaces than a level: remove what is there
+        b.set_cursor(b.line_start(1) + 2, false);
+        assert!(b.outdent_lines(4));
+        assert_eq!(b.line_text(1), "y");
+        assert_eq!(b.cursor(), b.line_start(1));
+        // a tab character is one level
+        b.set_cursor(b.line_start(2), false);
+        assert!(b.outdent_lines(4));
+        assert_eq!(b.line_text(2), "z");
+        // nothing to remove: no change, no undo group
+        b.set_cursor(b.line_start(3), false);
+        let depth = b.undo.len();
+        assert!(!b.outdent_lines(4));
+        assert_eq!(b.undo.len(), depth);
+    }
+
+    #[test]
+    fn outdent_multi_line_selection_is_one_group_and_keeps_selection() {
+        let mut b = buf("    a\n  b\n\tc\nd");
+        b.select(2, b.line_start(3) + 1);
+        assert!(b.outdent_lines(4));
+        assert_eq!(b.text(), "a\nb\nc\nd");
+        assert_eq!(b.sel_range(), 0..b.line_start(3) + 1);
+        assert!(b.undo());
+        assert_eq!(b.text(), "    a\n  b\n\tc\nd");
+        assert!(!b.undo());
+    }
+
+    #[test]
+    fn indent_makes_dirty_and_undo_returns_to_saved() {
+        let mut b = buf("a\nb");
+        b.select_all();
+        b.indent_lines(2, true);
+        assert!(b.is_dirty());
+        b.undo();
+        assert!(!b.is_dirty());
+    }
+
+    #[test]
+    fn reload_keeps_cursor_line_and_column_when_possible() {
+        let mut b = buf("one\ntwo\nthree");
+        b.set_cursor(b.line_start(2) + 3, false);
+        b.insert_text("!");
+        assert!(b.is_dirty());
+        let rev = b.revision();
+        b.reload_from(buf("1\n2\nthree plus\nfour"));
+        assert!(!b.is_dirty());
+        assert_eq!(b.line_col(b.cursor()), (2, 4), "line 3, column kept (was 4 after the edit)");
+        assert!(b.revision() > rev, "caches keyed on the revision are invalidated");
+        assert!(!b.undo(), "history is dropped");
+        // the file shrank: clamp to the last line / line end
+        b.reload_from(buf("x"));
+        assert_eq!(b.line_col(b.cursor()), (0, 1));
     }
 }

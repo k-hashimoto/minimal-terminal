@@ -103,6 +103,35 @@ pub fn resolve_input_path(input: &str, base: &Path) -> Option<PathBuf> {
     Some(if p.is_absolute() { p } else { base.join(p) })
 }
 
+/// What saving to a prompted path would do.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SaveTarget {
+    /// The file does not exist yet.
+    New,
+    /// A different, existing file: ask before overwriting.
+    Overwrite,
+    /// The path the buffer already has (an ordinary save).
+    Same,
+}
+
+/// Validate a "save as" destination: its directory must exist and it must not be
+/// a directory itself. `current` is the buffer's present path, if any.
+pub fn check_save_target(path: &Path, current: Option<&Path>) -> Result<SaveTarget, String> {
+    if path.is_dir() {
+        return Err(format!("{} is a directory", path.display()));
+    }
+    match path.parent() {
+        Some(d) if !d.as_os_str().is_empty() && !d.is_dir() => {
+            return Err(format!("directory does not exist: {}", d.display()));
+        }
+        _ => {}
+    }
+    if current.is_some_and(|c| crate::ipc_proto::canon_key(c) == crate::ipc_proto::canon_key(path)) {
+        return Ok(SaveTarget::Same);
+    }
+    Ok(if path.exists() { SaveTarget::Overwrite } else { SaveTarget::New })
+}
+
 /// Directory that relative prompt input is resolved against.
 pub fn default_base() -> PathBuf {
     crate::config::get()
@@ -155,5 +184,33 @@ mod tests {
             assert_eq!(resolve_input_path("~/notes.md", base), Some(h.join("notes.md")));
             assert_eq!(resolve_input_path("~", base), Some(h));
         }
+    }
+
+    #[test]
+    fn save_target_checks() {
+        let d = std::env::temp_dir().join(format!("mt-prompt-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("a.txt");
+        std::fs::write(&f, "x").unwrap();
+        // new file in an existing directory
+        assert_eq!(check_save_target(&d.join("new.txt"), None), Ok(SaveTarget::New));
+        // existing file that is not the current one: overwrite needs confirmation
+        assert_eq!(check_save_target(&f, None), Ok(SaveTarget::Overwrite));
+        assert_eq!(check_save_target(&f, Some(&d.join("other.txt"))), Ok(SaveTarget::Overwrite));
+        // the current path (also spelled differently) is an ordinary save
+        assert_eq!(check_save_target(&f, Some(&f)), Ok(SaveTarget::Same));
+        assert_eq!(check_save_target(&d.join("./a.txt"), Some(&f)), Ok(SaveTarget::Same));
+        // missing parent directory / directory target are errors
+        let e = check_save_target(&d.join("nope/x.txt"), None).unwrap_err();
+        assert!(e.contains("directory does not exist") && e.contains("nope"), "{e}");
+        assert!(check_save_target(&d, None).unwrap_err().contains("is a directory"));
+        // tilde input resolves before the check
+        if let Some(h) = crate::config::home() {
+            let p = resolve_input_path("~/mt-no-such-dir-xyz/f.txt", &d).unwrap();
+            assert!(p.starts_with(&h));
+            assert!(check_save_target(&p, None).is_err());
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

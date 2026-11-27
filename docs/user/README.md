@@ -11,7 +11,8 @@ minimal-terminal の設定方法をまとめたドキュメントです。
 | [theme.md](theme.md) | テーマ (設定プロファイル) の作り方・切り替え方 |
 | [startup.md](startup.md) | 起動時のグループ / タブ / ペイン分割 / 自動実行コマンド |
 | [keybindings.md](keybindings.md) | キーバインド一覧 |
-| [editor.md](editor.md) | 組み込みエディタ (ペインとして開く・シェルから `mt-edit`・`$EDITOR` 連携・編集・保存・設定) |
+| [filetree.md](filetree.md) | サイドバーのファイルツリー (切り替え・ルート・表示・キー操作・エディタで開く・自動更新・設定) |
+| [editor.md](editor.md) | 組み込みエディタ (ペインとして開く・シェルから `mt-edit`・`$EDITOR` 連携・編集・インデント・名前を付けて保存・外部変更の検知・起動時のセッション復元・設定) |
 
 ## 設定ファイルの場所
 
@@ -45,6 +46,10 @@ theme: dark.yaml    # themes/dark.yaml を使う
 
 - リロードに成功するとステータスバーに「Config reloaded」と表示されます。警告があれば件数も表示され、詳細は stderr に出ます。
 - YAML の構文エラーなどでリロードに失敗した場合は、直前の設定が維持されます。
+
+## セッション復元
+
+終了時のレイアウト (グループ / タブ / ペイン分割 / ターミナルの作業ディレクトリ / 開いていたファイルとカーソル位置) は `~/.config/minimal-terminal/state/session.json` に保存され、次の起動で復元されます (`session.restore`、既定 true)。未保存の編集内容は復元されません。`startup:` を設定しているときは startup が優先され、復元も保存も行いません。複数のインスタンスを同時に動かすと最後に書いたものが勝ちます。詳細は [editor.md](editor.md)。サイドバーの表示モード (グループ / ファイルツリー)・開閉・幅と展開中のディレクトリ ([filetree.md](filetree.md))、ウィンドウの大きさ・位置・最大化状態 (`session.restore_window`、既定 true。`startup:` 設定時は復元しない) も保存されます。
 
 ## 再起動が必要な項目
 

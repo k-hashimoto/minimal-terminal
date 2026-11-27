@@ -36,9 +36,12 @@ pub enum Cat {
     Attribute,
     Heading,
     Link,
+    Emphasis,
+    Strong,
+    Code,
 }
 
-pub const CATS: [Cat; 16] = [
+pub const CATS: [Cat; 19] = [
     Cat::Keyword,
     Cat::String,
     Cat::Escape,
@@ -55,6 +58,9 @@ pub const CATS: [Cat; 16] = [
     Cat::Attribute,
     Cat::Heading,
     Cat::Link,
+    Cat::Emphasis,
+    Cat::Strong,
+    Cat::Code,
 ];
 
 impl Cat {
@@ -77,6 +83,9 @@ impl Cat {
             Cat::Attribute => "attribute",
             Cat::Heading => "heading",
             Cat::Link => "link",
+            Cat::Emphasis => "emphasis",
+            Cat::Strong => "strong",
+            Cat::Code => "code",
         }
     }
 
@@ -98,7 +107,11 @@ pub fn category_of(capture: &str) -> Option<Cat> {
             | "keyword.operator" | "variable.builtin" | "type.qualifier" | "attribute.builtin" => Some(Cat::Keyword),
             "string.escape" | "escape" | "string.special.escape" => Some(Cat::Escape),
             "string.special.key" => Some(Cat::Property),
-            "string" | "character" | "string.special" | "string.regexp" | "text.literal" | "markup.raw" => Some(Cat::String),
+            "string" | "character" | "string.special" | "string.regexp" => Some(Cat::String),
+            "text.literal" | "markup.raw" | "markup.code" => Some(Cat::Code),
+            "text.emphasis" | "markup.emphasis" | "markup.italic" => Some(Cat::Emphasis),
+            "text.strong" | "markup.strong" | "markup.bold" => Some(Cat::Strong),
+            "text.strike" | "markup.strikethrough" => Some(Cat::Comment),
             "comment" => Some(Cat::Comment),
             "function" | "method" | "function.method" | "function.macro" | "function.builtin" | "function.call" => {
                 Some(Cat::Function)
@@ -151,10 +164,13 @@ pub enum Lang {
     Cpp,
     Java,
     Ruby,
+    Dockerfile,
+    /// Internal: the inline grammar of Markdown (parsed over the block tree's `inline` ranges).
+    MarkdownInline,
 }
 
 #[cfg(test)]
-pub const LANGS: [Lang; 17] = [
+pub const LANGS: [Lang; 19] = [
     Lang::Rust,
     Lang::Python,
     Lang::JavaScript,
@@ -172,6 +188,8 @@ pub const LANGS: [Lang; 17] = [
     Lang::Cpp,
     Lang::Java,
     Lang::Ruby,
+    Lang::Dockerfile,
+    Lang::MarkdownInline,
 ];
 
 impl Lang {
@@ -180,8 +198,13 @@ impl Lang {
         let name = path.file_name()?.to_str()?;
         match name {
             "Gemfile" | "Rakefile" | "Guardfile" | "Podfile" => return Some(Lang::Ruby),
+            "Dockerfile" | "Containerfile" => return Some(Lang::Dockerfile),
             ".bashrc" | ".bash_profile" | ".zshrc" | ".zprofile" | ".profile" | ".zshenv" => return Some(Lang::Bash),
             _ => {}
+        }
+        let lower = name.to_ascii_lowercase();
+        if lower.starts_with("dockerfile.") || lower.starts_with("containerfile.") || lower.ends_with(".dockerfile") {
+            return Some(Lang::Dockerfile);
         }
         let ext = path.extension()?.to_str()?.to_ascii_lowercase();
         Some(match ext.as_str() {
@@ -206,6 +229,30 @@ impl Lang {
         })
     }
 
+    /// Language of a Markdown code-fence info string (`rust`, `py`, `sh` …); `None` = not highlighted.
+    pub fn from_fence_name(info: &str) -> Option<Lang> {
+        Some(match info.trim().to_ascii_lowercase().as_str() {
+            "rust" | "rs" => Lang::Rust,
+            "python" | "py" | "python3" => Lang::Python,
+            "javascript" | "js" | "jsx" | "mjs" | "node" => Lang::JavaScript,
+            "typescript" | "ts" => Lang::TypeScript,
+            "tsx" => Lang::Tsx,
+            "json" | "jsonc" => Lang::Json,
+            "yaml" | "yml" => Lang::Yaml,
+            "toml" => Lang::Toml,
+            "bash" | "sh" | "shell" | "zsh" | "console" => Lang::Bash,
+            "html" => Lang::Html,
+            "css" => Lang::Css,
+            "go" | "golang" => Lang::Go,
+            "c" | "h" => Lang::C,
+            "cpp" | "c++" | "cc" | "cxx" | "hpp" => Lang::Cpp,
+            "java" => Lang::Java,
+            "ruby" | "rb" => Lang::Ruby,
+            "dockerfile" | "docker" | "containerfile" => Lang::Dockerfile,
+            _ => return None,
+        })
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Lang::Rust => "Rust",
@@ -225,6 +272,8 @@ impl Lang {
             Lang::Cpp => "C++",
             Lang::Java => "Java",
             Lang::Ruby => "Ruby",
+            Lang::Dockerfile => "Dockerfile",
+            Lang::MarkdownInline => "Markdown (inline)",
         }
     }
 
@@ -247,6 +296,8 @@ impl Lang {
             Lang::Cpp => tree_sitter_cpp::LANGUAGE.into(),
             Lang::Java => tree_sitter_java::LANGUAGE.into(),
             Lang::Ruby => tree_sitter_ruby::LANGUAGE.into(),
+            Lang::Dockerfile => tree_sitter_containerfile::LANGUAGE.into(),
+            Lang::MarkdownInline => tree_sitter_md::INLINE_LANGUAGE.into(),
         }
     }
 
@@ -274,6 +325,8 @@ impl Lang {
             Lang::Cpp => vec![tree_sitter_c::HIGHLIGHT_QUERY, tree_sitter_cpp::HIGHLIGHT_QUERY],
             Lang::Java => vec![tree_sitter_java::HIGHLIGHTS_QUERY],
             Lang::Ruby => vec![tree_sitter_ruby::HIGHLIGHTS_QUERY],
+            Lang::Dockerfile => vec![tree_sitter_containerfile::HIGHLIGHTS_QUERY],
+            Lang::MarkdownInline => vec![tree_sitter_md::HIGHLIGHT_QUERY_INLINE, "(strikethrough) @markup.strikethrough"],
         };
         parts.join("\n")
     }
@@ -313,6 +366,150 @@ pub struct Syntax {
     parser: Parser,
     tree: Option<Tree>,
     revision: Option<u64>,
+    /// Markdown only: the inline grammar and code-fence injections layered over the block tree.
+    md: Option<MdLayers>,
+}
+
+/// Markdown layers, rebuilt (not incrementally) after every block-tree update.
+struct MdLayers {
+    inline_parser: Parser,
+    inline: Option<Tree>,
+    fences: Vec<Fence>,
+}
+
+/// A fenced code block highlighted with another language's grammar.
+struct Fence {
+    lang: Lang,
+    range: Range<usize>,
+    tree: Tree,
+}
+
+/// At most this many fenced blocks are injected (the rest stay plain code).
+const MAX_FENCES: usize = 64;
+/// A fence content larger than this is not injected.
+const MAX_FENCE_BYTES: usize = 64 * 1024;
+
+fn ts_range(n: tree_sitter::Node) -> tree_sitter::Range {
+    tree_sitter::Range { start_byte: n.start_byte(), end_byte: n.end_byte(), start_point: n.start_position(), end_point: n.end_position() }
+}
+
+/// Parse the whole buffer with `parser` (included ranges already set) before `deadline`.
+fn parse_buf(parser: &mut Parser, buf: &Buffer, old: Option<&Tree>, deadline: Instant) -> Option<Tree> {
+    let mut progress = |_: &tree_sitter::ParseState| {
+        if Instant::now() > deadline { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
+    };
+    let options = ParseOptions::new().progress_callback(&mut progress);
+    let t = parser.parse_with_options(&mut |byte, _| buf.chunk_from_byte(byte), old, Some(options));
+    if t.is_none() {
+        parser.reset();
+    }
+    t
+}
+
+impl MdLayers {
+    fn new() -> Option<Self> {
+        compiled(Lang::MarkdownInline)?;
+        let mut inline_parser = Parser::new();
+        inline_parser.set_language(&Lang::MarkdownInline.language()).ok()?;
+        Some(Self { inline_parser, inline: None, fences: Vec::new() })
+    }
+
+    /// Re-derive the inline tree and the fence injections from the block tree.
+    fn rebuild(&mut self, block: &Tree, buf: &Buffer, deadline: Instant) {
+        self.inline = None;
+        self.fences.clear();
+        let mut inlines: Vec<tree_sitter::Range> = Vec::new();
+        let mut fences: Vec<(Lang, Range<usize>, tree_sitter::Range)> = Vec::new();
+        let mut cur = block.walk();
+        'walk: loop {
+            let n = cur.node();
+            let mut descend = true;
+            match n.kind() {
+                "inline" => {
+                    inlines.push(ts_range(n));
+                    descend = false;
+                }
+                "fenced_code_block" => {
+                    let info = (0..n.child_count())
+                        .filter_map(|i| n.child(i as u32))
+                        .find(|c| c.kind() == "info_string")
+                        .and_then(|i| (0..i.child_count()).filter_map(|k| i.child(k as u32)).find(|c| c.kind() == "language"))
+                        .map(|l| {
+                            let bytes: Vec<u8> = buf.byte_chunks(l.byte_range()).flatten().copied().collect();
+                            String::from_utf8_lossy(&bytes).into_owned()
+                        });
+                    let content = (0..n.child_count()).filter_map(|i| n.child(i as u32)).find(|c| c.kind() == "code_fence_content");
+                    if let (Some(info), Some(content)) = (info, content)
+                        && let Some(l) = Lang::from_fence_name(&info)
+                        && content.byte_range().len() <= MAX_FENCE_BYTES
+                        && fences.len() < MAX_FENCES
+                    {
+                        fences.push((l, content.byte_range(), ts_range(content)));
+                    }
+                    descend = false;
+                }
+                _ => {}
+            }
+            if descend && cur.goto_first_child() {
+                continue;
+            }
+            loop {
+                if cur.goto_next_sibling() {
+                    break;
+                }
+                if !cur.goto_parent() {
+                    break 'walk;
+                }
+            }
+        }
+        if !inlines.is_empty() && self.inline_parser.set_included_ranges(&inlines).is_ok() {
+            self.inline = parse_buf(&mut self.inline_parser, buf, None, deadline);
+        }
+        for (l, range, r) in fences {
+            if Instant::now() > deadline {
+                break;
+            }
+            let mut p = Parser::new();
+            if p.set_language(&l.language()).is_err() || p.set_included_ranges(&[r]).is_err() || compiled(l).is_none() {
+                continue;
+            }
+            if let Some(tree) = parse_buf(&mut p, buf, None, deadline) {
+                self.fences.push(Fence { lang: l, range, tree });
+            }
+        }
+    }
+}
+
+type Cap = (usize, usize, usize, usize, bool, Cat); // (start, end, pattern, depth, is_variable, cat)
+
+/// Highlight captures of `tree` inside `range`.
+fn collect(c: &Compiled, tree: &Tree, buf: &Buffer, range: &Range<usize>) -> Vec<Cap> {
+    let mut cursor = QueryCursor::new();
+    cursor.set_byte_range(range.clone());
+    let mut caps: Vec<Cap> = Vec::new();
+    let mut it = cursor.matches(&c.query, tree.root_node(), |n: tree_sitter::Node| buf.byte_chunks(n.byte_range()));
+    while let Some(m) = it.next() {
+        for cap in m.captures() {
+            let Some(cat) = c.cats.get(cap.index as usize).copied().flatten() else { continue };
+            let r = cap.node.byte_range();
+            let depth = c.depth[cap.index as usize];
+            caps.push((r.start.max(range.start), r.end.min(range.end), m.pattern_index, depth, cat == Cat::Variable, cat));
+        }
+    }
+    // Paint big ranges first so nested (smaller) ones win. For the same range:
+    // a plain variable never beats anything, then the more specific capture
+    // name wins, then the later pattern (grammar queries disagree on
+    // first-wins vs last-wins, so neither is relied on alone).
+    caps.sort_by_key(|&(s, e, p, d, v, _)| (std::cmp::Reverse(e.saturating_sub(s)), !v, d, p));
+    caps
+}
+
+fn paint(h: &mut Highlights, caps: Vec<Cap>) {
+    for (s, e, _, _, _, cat) in caps {
+        for b in s..e {
+            h.cats[b - h.start] = cat.index() as u8 + 1;
+        }
+    }
 }
 
 impl Syntax {
@@ -321,7 +518,8 @@ impl Syntax {
         compiled(lang)?;
         let mut parser = Parser::new();
         parser.set_language(&lang.language()).ok()?;
-        Some(Self { lang, parser, tree: None, revision: None })
+        let md = if lang == Lang::Markdown { MdLayers::new() } else { None };
+        Some(Self { lang, parser, tree: None, revision: None, md })
     }
 
     #[cfg(test)]
@@ -331,7 +529,8 @@ impl Syntax {
 
     /// Bring the tree up to date with the buffer: apply the logged edits to the
     /// old tree and re-parse incrementally. A failed/aborted parse leaves no tree
-    /// (no highlighting) but never panics.
+    /// (no highlighting) but never panics. Markdown's inline / fence layers are
+    /// re-derived from the new block tree within the same time budget.
     pub fn update(&mut self, buf: &mut Buffer) {
         let edits = buf.take_edits();
         if self.revision == Some(buf.revision()) && self.tree.is_some() {
@@ -349,15 +548,11 @@ impl Syntax {
                 });
             }
         }
-        let started = Instant::now();
-        let mut progress = |_: &tree_sitter::ParseState| {
-            if started.elapsed() > PARSE_BUDGET { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
-        };
-        let options = ParseOptions::new().progress_callback(&mut progress);
+        let deadline = Instant::now() + PARSE_BUDGET;
         let b: &Buffer = buf;
-        let new = self.parser.parse_with_options(&mut |byte, _| b.chunk_from_byte(byte), self.tree.as_ref(), Some(options));
-        if new.is_none() {
-            self.parser.reset();
+        let new = parse_buf(&mut self.parser, b, self.tree.as_ref(), deadline);
+        if let (Some(md), Some(t)) = (self.md.as_mut(), new.as_ref()) {
+            md.rebuild(t, b, deadline);
         }
         self.tree = new;
         self.revision = Some(buf.revision());
@@ -371,26 +566,20 @@ impl Syntax {
         if range.is_empty() {
             return h;
         }
-        let mut cursor = QueryCursor::new();
-        cursor.set_byte_range(range.clone());
-        let mut caps: Vec<(usize, usize, usize, usize, bool, Cat)> = Vec::new(); // (start, end, pattern, depth, is_variable, cat)
-        let mut it = cursor.matches(&c.query, tree.root_node(), |n: tree_sitter::Node| buf.byte_chunks(n.byte_range()));
-        while let Some(m) = it.next() {
-            for cap in m.captures() {
-                let Some(cat) = c.cats.get(cap.index as usize).copied().flatten() else { continue };
-                let r = cap.node.byte_range();
-                let depth = c.depth[cap.index as usize];
-                caps.push((r.start.max(range.start), r.end.min(range.end), m.pattern_index, depth, cat == Cat::Variable, cat));
+        paint(&mut h, collect(c, tree, buf, &range));
+        if let Some(md) = &self.md {
+            if let (Some(t), Some(ic)) = (&md.inline, compiled(Lang::MarkdownInline)) {
+                paint(&mut h, collect(ic, t, buf, &range));
             }
-        }
-        // Paint big ranges first so nested (smaller) ones win. For the same range:
-        // a plain variable never beats anything, then the more specific capture
-        // name wins, then the later pattern (grammar queries disagree on
-        // first-wins vs last-wins, so neither is relied on alone).
-        caps.sort_by_key(|&(s, e, p, d, v, _)| (std::cmp::Reverse(e.saturating_sub(s)), !v, d, p));
-        for (s, e, _, _, _, cat) in caps {
-            for b in s..e {
-                h.cats[b - range.start] = cat.index() as u8 + 1;
+            for f in &md.fences {
+                let (s, e) = (f.range.start.max(range.start), f.range.end.min(range.end));
+                let Some(fc) = compiled(f.lang) else { continue };
+                if s >= e {
+                    continue;
+                }
+                // the injected language owns the block: reset the plain-code color first
+                h.cats[s - range.start..e - range.start].fill(0);
+                paint(&mut h, collect(fc, &f.tree, buf, &(s..e)));
             }
         }
         h
@@ -452,6 +641,12 @@ mod tests {
         assert_eq!((lang("a.cpp"), lang("a.hpp"), lang("a.cc")), (Some(Lang::Cpp), Some(Lang::Cpp), Some(Lang::Cpp)));
         assert_eq!(lang("A.java"), Some(Lang::Java));
         assert_eq!((lang("a.rb"), lang("Gemfile")), (Some(Lang::Ruby), Some(Lang::Ruby)));
+        assert_eq!(
+            [lang("Dockerfile"), lang("/p/Dockerfile.dev"), lang("app.dockerfile"), lang("Containerfile"), lang("dockerfile.prod")],
+            [Some(Lang::Dockerfile); 5]
+        );
+        assert_eq!(lang("Dockerfiles"), None);
+        assert_eq!(lang("docker-compose.yml"), Some(Lang::Yaml));
         // SQL is not supported (its grammar alone would add ~13 MB to the binary)
         assert_eq!(lang("q.sql"), None);
         // unknown / no extension => plain text
@@ -477,6 +672,10 @@ mod tests {
         assert_eq!(category_of("variable.builtin"), Some(Cat::Keyword));
         assert_eq!(category_of("punctuation.bracket"), Some(Cat::Punctuation));
         assert_eq!(category_of("text.title"), Some(Cat::Heading));
+        assert_eq!(category_of("text.emphasis"), Some(Cat::Emphasis));
+        assert_eq!(category_of("text.strong"), Some(Cat::Strong));
+        assert_eq!(category_of("text.literal"), Some(Cat::Code));
+        assert_eq!(category_of("markup.strong.italic"), Some(Cat::Strong));
         assert_eq!(category_of("_helper"), None);
         assert_eq!(category_of("spell"), None);
         assert_eq!(category_of("totally.unknown"), None);
@@ -648,5 +847,112 @@ mod tests {
         s.update(&mut e);
         let _ = s.highlights(&e, 0..0);
         assert_eq!(Highlights::empty().cat_at(3), None);
+    }
+
+    /// Per-byte category of every occurrence-free `needle` (first match) in a markdown fragment.
+    fn md_cat(src: &str, needle: &str) -> Option<Cat> {
+        cat_of(Lang::Markdown, src, needle)
+    }
+
+    #[test]
+    fn markdown_inline_elements() {
+        let src = "Hello *em* and **strong** and `code` here\n";
+        assert_eq!(md_cat(src, "em"), Some(Cat::Emphasis));
+        assert_eq!(md_cat(src, "strong"), Some(Cat::Strong));
+        assert_eq!(md_cat(src, "code"), Some(Cat::Code));
+        assert_eq!(md_cat(src, "Hello"), None);
+        let h = {
+            let mut b = Buffer::from_text(src);
+            let mut s = Syntax::new(Lang::Markdown).unwrap();
+            s.update(&mut b);
+            s.highlights(&b, 0..src.len())
+        };
+        assert_eq!(h.cat_at(src.find("`code`").unwrap()), Some(Cat::Punctuation));
+        assert_eq!(h.cat_at(src.find("and").unwrap()), None);
+
+        let link = "see [the docs](https://example.com/x) now\n";
+        assert_eq!(md_cat(link, "the docs"), Some(Cat::Link));
+        assert_eq!(md_cat(link, "https://example.com/x"), Some(Cat::Link));
+        assert_eq!(md_cat(link, "see"), None);
+        let img = "![alt text](img.png)\n";
+        assert_eq!(md_cat(img, "alt text"), Some(Cat::Link));
+        assert_eq!(md_cat(img, "img.png"), Some(Cat::Link));
+        assert_eq!(md_cat("a ~~gone~~ b\n", "gone"), Some(Cat::Comment));
+        // inline inside headings / lists / quotes
+        assert_eq!(md_cat("# Title with `code`\n", "code"), Some(Cat::Code));
+        assert_eq!(md_cat("# Title\n", "Title"), Some(Cat::Heading));
+        assert_eq!(md_cat("- item **b**\n", "b"), Some(Cat::Strong));
+        assert_eq!(md_cat("> quote *zz*\n", "zz"), Some(Cat::Emphasis));
+    }
+
+    #[test]
+    fn markdown_fenced_code_uses_the_fence_language() {
+        let src = "text\n\n```rust\nfn main() { let x = 1; }\n```\n\n```\nplain fn\n```\n\n```nosuchlang\nfn y\n```\n";
+        let mut b = Buffer::from_text(src);
+        let mut s = Syntax::new(Lang::Markdown).unwrap();
+        s.update(&mut b);
+        let h = s.highlights(&b, 0..src.len());
+        let at = |n: &str| h.cat_at(src.find(n).unwrap());
+        assert_eq!(at("fn main"), Some(Cat::Keyword));
+        assert_eq!(at("main()"), Some(Cat::Function));
+        assert_eq!(at("let"), Some(Cat::Keyword));
+        // unlabeled / unknown-language fences stay plain code
+        assert_eq!(at("plain"), Some(Cat::Code));
+        assert_eq!(at("fn y"), Some(Cat::Code));
+        // an unterminated fence does not panic
+        let mut b = Buffer::from_text("```rust\nfn a(");
+        let mut s = Syntax::new(Lang::Markdown).unwrap();
+        s.update(&mut b);
+        let _ = s.highlights(&b, 0..b.len_bytes());
+    }
+
+    #[test]
+    fn markdown_incremental_edits_match_a_fresh_parse() {
+        let mut b = Buffer::from_text("# T\n\nsome *text* here\n\n```rust\nfn a() {}\n```\n");
+        let mut s = Syntax::new(Lang::Markdown).unwrap();
+        s.update(&mut b);
+        b.set_cursor(12, false);
+        b.insert_text("**x** ");
+        s.update(&mut b);
+        b.set_cursor(0, false);
+        b.insert_text("`c` ");
+        s.update(&mut b);
+        b.backspace();
+        s.update(&mut b);
+        let at = b.len_bytes() - 6;
+        b.set_cursor(at, false);
+        b.insert_text("// z\nlet q = 1;\n");
+        s.update(&mut b);
+        b.undo();
+        s.update(&mut b);
+        b.redo();
+        s.update(&mut b);
+        let n = b.len_bytes();
+        let inc = s.highlights(&b, 0..n);
+        let mut fresh = Syntax::new(Lang::Markdown).unwrap();
+        fresh.update(&mut b);
+        assert_eq!(inc.cats, fresh.highlights(&b, 0..n).cats);
+        assert!(inc.cats.iter().any(|c| *c == Cat::Strong.index() as u8 + 1));
+        assert!(inc.cats.iter().any(|c| *c == Cat::Keyword.index() as u8 + 1));
+        // empty / degenerate documents
+        for t in ["", "*", "**", "`", "[](", "```", "![", "\n\n\n"] {
+            let mut b = Buffer::from_text(t);
+            let mut s = Syntax::new(Lang::Markdown).unwrap();
+            s.update(&mut b);
+            let _ = s.highlights(&b, 0..b.len_bytes());
+        }
+    }
+
+    #[test]
+    fn dockerfile_tokens() {
+        let src = "# base\nFROM rust:1.80 AS build\nENV NAME=\"x\" PORT=80\nRUN cargo build --release\nEXPOSE 8080\nCOPY --from=build /a /b\n";
+        assert_eq!(cat_of(Lang::Dockerfile, src, "# base"), Some(Cat::Comment));
+        assert_eq!(cat_of(Lang::Dockerfile, src, "FROM"), Some(Cat::Keyword));
+        assert_eq!(cat_of(Lang::Dockerfile, src, "AS"), Some(Cat::Keyword));
+        assert_eq!(cat_of(Lang::Dockerfile, src, "RUN"), Some(Cat::Keyword));
+        assert_eq!(cat_of(Lang::Dockerfile, src, "COPY"), Some(Cat::Keyword));
+        assert_eq!(cat_of(Lang::Dockerfile, src, "\"x\""), Some(Cat::String));
+        assert_eq!(cat_of(Lang::Dockerfile, src, "NAME"), Some(Cat::Property));
+        assert_eq!(cat_of(Lang::Dockerfile, src, "8080"), Some(Cat::Number));
     }
 }

@@ -23,7 +23,7 @@ editor:
   insert_spaces: true     # true: Tab key inserts spaces / false: inserts a tab character
   line_numbers: true      # show the line number gutter
   wrap: false             # true: soft-wrap long lines / false: horizontal scrolling
-  open_split: right       # right | down; where `mt-edit` (and $EDITOR) opens the editor next to the calling pane
+  open_split: auto        # auto | right | down; where `mt-edit` (and $EDITOR) opens a NEW editor split. auto: right, but below the calling pane when it already sits in a side-by-side split (keeps widths); right/down: always that direction
   set_editor_env: false   # true: shells in terminal panes get EDITOR/VISUAL="mt-edit --wait" (terminal.env wins)
   syntax_highlight: true  # tree-sitter syntax highlighting (by file extension; see docs/user/editor.md for languages)
   syntax_max_bytes: 1048576  # buffers larger than this are not highlighted (bytes)
@@ -31,6 +31,19 @@ editor:
   #   family: Menlo
   #   size: 11.0
   #   line_height: 1.2
+
+# --- session --- (restore the last layout at launch; applied immediately on reload)
+session:
+  restore: true           # true: save the layout (groups/tabs/splits, terminal cwd, editor files) to ~/.config/minimal-terminal/state/session.json and restore it at launch. Ignored (neither restored nor saved) while `startup:` is set
+  restore_window: true    # true: also restore the window size/position/maximized state and the sidebar (needs `restore`). false: open at window.columns/rows. Not restored while `startup:` is set
+  save_interval_secs: 2   # 1-3600; while the state changes, it is written at most this often (also saved on quit)
+
+# --- filetree --- (sidebar file tree; applied immediately on reload. Colors: theme.filetree below)
+filetree:
+  root: auto              # auto: the focused terminal pane's directory / or an absolute path (~ allowed)
+  show_hidden: false      # show dotfiles
+  respect_gitignore: true # hide what .gitignore / .ignore / global ignore files exclude
+  max_entries: 5000       # entries shown per directory (the rest becomes "...and N more")
 
 # --- window ---
 window:
@@ -85,6 +98,15 @@ theme:
       attribute: "#0550ae"
       heading: "#0550ae"
       link: "#0969da"
+      emphasis: "#8250df"
+      strong: "#953800"
+      code: "#0a3069"
+  filetree:               # sidebar file tree colors (unset => derived from foreground/background)
+    foreground: "#1f2328"
+    directory: "#0550ae"
+    selection: "#e6ebf1"       # background of the selected row
+    active_file: "#953800"     # file shown in the active editor
+    muted: "#6e7781"           # icons, root path, "...and N more"
 
 # --- startup --- (applied at launch only; changes need a restart. See docs/startup-spec.md)
 # Omitted = one group "Group 1" with one tab / one pane. Commands are typed into the

@@ -15,7 +15,9 @@ use gpui_kit::{
 
 use crate::buffer::{self, char_at_col, col_of, segments_keyed, wrap_chunks, Buffer};
 use crate::config;
+use crate::diskwatch::{self, Action, Change, DiskRecord};
 use crate::search::{Field, SearchModel};
+use crate::session::EditorView;
 use crate::syntax::{Highlights, Lang, Syntax, CATS};
 use crate::terminal::{bg_alpha, hsla, PaneEvent};
 
@@ -29,6 +31,7 @@ actions!(
         EditUndo,
         EditRedo,
         Save,
+        SaveAs,
         EditTab,
         EditBackTab,
         Find,
@@ -53,6 +56,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-z", EditUndo, c),
         KeyBinding::new("cmd-shift-z", EditRedo, c),
         KeyBinding::new("cmd-s", Save, c),
+        KeyBinding::new("cmd-shift-s", SaveAs, c),
         KeyBinding::new("tab", EditTab, c),
         KeyBinding::new("shift-tab", EditBackTab, c),
         KeyBinding::new("cmd-f", Find, c),
@@ -81,11 +85,26 @@ pub fn load(path: Option<&Path>) -> Result<Buffer, String> {
     }
 }
 
-/// Write the buffer (original line endings / BOM) and mark it saved.
-fn write_buffer(path: &Path, buf: &mut Buffer) -> Result<(), String> {
-    std::fs::write(path, buf.to_file_string()).map_err(|e| format!("{}: {e}", path.display()))?;
+/// Write the buffer (original line endings / BOM) and mark it saved. Returns what the
+/// disk now holds, so our own write is not mistaken for an external change.
+fn write_buffer(path: &Path, buf: &mut Buffer) -> Result<DiskRecord, String> {
+    let data = buf.to_file_string();
+    std::fs::write(path, &data).map_err(|e| format!("{}: {e}", path.display()))?;
     buf.mark_saved();
-    Ok(())
+    Ok(DiskRecord::after_io(path, data.as_bytes()))
+}
+
+/// The bar across the top of a pane about the file on disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Banner {
+    /// Changed on disk while the buffer has unsaved edits (a conflict).
+    Changed,
+    /// Asking whether to throw the unsaved edits away for the disk version.
+    ConfirmReload,
+    /// Deleted or moved away (saving recreates it).
+    Deleted,
+    /// Saving would overwrite a disk version this pane has not seen.
+    ConfirmOverwrite,
 }
 
 /// (cell width, line height) of the editor font.
@@ -138,6 +157,9 @@ pub struct EditorPane {
     search: SearchModel,
     /// Tree-sitter state (None = plain text: unknown extension, disabled, or too large).
     syntax: Option<Syntax>,
+    /// What the file on disk looked like when this pane last read or wrote it.
+    rec: DiskRecord,
+    banner: Option<Banner>,
 }
 
 impl EventEmitter<PaneEvent> for EditorPane {}
@@ -151,7 +173,10 @@ impl Focusable for EditorPane {
 impl EditorPane {
     pub fn new(buf: Buffer, path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (cw, lh) = metrics(window.text_system());
+        let rec = path.as_deref().map(DiskRecord::current).unwrap_or_else(DiskRecord::absent);
         Self {
+            rec,
+            banner: None,
             buf,
             path,
             focus_handle: cx.focus_handle(),
@@ -208,17 +233,177 @@ impl EditorPane {
     }
 
     /// Write to the path. `Ok(false)` = there is no path yet (caller asks for one).
+    /// Refuses (`Err`, and the pane asks about overwriting) when the disk holds a
+    /// version this pane has not seen.
     pub fn save(&mut self) -> Result<bool, String> {
+        if self.path.is_some() && self.save_blocked() {
+            self.banner = Some(Banner::ConfirmOverwrite);
+            return Err("the file changed on disk; confirm the overwrite in its editor first".into());
+        }
+        self.save_unchecked()
+    }
+
+    fn save_unchecked(&mut self) -> Result<bool, String> {
         let Some(p) = self.path.clone() else { return Ok(false) };
-        write_buffer(&p, &mut self.buf)?;
+        self.rec = write_buffer(&p, &mut self.buf)?;
+        self.banner = None;
         Ok(true)
     }
 
-    /// Save under a new path (untitled buffer); the path is adopted only on success.
+    /// Save under a new path; the path is adopted only on success. Language, title and
+    /// the file being watched follow the new path.
     pub fn save_to(&mut self, path: PathBuf) -> Result<(), String> {
-        write_buffer(&path, &mut self.buf)?;
+        self.rec = write_buffer(&path, &mut self.buf)?;
         self.path = Some(path);
+        self.banner = None;
+        self.marked = None;
         Ok(())
+    }
+
+    /// Swap this pane over to another file (`mt-edit` reuse): new buffer (undo history
+    /// is gone), path, disk record (the watch target), language and view all restart.
+    pub fn replace_file(&mut self, buf: Buffer, path: PathBuf, cx: &mut Context<Self>) {
+        self.rec = DiskRecord::current(&path);
+        self.buf = buf;
+        self.path = Some(path);
+        self.syntax = None; // re-detected from the new path on the next paint
+        self.search = SearchModel::default();
+        self.banner = None;
+        self.marked = None;
+        self.drag = None;
+        self.top = 0;
+        self.left = 0;
+        self.changed(cx);
+    }
+
+    /// Save as the Save action does (with the external-change check).
+    pub fn request_save(&mut self, cx: &mut Context<Self>) {
+        self.do_save(cx);
+    }
+
+    /// The disk has a version newer than what this pane last read or wrote.
+    fn save_blocked(&self) -> bool {
+        matches!(self.banner, Some(Banner::Changed | Banner::ConfirmReload))
+            || self.path.as_deref().is_some_and(|p| self.rec.check(p).0 == Change::Modified)
+    }
+
+    // --- cursor / scroll state for session restore ---------------------------------
+
+    pub fn view_state(&self) -> EditorView {
+        let (line, col) = self.buf.line_col(self.buf.cursor());
+        EditorView { line, col, top: self.top, left: self.left }
+    }
+
+    pub fn restore_view(&mut self, v: &EditorView) {
+        let l = v.line.min(self.buf.line_count() - 1);
+        let pos = self.buf.line_start(l) + v.col.min(self.buf.line_len(l));
+        self.buf.set_cursor(pos, false);
+        self.top = v.top.min(self.buf.line_count() - 1);
+        self.left = v.left;
+    }
+
+    // --- external changes ------------------------------------------------------------
+
+    /// Look at the file on disk (called about once a second and when the window is
+    /// activated). A clean buffer follows the file; unsaved edits make a conflict bar.
+    pub fn poll_external(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.banner, Some(Banner::Changed | Banner::ConfirmReload | Banner::ConfirmOverwrite)) {
+            return; // waiting for the user
+        }
+        let Some(path) = self.path.clone() else { return };
+        let (change, now) = self.rec.check(&path);
+        match diskwatch::decide(change, self.is_dirty()) {
+            Action::Nothing => self.rec = now, // e.g. touched, same content
+            Action::Reload => {
+                self.reload_from_disk(cx);
+            }
+            Action::Warn(c) => {
+                self.banner = Some(if c == Change::Deleted { Banner::Deleted } else { Banner::Changed });
+                if c == Change::Deleted {
+                    self.rec = now; // saving recreates it without a second question
+                }
+                self.changed(cx);
+            }
+        }
+    }
+
+    /// Replace the buffer with the file's content (cursor line/column and scroll kept
+    /// where they still exist). On failure the buffer stays and a bar tells the user.
+    fn reload_from_disk(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(path) = self.path.clone() else { return false };
+        let loaded = std::fs::read(&path)
+            .map_err(|e| format!("{}: {e}", path.display()))
+            .and_then(|bytes| buffer::decode(&bytes).map(|b| (b, bytes)).map_err(|e| format!("{}: {e}", path.display())));
+        match loaded {
+            Ok((new, bytes)) => {
+                self.buf.reload_from(new);
+                self.rec = DiskRecord::after_io(&path, &bytes);
+                self.syntax = None; // the old tree belongs to the old text
+                self.marked = None;
+                self.banner = None;
+                self.top = self.top.min(self.buf.line_count() - 1);
+                cx.emit(PaneEvent::Notice(format!("外部の変更を再読み込みしました: {}", self.title())));
+                self.changed(cx);
+                true
+            }
+            Err(e) => {
+                cx.emit(PaneEvent::Notice(format!("外部の変更を再読み込みできません: {e}")));
+                self.banner = Some(Banner::Changed);
+                self.changed(cx);
+                false
+            }
+        }
+    }
+
+    /// Bar button "再読み込み": with unsaved edits, ask before discarding them.
+    fn banner_reload(&mut self, cx: &mut Context<Self>) {
+        if self.is_dirty() {
+            self.banner = Some(Banner::ConfirmReload);
+            cx.notify();
+        } else {
+            self.reload_from_disk(cx);
+        }
+    }
+
+    fn banner_discard_reload(&mut self, cx: &mut Context<Self>) {
+        self.reload_from_disk(cx);
+    }
+
+    /// Bar button "自分の変更を保持": ignore the external change; the next save overwrites it.
+    fn banner_keep(&mut self, cx: &mut Context<Self>) {
+        if let Some(p) = self.path.as_deref() {
+            self.rec = DiskRecord::current(p);
+        }
+        self.banner = None;
+        cx.emit(PaneEvent::Notice("自分の変更を保持しました。保存すると外部の変更を上書きします".into()));
+        self.changed(cx);
+    }
+
+    fn banner_cancel(&mut self, cx: &mut Context<Self>) {
+        self.banner = match self.banner {
+            Some(Banner::ConfirmReload) => Some(Banner::Changed),
+            Some(Banner::ConfirmOverwrite) => None,
+            b => b,
+        };
+        cx.notify();
+    }
+
+    fn banner_dismiss(&mut self, cx: &mut Context<Self>) {
+        self.banner = None;
+        cx.notify();
+    }
+
+    /// Overwrite the disk version (confirmed, or nothing to confirm).
+    fn write_now(&mut self, cx: &mut Context<Self>) {
+        match self.save_unchecked() {
+            Ok(true) => {
+                let p = self.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+                cx.emit(PaneEvent::Notice(format!("Saved {p}")));
+                self.changed(cx);
+            }
+            Ok(false) => cx.emit(PaneEvent::NeedSavePath),
+            Err(e) => cx.emit(PaneEvent::Notice(format!("Save failed: {e}"))),
+        }
     }
 
     /// Status bar text: position, encoding, line ending, path.
@@ -280,15 +465,12 @@ impl EditorPane {
     }
 
     fn do_save(&mut self, cx: &mut Context<Self>) {
-        match self.save() {
-            Ok(true) => {
-                let p = self.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
-                cx.emit(PaneEvent::Notice(format!("Saved {p}")));
-                self.changed(cx);
-            }
-            Ok(false) => cx.emit(PaneEvent::NeedSavePath),
-            Err(e) => cx.emit(PaneEvent::Notice(format!("Save failed: {e}"))),
+        if self.path.is_some() && self.save_blocked() {
+            self.banner = Some(Banner::ConfirmOverwrite);
+            self.changed(cx);
+            return;
         }
+        self.write_now(cx);
     }
 
     // --- layout --------------------------------------------------------------
@@ -311,9 +493,14 @@ impl EditorPane {
         if self.search.open { self.bar_row_h() * if self.search.show_replace { 2.0 } else { 1.0 } } else { px(0.0) }
     }
 
+    /// Height of the file-on-disk bar at the top (0 when none).
+    fn banner_h(&self) -> Pixels {
+        if self.banner.is_some() { self.bar_row_h() } else { px(0.0) }
+    }
+
     /// Height available to the text rows.
     fn text_h(&self) -> Pixels {
-        (self.view.height - self.bar_h()).max(self.lh)
+        (self.view.height - self.bar_h() - self.banner_h()).max(self.lh)
     }
 
     fn rows(&self) -> usize {
@@ -438,7 +625,7 @@ impl EditorPane {
     fn hit(&self, pos: gpui_kit::Point<Pixels>) -> usize {
         let rows = self.vrows();
         let Some(last) = rows.len().checked_sub(1) else { return self.buf.len_chars() };
-        let fy = f32::from((pos.y - self.origin.y) / self.lh).floor().max(0.0) as usize;
+        let fy = f32::from((pos.y - self.origin.y - self.banner_h()) / self.lh).floor().max(0.0) as usize;
         let row = &rows[fy.min(last)];
         let x = f32::from((pos.x - self.origin.x - self.text_x0()) / self.cw);
         let x = x + if self.wrap() { 0.0 } else { self.left as f32 };
@@ -483,9 +670,10 @@ impl EditorPane {
         let Some(d) = &self.drag else { return };
         let (unit, base) = (d.unit, d.base.clone());
         // Dragging past the top/bottom edge scrolls.
-        if e.position.y < self.origin.y {
+        let text_top = self.origin.y + self.banner_h();
+        if e.position.y < text_top {
             self.top = self.top.saturating_sub(1);
-        } else if e.position.y > self.origin.y + self.text_h() {
+        } else if e.position.y > text_top + self.text_h() {
             self.top = (self.top + 1).min(self.buf.line_count() - 1);
         }
         let p = self.hit(e.position);
@@ -535,6 +723,24 @@ impl EditorPane {
         if m.control {
             return;
         }
+        if !self.in_bar() {
+            match (self.banner, ks.key.as_str()) {
+                (Some(Banner::ConfirmReload), "enter") => self.banner_discard_reload(cx),
+                (Some(Banner::ConfirmOverwrite), "enter") => self.write_now(cx),
+                (Some(Banner::ConfirmReload | Banner::ConfirmOverwrite), "escape") => self.banner_cancel(cx),
+                _ => {
+                    return self.on_key_down_text(e, cx);
+                }
+            }
+            cx.stop_propagation();
+            return;
+        }
+        self.on_key_down_text(e, cx)
+    }
+
+    fn on_key_down_text(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) {
+        let ks = &e.keystroke;
+        let m = &ks.modifiers;
         if self.search.open {
             if ks.key == "escape" {
                 self.close_search(cx);
@@ -761,6 +967,71 @@ impl EditorPane {
             cx.stop_propagation();
             f(this, cx);
         })
+    }
+
+    /// The bar at the top about a file that changed, vanished or would be overwritten.
+    fn render_banner(&self, cx: &mut Context<Self>) -> Option<gpui_kit::Div> {
+        type Handler = fn(&mut EditorPane, &mut Context<EditorPane>);
+        let b = self.banner?;
+        let cfg = config::get();
+        let (th, ec) = (&cfg.theme, &cfg.theme.editor);
+        let (msg, buttons): (&str, Vec<(&str, Handler)>) = match b {
+            Banner::Changed => (
+                "⚠ ファイルが外部で変更されました",
+                vec![("再読み込み (自分の変更を破棄)", Self::banner_reload), ("自分の変更を保持", Self::banner_keep)],
+            ),
+            Banner::ConfirmReload => (
+                "未保存の変更を破棄して、ディスク上の内容を読み込みますか?",
+                vec![("破棄して再読み込み (Enter)", Self::banner_discard_reload), ("キャンセル (Esc)", Self::banner_cancel)],
+            ),
+            Banner::Deleted => (
+                "⚠ ファイルが削除または移動されました (保存すると再作成されます)",
+                vec![("保存して再作成", Self::do_save), ("閉じる", Self::banner_dismiss)],
+            ),
+            Banner::ConfirmOverwrite => (
+                "⚠ ディスク上のファイルが外部で変更されています。保存すると外部の変更を上書きします",
+                vec![("上書き保存 (Enter)", Self::write_now), ("キャンセル (Esc)", Self::banner_cancel)],
+            ),
+        };
+        let (lh, fg) = (self.lh, hsla(th.foreground));
+        let mut row = div()
+            .flex_none()
+            .w_full()
+            .h(self.bar_row_h())
+            .px(px(8.0))
+            .gap(px(6.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .bg(hsla(ec.current_line))
+            .border_b_1()
+            .border_color(hsla(th.ansi[3]))
+            .text_color(fg)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    window.focus(&this.focus_handle, cx);
+                    cx.emit(PaneEvent::Focused);
+                }),
+            )
+            .child(div().flex_1().min_w(px(0.0)).overflow_hidden().whitespace_nowrap().child(msg));
+        for (label, f) in buttons {
+            row = row.child(
+                div()
+                    .flex_none()
+                    .px(px(7.0))
+                    .h(lh)
+                    .flex()
+                    .items_center()
+                    .rounded(px(3.0))
+                    .cursor_pointer()
+                    .bg(hsla(ec.selection))
+                    .child(label)
+                    .on_mouse_down(MouseButton::Left, Self::click(cx, f)),
+            );
+        }
+        Some(row)
     }
 
     /// The find/replace bar drawn over the bottom of the pane.
@@ -1038,7 +1309,7 @@ impl EntityInputHandler for EditorPane {
         Some(Bounds::new(
             point(
                 element_bounds.origin.x + self.text_x0() + self.cw * cx_cols,
-                element_bounds.origin.y + self.lh * ri as f32,
+                element_bounds.origin.y + self.banner_h() + self.lh * ri as f32,
             ),
             size(self.cw, self.lh),
         ))
@@ -1283,15 +1554,24 @@ impl Render for EditorPane {
                     return;
                 }
                 let c = &config::get().editor;
-                this.buf.insert_tab(c.tab_width, c.insert_spaces);
+                if this.buf.selection_spans_lines() {
+                    this.buf.indent_lines(c.tab_width, c.insert_spaces);
+                } else {
+                    this.buf.insert_tab(c.tab_width, c.insert_spaces);
+                }
                 this.edited(cx);
             }))
-            // Shift+Tab is swallowed (not a focus move); there is nothing to outdent in stage 1.
+            // Shift+Tab: outdent the selected lines (the cursor line without a selection).
             .on_action(cx.listener(|this, _: &EditBackTab, _, cx| {
                 if this.in_bar() {
                     this.switch_bar_field(cx);
+                    return;
+                }
+                if this.buf.outdent_lines(config::get().editor.tab_width) {
+                    this.edited(cx);
                 }
             }))
+            .on_action(cx.listener(|_, _: &SaveAs, _, cx| cx.emit(PaneEvent::NeedSavePath)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
@@ -1325,7 +1605,8 @@ impl Render for EditorPane {
             );
         root.text_style().font_fallbacks = Some(FontFallbacks::from_fonts(cfg.font.fallback.clone()));
         let bar = self.search.open.then(|| self.render_bar(&sel, cx));
-        root.children(row_els).children(bar)
+        let banner = self.render_banner(cx);
+        root.children(banner).children(row_els).children(bar)
     }
 }
 
@@ -1379,6 +1660,65 @@ mod tests {
         let e = write_buffer(&d.join("nope/x.txt"), &mut b).err().unwrap();
         assert!(e.contains("nope"), "{e}");
         assert!(b.is_dirty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn external_change_flow_own_save_clean_reload_and_conflict() {
+        let d = tmpdir("external");
+        let f = d.join("a.txt");
+        std::fs::write(&f, "one\ntwo\n").unwrap();
+        let mut b = load(Some(&f)).unwrap();
+        // our own save never counts as an external change
+        b.move_doc_end(false);
+        b.insert_text("three\n");
+        let mut rec = write_buffer(&f, &mut b).unwrap();
+        assert_eq!(rec.check(&f).0, Change::Unchanged);
+        // somebody else edits: a clean buffer reloads ...
+        std::fs::write(&f, "one\ntwo\nthree\nfour (external)\n").unwrap();
+        let (c, now) = rec.check(&f);
+        assert_eq!((c, diskwatch::decide(c, b.is_dirty())), (Change::Modified, Action::Reload));
+        b.reload_from(load(Some(&f)).unwrap());
+        rec = now;
+        assert_eq!(b.line_count(), 5);
+        assert!(!b.is_dirty());
+        // ... while unsaved edits make it a conflict
+        b.insert_text("mine ");
+        std::fs::write(&f, "replaced entirely\n").unwrap();
+        let (c, _) = rec.check(&f);
+        assert_eq!(diskwatch::decide(c, b.is_dirty()), Action::Warn(Change::Modified));
+        // the record was not adopted, so a save is still recognised as overwriting
+        assert_eq!(rec.check(&f).0, Change::Modified);
+        // "keep my changes": adopt the disk state, then saving is unremarkable
+        rec = DiskRecord::current(&f);
+        assert_eq!(rec.check(&f).0, Change::Unchanged);
+        rec = write_buffer(&f, &mut b).unwrap();
+        assert_eq!(rec.check(&f).0, Change::Unchanged);
+        assert!(std::fs::read_to_string(&f).unwrap().contains("mine "));
+        // deleted while open: warned once, saving recreates it
+        std::fs::remove_file(&f).unwrap();
+        let (c, gone) = rec.check(&f);
+        assert_eq!(diskwatch::decide(c, false), Action::Warn(Change::Deleted));
+        assert_eq!(gone.check(&f).0, Change::Unchanged);
+        rec = write_buffer(&f, &mut b).unwrap();
+        assert!(f.exists());
+        assert_eq!(rec.check(&f).0, Change::Unchanged);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn save_as_new_path_updates_language_and_watch_target() {
+        let d = tmpdir("saveas");
+        let (a, b_path) = (d.join("a.txt"), d.join("b.rs"));
+        std::fs::write(&a, "fn main() {}\n").unwrap();
+        let mut b = load(Some(&a)).unwrap();
+        assert_eq!(Lang::from_path(&a), None);
+        let rec = write_buffer(&b_path, &mut b).unwrap();
+        // language follows the new extension; the new file is what is watched
+        assert!(Lang::from_path(&b_path).is_some());
+        assert_eq!(rec.check(&b_path).0, Change::Unchanged);
+        std::fs::write(&a, "changed elsewhere\n").unwrap();
+        assert_eq!(rec.check(&b_path).0, Change::Unchanged, "the old path is no longer watched");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -82,6 +82,20 @@ pub struct ThemeConfig {
     pub background: u32,
     pub ansi: [u32; 16],
     pub editor: EditorColors,
+    pub filetree: FiletreeColors,
+}
+
+/// Colors of the sidebar file tree (`theme.filetree`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FiletreeColors {
+    pub foreground: u32,
+    pub directory: u32,
+    /// Background of the selected row.
+    pub selection: u32,
+    /// Text color of the file shown in the active editor.
+    pub active_file: u32,
+    /// Icons, the root path and the "…more" row.
+    pub muted: u32,
 }
 
 /// Colors of the built-in editor (`theme.editor`).
@@ -111,11 +125,11 @@ impl SyntaxColors {
 /// used to derive syntax colors for legacy themes that set only foreground/background.
 const DARK_SYNTAX: [u32; CATS.len()] = [
     0x569cd6, 0xce9178, 0xd7ba7d, 0x6a9955, 0xdcdcaa, 0x4ec9b0, 0xb5cea8, 0x4fc1ff, 0x9cdcfe, 0x9cdcfe, 0xd4d4d4, 0x9b9b9b,
-    0x569cd6, 0x9cdcfe, 0x569cd6, 0x3794ff,
+    0x569cd6, 0x9cdcfe, 0x569cd6, 0x3794ff, 0xc586c0, 0xe5c07b, 0xce9178,
 ];
 const LIGHT_SYNTAX: [u32; CATS.len()] = [
     0xcf222e, 0x0a3069, 0x0550ae, 0x6e7781, 0x8250df, 0x953800, 0x0550ae, 0x0550ae, 0x24292f, 0x0550ae, 0xcf222e, 0x57606a,
-    0x116329, 0x0550ae, 0x0550ae, 0x0969da,
+    0x116329, 0x0550ae, 0x0550ae, 0x0969da, 0x8250df, 0x953800, 0x0a3069,
 ];
 
 /// Font overrides of the editor; unset fields use the terminal's `font`.
@@ -149,6 +163,8 @@ pub struct EditorConfig {
 /// `editor.open_split`: direction of the split `mt-edit` makes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OpenSplit {
+    /// Beside the calling pane, except inside a side-by-side split (then `Down`, see `openplan::split_axis`).
+    Auto,
     Right,
     Down,
 }
@@ -167,9 +183,37 @@ pub struct UiConfig {
     pub sidebar_width: f32,
 }
 
+/// Session restore (`session:`): the layout is saved to `~/.config/minimal-terminal/state/session.json`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionConfig {
+    /// Restore the last session at launch (and keep saving it). Ignored when `startup:` is set.
+    pub restore: bool,
+    /// Also restore the window size / position / maximized state (needs `restore`).
+    pub restore_window: bool,
+    /// Save at most this often (seconds) while the state changes.
+    pub save_interval_secs: u64,
+}
+
+pub const SESSION_INTERVAL_MAX: usize = 3600;
+
+/// Sidebar file tree (`filetree:`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FiletreeConfig {
+    /// Fixed root (absolute, `~` expanded); `None` = `auto` (the focused terminal pane's cwd).
+    pub root: Option<PathBuf>,
+    pub show_hidden: bool,
+    pub respect_gitignore: bool,
+    /// Entries shown per directory.
+    pub max_entries: usize,
+}
+
+pub const FILETREE_MAX_ENTRIES_LIMIT: usize = 1_000_000;
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub ui: UiConfig,
+    pub session: SessionConfig,
+    pub filetree: FiletreeConfig,
     pub font: FontConfig,
     pub editor: EditorConfig,
     pub window: WindowConfig,
@@ -196,6 +240,8 @@ const DEFAULT_CONFIG_YAML: &str = DARK_THEME_YAML;
 fn blank() -> Config {
     Config {
         ui: UiConfig { sidebar_width: 0.0 },
+        session: SessionConfig { restore: true, restore_window: true, save_interval_secs: 2 },
+        filetree: FiletreeConfig { root: None, show_hidden: false, respect_gitignore: true, max_entries: 5000 },
         font: FontConfig { family: String::new(), fallback: Vec::new(), size: 0.0, line_height: 0.0 },
         editor: EditorConfig {
             tab_width: 4,
@@ -203,7 +249,7 @@ fn blank() -> Config {
             line_numbers: true,
             wrap: false,
             font: EditorFont::default(),
-            open_split: OpenSplit::Right,
+            open_split: OpenSplit::Auto,
             set_editor_env: false,
             syntax_highlight: true,
             syntax_max_bytes: 1_048_576,
@@ -228,6 +274,7 @@ fn blank() -> Config {
             background: 0,
             ansi: [0; 16],
             editor: derive_editor_colors(0, 0),
+            filetree: derive_filetree_colors(0, 0),
         },
         theme_source: None,
         startup: None,
@@ -500,7 +547,7 @@ fn parse_strict(
     };
 
     let mut cfg = base;
-    check_keys(&root, "", &["font", "window", "terminal", "theme", "ui", "editor", "startup"]);
+    check_keys(&root, "", &["font", "window", "terminal", "theme", "ui", "editor", "startup", "session", "filetree"]);
 
     // Layer 1: the theme file (when `theme:` is a string).
     let mut merged = Mapping::new();
@@ -537,6 +584,12 @@ fn parse_strict(
     }
     if let Some(m) = section(&merged, "editor") {
         read_editor(&m, &mut cfg.editor);
+    }
+    if let Some(m) = section(&merged, "session") {
+        read_session(&m, &mut cfg.session);
+    }
+    if let Some(m) = section(&merged, "filetree") {
+        read_filetree(&m, &mut cfg.filetree);
     }
     if let Some(m) = section(&merged, "window") {
         read_window(&m, &mut cfg.window);
@@ -714,6 +767,45 @@ fn read_ui(m: &Mapping, out: &mut UiConfig) {
     }
 }
 
+fn read_session(m: &Mapping, out: &mut SessionConfig) {
+    check_keys(m, "session.", &["restore", "restore_window", "save_interval_secs"]);
+    if let Some(v) = field::<bool>(m, "session", "restore") {
+        out.restore = v;
+    }
+    if let Some(v) = field::<bool>(m, "session", "restore_window") {
+        out.restore_window = v;
+    }
+    if let Some(v) = positive_usize(m, "session", "save_interval_secs", SESSION_INTERVAL_MAX) {
+        out.save_interval_secs = v as u64;
+    }
+}
+
+fn read_filetree(m: &Mapping, out: &mut FiletreeConfig) {
+    check_keys(m, "filetree.", &["root", "show_hidden", "respect_gitignore", "max_entries"]);
+    if let Some(v) = field::<String>(m, "filetree", "root") {
+        let t = v.trim();
+        if t.eq_ignore_ascii_case("auto") {
+            out.root = None;
+        } else {
+            let p = expand_tilde(t);
+            if p.is_absolute() {
+                out.root = Some(p);
+            } else {
+                warn(format!("invalid `filetree.root`: `{v}` must be `auto` or an absolute path (~ allowed); using default"));
+            }
+        }
+    }
+    if let Some(v) = field::<bool>(m, "filetree", "show_hidden") {
+        out.show_hidden = v;
+    }
+    if let Some(v) = field::<bool>(m, "filetree", "respect_gitignore") {
+        out.respect_gitignore = v;
+    }
+    if let Some(v) = positive_usize(m, "filetree", "max_entries", FILETREE_MAX_ENTRIES_LIMIT) {
+        out.max_entries = v;
+    }
+}
+
 fn read_editor(m: &Mapping, out: &mut EditorConfig) {
     check_keys(
         m,
@@ -743,9 +835,10 @@ fn read_editor(m: &Mapping, out: &mut EditorConfig) {
     }
     if let Some(v) = field::<String>(m, "editor", "open_split") {
         match v.as_str() {
+            "auto" => out.open_split = OpenSplit::Auto,
             "right" => out.open_split = OpenSplit::Right,
             "down" => out.open_split = OpenSplit::Down,
-            other => warn(format!("invalid `editor.open_split`: `{other}` (expected right|down); using default")),
+            other => warn(format!("invalid `editor.open_split`: `{other}` (expected auto|right|down); using default")),
         }
     }
     match m.get("font") {
@@ -942,7 +1035,7 @@ fn theme_file_layer(text: &str, label: &str, dir: Option<&std::path::Path>) -> R
     let mut section_colors = Mapping::new();
     for (k, v) in m {
         match k.as_str() {
-            Some("font" | "window" | "terminal" | "ui" | "editor" | "startup") => {
+            Some("font" | "window" | "terminal" | "ui" | "editor" | "startup" | "session" | "filetree") => {
                 out.insert(k, v);
             }
             Some("mode" | "foreground" | "background" | "ansi") => {
@@ -1011,7 +1104,7 @@ fn load_theme_layer(spec: &str, dir: Option<&std::path::Path>) -> (Mapping, Opti
 }
 
 fn read_theme(m: &Mapping, sec: &str, out: &mut ThemeConfig) {
-    check_keys(m, &format!("{sec}."), &["mode", "foreground", "background", "ansi", "editor"]);
+    check_keys(m, &format!("{sec}."), &["mode", "foreground", "background", "ansi", "editor", "filetree"]);
     if let Some(s) = field::<String>(m, sec, "mode") {
         match s.as_str() {
             "dark" => out.mode = ThemeModeSetting::Dark,
@@ -1029,6 +1122,7 @@ fn read_theme(m: &Mapping, sec: &str, out: &mut ThemeConfig) {
         out.background = c;
     }
     read_editor_colors(m, sec, out);
+    read_filetree_colors(m, sec, out);
     match m.get("ansi") {
         None | Some(Value::Null) => {}
         Some(Value::Mapping(am)) => {
@@ -1116,6 +1210,47 @@ fn read_editor_colors(m: &Mapping, sec: &str, out: &mut ThemeConfig) {
             None if colors_changed => out.editor.syntax.0[i] = d.syntax.0[i],
             None => {}
         }
+    }
+}
+
+/// `theme.filetree.*`: same rule as the editor colors (explicit wins; a layer that sets
+/// foreground/background without them gets colors derived from those).
+fn read_filetree_colors(m: &Mapping, sec: &str, out: &mut ThemeConfig) {
+    let fm = match m.get("filetree") {
+        None | Some(Value::Null) => None,
+        Some(Value::Mapping(fm)) => {
+            check_keys(fm, &format!("{sec}.filetree."), &["foreground", "directory", "selection", "active_file", "muted"]);
+            Some(fm)
+        }
+        Some(_) => {
+            warn(format!("invalid `{sec}.filetree`: must be a mapping; using default"));
+            None
+        }
+    };
+    let colors_changed = ["foreground", "background"].iter().any(|k| m.get(*k).is_some_and(|v| !v.is_null()));
+    let d = derive_filetree_colors(out.foreground, out.background);
+    let sec = format!("{sec}.filetree");
+    let pick = |key: &str, cur: &mut u32, derived: u32| match fm.and_then(|fm| color_field(fm, &sec, key)) {
+        Some(c) => *cur = c,
+        None if colors_changed => *cur = derived,
+        None => {}
+    };
+    pick("foreground", &mut out.filetree.foreground, d.foreground);
+    pick("directory", &mut out.filetree.directory, d.directory);
+    pick("selection", &mut out.filetree.selection, d.selection);
+    pick("active_file", &mut out.filetree.active_file, d.active_file);
+    pick("muted", &mut out.filetree.muted, d.muted);
+}
+
+/// File tree colors derived from the terminal's foreground/background.
+pub fn derive_filetree_colors(fg: u32, bg: u32) -> FiletreeColors {
+    let light = (((bg >> 16) & 0xff) * 299 + ((bg >> 8) & 0xff) * 587 + (bg & 0xff) * 114) > 128_000;
+    FiletreeColors {
+        foreground: fg,
+        directory: if light { 0x0550ae } else { 0x569cd6 },
+        selection: mix_rgb(bg, fg, 0.14),
+        active_file: if light { 0x953800 } else { 0xe5c07b },
+        muted: mix_rgb(bg, fg, 0.5),
     }
 }
 
@@ -1230,6 +1365,7 @@ mod tests {
                     "editor",
                     &["tab_width", "insert_spaces", "line_numbers", "wrap", "open_split", "set_editor_env", "syntax_highlight", "syntax_max_bytes"],
                 ),
+                ("filetree", &["root", "show_hidden", "respect_gitignore", "max_entries"]),
                 ("font", &["family", "fallback", "size", "line_height"]),
                 ("window", &["columns", "rows", "opacity", "blur"]),
                 ("terminal", &["working_directory", "scrollback", "env"]),
@@ -1243,6 +1379,10 @@ mod tests {
             let ed = m["theme"]["editor"].as_mapping().unwrap_or_else(|| panic!("{name}: theme.editor"));
             for k in ["line_number", "current_line", "selection", "cursor", "search_match", "search_current"] {
                 assert!(ed.contains_key(k), "{name}: theme.editor.{k}");
+            }
+            let ft = m["theme"]["filetree"].as_mapping().unwrap_or_else(|| panic!("{name}: theme.filetree"));
+            for k in ["foreground", "directory", "selection", "active_file", "muted"] {
+                assert!(ft.contains_key(k), "{name}: theme.filetree.{k}");
             }
             let sy = ed["syntax"].as_mapping().unwrap_or_else(|| panic!("{name}: theme.editor.syntax"));
             for c in CATS {
@@ -1531,13 +1671,17 @@ mod tests {
     #[test]
     fn mt_edit_settings_default_parse_and_fall_back() {
         let c = Config::default();
-        assert_eq!((c.editor.open_split, c.editor.set_editor_env), (OpenSplit::Right, false));
+        assert_eq!((c.editor.open_split, c.editor.set_editor_env), (OpenSplit::Auto, false));
+        let c = parse("editor:\n  open_split: right\n", "t");
+        assert_eq!(c.editor.open_split, OpenSplit::Right);
+        let c = parse("editor:\n  open_split: auto\n", "t");
+        assert_eq!(c.editor.open_split, OpenSplit::Auto);
         let c = parse("editor:\n  open_split: down\n  set_editor_env: true\n", "t");
         assert_eq!((c.editor.open_split, c.editor.set_editor_env), (OpenSplit::Down, true));
         // invalid values fall back per item
         let c = parse("editor:\n  open_split: left\n  set_editor_env: maybe\n  wrap: true\n", "t");
-        assert_eq!((c.editor.open_split, c.editor.set_editor_env, c.editor.wrap), (OpenSplit::Right, false, true));
-        assert_eq!(parse("editor:\n  open_split: 3\n", "t").editor.open_split, OpenSplit::Right);
+        assert_eq!((c.editor.open_split, c.editor.set_editor_env, c.editor.wrap), (OpenSplit::Auto, false, true));
+        assert_eq!(parse("editor:\n  open_split: 3\n", "t").editor.open_split, OpenSplit::Auto);
     }
 
     #[test]
@@ -1616,6 +1760,41 @@ mod tests {
         let c = parse_in("startup:\n  groups: []\n", &dir);
         assert!(c.startup.is_none());
     }
+
+    #[test]
+    fn session_defaults_validation_and_layering() {
+        let d = Config::default().session;
+        assert_eq!(d, SessionConfig { restore: true, restore_window: true, save_interval_secs: 2 });
+        // config.yaml alone
+        let c = parse("session:\n  restore: false\n  save_interval_secs: 10\n", "t");
+        assert_eq!(c.session, SessionConfig { restore: false, restore_window: true, save_interval_secs: 10 });
+        // invalid items fall back individually
+        for bad in ["0", "99999", "abc", "-3"] {
+            let c = parse(&format!("session:\n  restore: false\n  save_interval_secs: {bad}\n"), "t");
+            assert_eq!(c.session, SessionConfig { restore: false, restore_window: true, save_interval_secs: 2 }, "{bad}");
+        }
+        assert!(parse("session:\n  restore: maybe\n", "t").session.restore);
+        // restore_window: default on, switchable, invalid value keeps the default
+        assert!(!parse("session:\n  restore_window: false\n", "t").session.restore_window);
+        assert!(parse("session:\n  restore_window: maybe\n", "t").session.restore_window);
+        assert!(parse("session:\n  restore: false\n", "t").session.restore_window);
+        // theme file < config.yaml, key by key
+        let dir = tmpdir("session-merge");
+        std::fs::write(dir.join("themes/t.yaml"), "session:\n  restore: false\n  save_interval_secs: 7\n").unwrap();
+        let c = parse_in("theme: t.yaml\n", &dir);
+        assert_eq!(c.session, SessionConfig { restore: false, restore_window: true, save_interval_secs: 7 });
+        let c = parse_in("theme: t.yaml\nsession:\n  restore: true\n", &dir);
+        assert_eq!(c.session, SessionConfig { restore: true, restore_window: true, save_interval_secs: 7 });
+        let _ = std::fs::remove_dir_all(&dir);
+        // both embedded themes document the same defaults
+        for y in [DARK_THEME_YAML, LIGHT_THEME_YAML] {
+            let c = parse_with(y, "t", Config::default(), None);
+            assert_eq!(c.session, d);
+            let v: Value = serde_yaml_ng::from_str(y).unwrap();
+            assert_eq!(v["session"]["restore"], Value::Bool(true));
+        }
+    }
+
     // --- syntax / search colors and editor.syntax_* ---
 
     fn yaml_syntax(name: &str, y: &str) -> Vec<(String, u32)> {
@@ -1691,6 +1870,67 @@ mod tests {
         assert_eq!((c.editor.syntax_highlight, c.editor.syntax_max_bytes), (false, 5000));
         let c = parse_in("theme: t.yaml\neditor:\n  syntax_highlight: true\n", &d);
         assert_eq!((c.editor.syntax_highlight, c.editor.syntax_max_bytes), (true, 5000));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    // --- filetree ---
+
+    #[test]
+    fn filetree_defaults_validation_and_layering() {
+        let d = Config::default().filetree;
+        assert_eq!(d, FiletreeConfig { root: None, show_hidden: false, respect_gitignore: true, max_entries: 5000 });
+        let c = parse("filetree:\n  root: /opt/x\n  show_hidden: true\n  respect_gitignore: false\n  max_entries: 10\n", "t");
+        assert_eq!(
+            c.filetree,
+            FiletreeConfig { root: Some(PathBuf::from("/opt/x")), show_hidden: true, respect_gitignore: false, max_entries: 10 }
+        );
+        // `auto` (any case) resets; ~ is expanded
+        assert_eq!(parse("filetree:\n  root: AUTO\n", "t").filetree.root, None);
+        if let Some(h) = home() {
+            assert_eq!(parse("filetree:\n  root: ~/src\n", "t").filetree.root, Some(h.join("src")));
+        }
+        // invalid values fall back per item
+        let c = parse("filetree:\n  root: relative/dir\n  show_hidden: maybe\n  max_entries: 0\n  respect_gitignore: false\n", "t");
+        assert_eq!(c.filetree, FiletreeConfig { respect_gitignore: false, ..d.clone() });
+        for bad in ["-1", "\"many\"", "1000001"] {
+            assert_eq!(parse(&format!("filetree:\n  max_entries: {bad}\n"), "t").filetree.max_entries, 5000, "{bad}");
+        }
+        assert_eq!(parse("filetree: 5\n", "t").filetree, d);
+        // theme file < config.yaml, key by key
+        let dir = tmpdir("filetree-merge");
+        std::fs::write(dir.join("themes/t.yaml"), "filetree:\n  show_hidden: true\n  max_entries: 7\n").unwrap();
+        let c = parse_in("theme: t.yaml\n", &dir);
+        assert_eq!((c.filetree.show_hidden, c.filetree.max_entries), (true, 7));
+        let c = parse_in("theme: t.yaml\nfiletree:\n  max_entries: 9\n", &dir);
+        assert_eq!((c.filetree.show_hidden, c.filetree.max_entries), (true, 9));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn filetree_colors_defaults_overrides_and_legacy_derivation() {
+        let c = Config::default();
+        assert_eq!(c.theme.filetree.directory, 0x569cd6);
+        assert_eq!(c.theme.filetree.active_file, 0xe5c07b);
+        let l = parse("theme: light\n", "t");
+        assert_eq!((l.theme.filetree.foreground, l.theme.filetree.selection), (0x1f2328, 0xe6ebf1));
+        let c = parse("theme:\n  filetree:\n    directory: \"#010203\"\n    muted: red\n    bogus: \"#000000\"\n", "t");
+        assert_eq!(c.theme.filetree.directory, 0x010203);
+        assert_eq!(c.theme.filetree.muted, 0x858585); // invalid => default
+        assert_eq!(parse("theme:\n  filetree: 5\n", "t").theme.filetree, Config::default().theme.filetree);
+        // a legacy theme (only foreground/background) never inherits the dark colors
+        let d = tmpdir("filetree-legacy");
+        std::fs::write(d.join("themes/old.yaml"), "mode: light\nforeground: \"#111111\"\nbackground: \"#f0f0f0\"\n").unwrap();
+        let c = parse_in("theme: old.yaml\n", &d);
+        assert_eq!(c.theme.filetree, derive_filetree_colors(0x111111, 0xf0f0f0));
+        assert_eq!(c.theme.filetree.directory, 0x0550ae);
+        // the built-in palettes match the theme files
+        for (y, w) in [(DARK_THEME_YAML, Config::default()), (LIGHT_THEME_YAML, parse("theme: light\n", "t"))] {
+            let v: Value = serde_yaml_ng::from_str(y).unwrap();
+            let f = &v["theme"]["filetree"];
+            let g = |k: &str| parse_color(f[k].as_str().unwrap()).unwrap();
+            let t = w.theme.filetree;
+            assert_eq!((t.foreground, t.directory, t.selection, t.active_file, t.muted), (g("foreground"), g("directory"), g("selection"), g("active_file"), g("muted")));
+        }
+        assert_eq!(derive_filetree_colors(0xd4d4d4, 0x1e1e1e).directory, Config::default().theme.filetree.directory);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

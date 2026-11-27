@@ -1,13 +1,17 @@
 mod buffer;
 mod config;
+mod diskwatch;
 mod docs;
 mod editor;
+mod filetree;
 mod ipc;
 // Shared with the `mt-edit` binary; its client half is unused here.
 #[allow(dead_code)]
 mod ipc_proto;
+mod openplan;
 mod prompt;
 mod search;
+mod session;
 mod syntax;
 mod startup;
 mod terminal;
@@ -58,10 +62,15 @@ fn main() {
             px((cfg.window.columns as f32 * cell_w).ceil() + workspace::PANE_BORDER * 2.0),
             px(cfg.window.rows as f32 * line_h + CHROME_HEIGHT + top),
         );
+        let window_bounds = match session::saved_window() {
+            Some(saved) => {
+                session::WINDOW_RESTORED.store(true, std::sync::atomic::Ordering::Relaxed);
+                restored_bounds(&saved, cx)
+            }
+            None => WindowBounds::Windowed(Bounds::centered(None, window_size, cx)),
+        };
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                None, window_size, cx,
-            ))),
+            window_bounds: Some(window_bounds),
             window_background: if cfg.window.opacity < 1.0 {
                 if cfg.window.blur {
                     WindowBackgroundAppearance::Blurred
@@ -107,4 +116,35 @@ fn main() {
         .detach();
         cx.activate(true);
     });
+}
+
+/// Bounds for a saved window state, fitted to the screens that exist now (see
+/// `session::fit_window`). Maximized / fullscreen keep the fitted size as their restore size.
+fn restored_bounds(saved: &session::WindowState, cx: &mut App) -> WindowBounds {
+    use gpui_kit::{point, Pixels};
+    let rect = |b: Bounds<Pixels>| {
+        (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height))
+    };
+    // main display first
+    let mut displays: Vec<session::Rect> = Vec::new();
+    if let Some(d) = cx.primary_display() {
+        displays.push(rect(d.visible_bounds()));
+    }
+    for d in cx.displays() {
+        let r = rect(d.visible_bounds());
+        if !displays.contains(&r) {
+            displays.push(r);
+        }
+    }
+    let p = session::fit_window(saved, &displays);
+    let sz = size(px(p.width), px(p.height));
+    let bounds = match p.origin {
+        Some((x, y)) => Bounds::new(point(px(x), px(y)), sz),
+        None => Bounds::centered(None, sz, cx),
+    };
+    match saved.mode {
+        session::WindowMode::Windowed => WindowBounds::Windowed(bounds),
+        session::WindowMode::Maximized => WindowBounds::Maximized(bounds),
+        session::WindowMode::Fullscreen => WindowBounds::Fullscreen(bounds),
+    }
 }

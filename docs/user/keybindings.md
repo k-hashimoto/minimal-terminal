@@ -45,6 +45,17 @@ macOS 前提です (`Cmd` = ⌘、`Ctrl` = ⌃、`Opt` = ⌥)。現在キーバ�
 | `Cmd+Opt+↓` | 次のグループ |
 | `Cmd+Opt+↑` | 前のグループ |
 
+## ファイルツリー (サイドバー)
+
+| キー | 動作 |
+|---|---|
+| `Cmd+Shift+B` | ファイルツリーの表示切り替え (閉じていれば開いてファイルツリーに。ファイルツリー表示中はグループ一覧に戻る) |
+| `↑` `↓` / `←` `→` / `Home` `End` | (ツリーにフォーカス中) 選択の移動 / 展開・折りたたみ・親へ / 先頭・末尾 |
+| `Enter` | (ツリーにフォーカス中) ファイルをエディタで開く / ディレクトリの展開・折りたたみ |
+| `Esc` | (ツリーにフォーカス中) アクティブなペインへフォーカスを戻す |
+
+詳細は [filetree.md](filetree.md)。
+
 サイドバーでグループ名をダブルクリックすると名前を変更できます (Enter で確定、Esc でキャンセル)。サイドバーの右端をドラッグすると幅を変更できます。
 
 ## ターミナル内
@@ -75,8 +86,10 @@ Enter / Tab / Esc / Backspace / 矢印 / Home / End / Delete / PageUp / PageDown
 | `Cmd+Z` / `Cmd+Shift+Z` | 元に戻す / やり直す |
 | `Opt+Backspace` / `Opt+Delete` | 単語単位で削除 |
 | `Cmd+Backspace` | 行頭まで削除 |
-| `Tab` | タブ幅の空白 (または `\t`) を入力 (`editor.insert_spaces`) |
+| `Tab` | タブ幅の空白 (または `\t`) を入力 (`editor.insert_spaces`)。複数行を選択中は選択行すべてをインデント |
+| `Shift+Tab` | 選択行 (なければカーソル行) のインデントを 1 段解除 |
 | `Cmd+S` | 保存 |
+| `Cmd+Shift+S` | 名前を付けて保存 (パス入力欄) |
 | マウスのドラッグ / ダブル / トリプルクリック | 範囲選択 / 単語 / 行 |
 | `Cmd+F` | 検索バーを開く (選択範囲が初期クエリ) |
 | `Cmd+Opt+F` | 置換欄つきで検索バーを開く |
@@ -88,8 +101,8 @@ Enter / Tab / Esc / Backspace / 矢印 / Home / End / Delete / PageUp / PageDown
 | `Tab` (検索バー内) | 検索欄 ↔ 置換欄 |
 | `Esc` (検索バーが開いているとき) | 検索バーを閉じる |
 
-パス入力欄・確認ダイアログでは `Enter` (決定) / `Esc` (中止)。確認ダイアログの「保存せず閉じる」は `D` です。
+パス入力欄・確認ダイアログでは `Enter` (決定) / `Esc` (中止)。外部変更の警告バーの確認 (再読み込み / 上書き保存) も `Enter` / `Esc` です。確認ダイアログの「保存せず閉じる」は `D` です。
 
-メニュー「Editor」から New Editor Tab / Split Editor Right / Split Editor Down / Save / Find… / Find and Replace… / Find Next / Find Previous も実行できます。
+メニュー「Editor」から New Editor Tab / Split Editor Right / Split Editor Down / Save / Save As… / Find… / Find and Replace… / Find Next / Find Previous も実行できます。
 
 メニュー「Terminal」からも Settings… / Reload Config / Toggle Sidebar / New Group / Next Group / Previous Group / Quit を実行できます。

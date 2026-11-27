@@ -15,6 +15,8 @@
 | `editor` | マップ | - | 組み込みエディタ設定 ([editor.md](editor.md)) | 下記 |
 | `window` | マップ | - | ウィンドウ設定 | 下記 |
 | `terminal` | マップ | - | シェル・環境設定 | 下記 |
+| `session` | マップ | - | 起動時のセッション復元 ([editor.md](editor.md#起動時の復元-セッション)) | 下記 |
+| `filetree` | マップ | - | サイドバーのファイルツリー ([filetree.md](filetree.md)) | 下記 |
 | `startup` | マップ | なし (1 グループ・1 タブ・1 ペイン) | 起動時レイアウト。[startup.md](startup.md) 参照 | 再起動 |
 
 ## ui
@@ -32,6 +34,29 @@
 | `font.size` | 数値 (> 0) | `11.0` | フォントサイズ | 即時 |
 | `font.line_height` | 数値 (> 0) | `1.2` | 行の高さ (フォントサイズに対する倍率) | 即時 |
 
+## session
+
+終了時 (と状態が変わったあと一定間隔) にグループ / タブ / ペイン分割 / ターミナルの作業ディレクトリ / エディタのファイルとカーソル位置、サイドバーの開閉・幅、ウィンドウの大きさ・位置を `~/.config/minimal-terminal/state/session.json` に保存し、起動時に復元します。未保存の編集内容は保存しません。詳細は [editor.md](editor.md#起動時の復元-セッション)。
+
+| キー | 型 | 既定値 | 説明 | 反映 |
+|---|---|---|---|---|
+| `session.restore` | 真偽値 | `true` | `true`: セッションを保存し、起動時に復元する。`false`: 読み書きしない。**`startup` が設定されているときは `true` でも復元も保存もしない** (startup が優先) | 即時 (復元は起動時のみ。保存の on/off は即時) |
+| `session.restore_window` | 真偽値 | `true` | `true`: ウィンドウの大きさ・位置・最大化/フルスクリーンも保存・復元する (画面に収まらない位置は捨てて画面内に収める)。`false`: ウィンドウは `window.columns` / `rows` の大きさで開く (サイドバーの開閉・幅などは `restore` に従い復元)。`restore: false` または `startup` 設定時は無関係に復元しない | 次の起動から (保存の on/off は即時) |
+| `session.save_interval_secs` | 整数 (1–3600) | `2` | 状態が変わっているとき、最大この秒数ごとに保存する (終了時にも保存)。範囲外は警告して `2` | 即時 |
+
+保存先は `--config` を使っても常に既定の設定ディレクトリです。複数のインスタンスを同時に動かすと、最後に書いたものが勝ちます。
+
+## filetree
+
+サイドバーのファイルツリー ([filetree.md](filetree.md)) の設定です。
+
+| キー | 型 | 既定値 | 説明 | 反映 |
+|---|---|---|---|---|
+| `filetree.root` | `auto` または絶対パス | `auto` | ツリーのルート。`auto` はフォーカス中のターミナルペインの作業ディレクトリ (取得できなければ `terminal.working_directory`、HOME)。パスは `~` 展開可、相対パスは警告して `auto`。存在しないパスは `auto` と同じ順で代替。リロードで固定パスを変えると即反映 (`auto` に戻した場合は現在のルートのまま `⌖` で合わせる) | 即時 |
+| `filetree.show_hidden` | 真偽値 | `false` | ドットファイルを表示する | 即時 |
+| `filetree.respect_gitignore` | 真偽値 | `true` | `.gitignore` / `.ignore` / グローバル ignore / `.git/info/exclude` に該当するものを隠す | 即時 |
+| `filetree.max_entries` | 整数 (1–1000000) | `5000` | 1 ディレクトリあたりの表示上限。超過分は「…他 N 件」 | 即時 |
+
 ## editor
 
 組み込みエディタ ([editor.md](editor.md)) の設定です。
@@ -46,7 +71,7 @@
 | `editor.font.size` | 数値 (> 0) | 未指定 (`font.size`) | エディタのフォントサイズ | 即時 |
 | `editor.font.line_height` | 数値 (> 0) | 未指定 (`font.line_height`) | 行の高さ (倍率) | 即時 |
 
-| `editor.open_split` | `right` / `down` | `right` | `mt-edit` が呼び出し元ペインのどちらに分割してエディタを開くか。不正な値は警告して `right` | 即時 |
+| `editor.open_split` | `auto` / `right` / `down` | `auto` | `mt-edit` (とファイルツリー) が新しいエディタペインを分割して開く向き (同じタブにエディタがあれば再利用するので分割しない)。`auto`: 呼び出しペインが左右に並んだ分割 (縦の境界線で区切られたペイン群) の中にあれば呼び出しペインの下に、それ以外は右に開く。`right` / `down`: 常にその向き ([editor.md](editor.md#分割の向き-editoropen_split))。不正な値は警告して `auto` | 即時 |
 | `editor.syntax_highlight` | 真偽値 | `true` | シンタックスハイライト (拡張子から言語を判定。対応言語は [editor.md](editor.md)) | 即時 |
 | `editor.syntax_max_bytes` | 整数 (> 0) | `1048576` | これ (バイト) を超えるバッファはハイライトしない。ステータスバーに通知 | 即時 |
 | `editor.set_editor_env` | 真偽値 | `false` | `true`: ターミナルペインのシェルに `EDITOR` / `VISUAL` = `mt-edit --wait` を設定 (`terminal.env` の明示値が優先) | 新規 |
@@ -90,6 +115,11 @@
 | `theme.ansi.normal` | `"#rrggbb"` のリスト (最大 8) | `["#000000", "#cd3131", "#0dbc79", "#e5e510", "#2472c8", "#bc3fbc", "#11a8cd", "#e5e5e5"]` | ANSI 色 0–7 (黒・赤・緑・黄・青・マゼンタ・シアン・白)。一部だけの指定可 (残りは既定) | 即時 |
 | `theme.ansi.bright` | `"#rrggbb"` のリスト (最大 8) | `["#666666", "#f14c4c", "#23d18b", "#f5f543", "#3b8eea", "#d670d6", "#29b8db", "#ffffff"]` | ANSI 色 8–15 (明るい版) | 即時 |
 
+| `theme.filetree.foreground` | `"#rrggbb"` | `"#d4d4d4"` | ファイルツリーの文字色 | 即時 |
+| `theme.filetree.directory` | `"#rrggbb"` | `"#569cd6"` | ディレクトリ名と `▸/▾` の色 | 即時 |
+| `theme.filetree.selection` | `"#rrggbb"` | `"#37373d"` | 選択行の背景色 | 即時 |
+| `theme.filetree.active_file` | `"#rrggbb"` | `"#e5c07b"` | アクティブなエディタのファイルの色 | 即時 |
+| `theme.filetree.muted` | `"#rrggbb"` | `"#858585"` | アイコン・ルートのパス・「…他 N 件」の色 | 即時 |
 | `theme.editor.line_number` | `"#rrggbb"` | `"#858585"` | エディタの行番号の色 | 即時 |
 | `theme.editor.current_line` | `"#rrggbb"` | `"#2a2d2e"` | エディタの現在行の背景色 | 即時 |
 | `theme.editor.selection` | `"#rrggbb"` | `"#264f78"` | エディタの選択範囲の背景色 | 即時 |
@@ -99,6 +129,8 @@
 | `theme.editor.syntax.<カテゴリ>` | `"#rrggbb"` | カテゴリごと ([theme.md](theme.md)) | シンタックスハイライトの色。カテゴリ: `keyword` `string` `escape` `comment` `function` `type` `number` `constant` `variable` `property` `operator` `punctuation` `tag` `attribute` `heading` `link`。他のレイヤーにも色が無いカテゴリは前景色 | 即時 |
 
 `theme.editor.*` が未指定で、同じレイヤーで `foreground` / `background` だけを指定している場合 (旧形式のテーマなど) は、前景/背景から自動で導出されます。light テーマの既定は `#8c959f` / `#f6f8fa` / `#add6ff` / `#1f2328` (検索は `#fff0a8` / `#ffd04d`) です。`syntax` も同様で、旧形式のテーマでは背景の明るさに応じて組み込みの dark / light パレットが使われます。
+
+`theme.filetree.*` も `theme.editor.*` と同じ規則で、未指定かつ同じレイヤーで前景/背景だけを指定している場合は前景/背景から導出されます (light テーマの既定は `#1f2328` / `#0550ae` / `#e6ebf1` / `#953800` / `#6e7781`)。
 
 色は `#` + 16 進 6 桁で、YAML では引用符で囲んでください (`"#ffffff"`)。
 

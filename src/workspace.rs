@@ -7,17 +7,20 @@ use gpui_kit::{
         status_bar::StatusBar,
     },
     div, prelude::*, px, AnyElement, ElementId, MouseButton, App, Axis, Context, Entity, EntityId, FocusHandle, Focusable,
-    KeyBinding, KeyDownEvent, Menu, MenuItem, Window,
-    Bounds, ElementInputHandler, EntityInputHandler, MouseMoveEvent, MouseUpEvent, Pixels,
+    KeyBinding, KeyDownEvent, Menu, MenuItem, Window, uniform_list, ScrollStrategy, UniformListScrollHandle,
+    Bounds, WindowBounds, ElementInputHandler, EntityInputHandler, Hsla, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
     UTF16Selection,
 };
-use std::{cell::Cell, collections::HashMap, ops::Range, path::PathBuf, rc::Rc};
+use std::{ops::Range, path::PathBuf, rc::Rc};
 
 use crate::config;
 use crate::editor::{self, EditorPane};
+use crate::filetree::{self, Nav, Row, RowKind};
 use crate::ipc::{self, Incoming};
 use crate::ipc_proto::{canon_key, Reply};
-use crate::prompt::{self, LineInput};
+use crate::openplan::{self, Dest, Waiters};
+use crate::prompt::{self, LineInput, SaveTarget};
+use crate::session;
 use crate::startup::{Layout, SplitDir};
 use crate::terminal::{bg_alpha, hsla, PaneEvent, TerminalPane};
 
@@ -71,7 +74,7 @@ actions!(
     [
         Quit, ReloadConfig, OpenConfig, NewTab, ClosePane, SplitRight, SplitDown, NextTab, PrevTab,
         NextPane, ToggleSidebar, NewGroup, NextGroup, PrevGroup, NewEditorTab, SplitEditorRight,
-        SplitEditorDown
+        SplitEditorDown, ToggleFileTree, RevealInTree
     ]
 );
 
@@ -97,6 +100,8 @@ pub fn bind_keys(cx: &mut App) {
                 MenuItem::action("Settings…", OpenConfig),
                 MenuItem::action("Reload Config", ReloadConfig),
                 MenuItem::action("Toggle Sidebar", ToggleSidebar),
+                MenuItem::action("Toggle File Tree", ToggleFileTree),
+                MenuItem::action("Reveal Active File in Tree", RevealInTree),
                 MenuItem::action("New Group", NewGroup),
                 MenuItem::action("Next Group", NextGroup),
                 MenuItem::action("Previous Group", PrevGroup),
@@ -111,6 +116,7 @@ pub fn bind_keys(cx: &mut App) {
                 MenuItem::action("Split Editor Right", SplitEditorRight),
                 MenuItem::action("Split Editor Down", SplitEditorDown),
                 MenuItem::action("Save", editor::Save),
+                MenuItem::action("Save As…", editor::SaveAs),
                 MenuItem::action("Find…", editor::Find),
                 MenuItem::action("Find and Replace…", editor::FindReplace),
                 MenuItem::action("Find Next", editor::FindNext),
@@ -132,6 +138,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-tab", PrevTab, None),
         KeyBinding::new("cmd-]", NextPane, None),
         KeyBinding::new("cmd-ctrl-s", ToggleSidebar, None),
+        KeyBinding::new("cmd-shift-b", ToggleFileTree, None),
         KeyBinding::new("cmd-shift-n", NewGroup, None),
         KeyBinding::new("cmd-alt-down", NextGroup, None),
         KeyBinding::new("cmd-alt-up", PrevGroup, None),
@@ -220,6 +227,17 @@ impl Node {
         match self {
             Node::Leaf(p) => p.id() == id,
             Node::Split { children, .. } => children.iter().any(|c| c.contains(id)),
+        }
+    }
+
+    /// Some ancestor split of leaf `id` has its panes side by side (`Axis::Horizontal`).
+    /// `None` when `id` is not under this node.
+    fn in_side_by_side(&self, id: EntityId, above: bool) -> Option<bool> {
+        match self {
+            Node::Leaf(p) => (p.id() == id).then_some(above),
+            Node::Split { axis, children, .. } => {
+                children.iter().find_map(|c| c.in_side_by_side(id, above || *axis == Axis::Horizontal))
+            }
         }
     }
 
@@ -351,6 +369,8 @@ struct PromptState {
 struct ConfirmState {
     closing: Closing,
     names: Vec<String>,
+    /// Set when the dialog is about an `mt-edit` request swapping the file of `closing`'s editor.
+    job: Option<Box<OpenJob>>,
 }
 
 const PROMPT_WIDTH: f32 = 560.0;
@@ -358,10 +378,30 @@ const PROMPT_TOP: f32 = TITLEBAR_INSET + 10.0;
 /// Approximate advance of one prompt text column (for the IME candidate window).
 const PROMPT_COL_PX: f32 = 7.0;
 
-/// A `mt-edit --wait` request: answers `closed` once every editor pane it opened is closed.
-struct WaitGroup {
-    left: Cell<usize>,
+/// One file of an `mt-edit` request, ready to open.
+enum Plan {
+    /// An editor pane already has it.
+    Existing(Entity<EditorPane>),
+    New(crate::buffer::Buffer, PathBuf),
+}
+
+/// An `mt-edit` request being served. Paused while the unsaved-changes dialog for the
+/// editor to be reused is open (it is kept in `ConfirmState`).
+struct OpenJob {
+    plans: std::collections::VecDeque<(Plan, Option<u32>)>,
+    /// The pane the next new editor is split next to (the calling pane, then each opened one).
+    anchor: Option<EntityId>,
+    /// Editor panes that hold the requested files (what `--wait` waits for).
+    ids: Vec<EntityId>,
+    /// No file has been placed yet (only the first one may reuse an editor pane).
+    first: bool,
+    wait: bool,
     reply: smol::channel::Sender<Reply>,
+    /// Calling tab's editor chosen for reuse while the dialog asks about its unsaved changes.
+    replacing: Option<Entity<EditorPane>>,
+    /// Split direction, decided at the first split of the request and kept for the rest
+    /// (so a chain of files all go the same way).
+    axis: Option<Axis>,
 }
 
 pub struct Workspace {
@@ -386,7 +426,20 @@ pub struct Workspace {
     notice: Option<(u64, String)>,
     notice_gen: u64,
     /// Pending `mt-edit --wait` requests by the editor pane they wait for.
-    waiters: HashMap<EntityId, Vec<Rc<WaitGroup>>>,
+    waiters: Waiters<EntityId>,
+    /// Editor panes by last focus, most recent last (`mt-edit` reuses the latest of a tab).
+    editor_mru: std::cell::RefCell<Vec<EntityId>>,
+    /// The session last written (or restored), to skip writes when nothing changed.
+    session_last: Option<session::Session>,
+    /// A session write failure was already reported on stderr.
+    session_err_logged: bool,
+    /// What the sidebar lists (groups or the file tree).
+    sidebar_mode: session::SidebarMode,
+    tree: filetree::Tree,
+    /// `tree.rows()` of the last change (rebuilt lazily; `None` = stale).
+    tree_rows: Option<Rc<Vec<Row>>>,
+    tree_focus: FocusHandle,
+    tree_scroll: UniformListScrollHandle,
 }
 
 impl Workspace {
@@ -411,13 +464,31 @@ impl Workspace {
             force_quit: false,
             notice: None,
             notice_gen: 0,
-            waiters: HashMap::new(),
+            waiters: Waiters::default(),
+            editor_mru: Default::default(),
+            session_last: None,
+            session_err_logged: false,
+            sidebar_mode: session::SidebarMode::Groups,
+            tree: filetree::Tree::new(PathBuf::from("/"), Self::tree_opts()),
+            tree_rows: None,
+            tree_focus: cx.focus_handle(),
+            tree_scroll: UniformListScrollHandle::default(),
         };
         match startup {
+            // `startup:` wins over the saved session.
             Some(s) => this.build_startup(&s, window, cx),
-            None => this.new_tab(window, cx),
+            None => {
+                if !this.restore_session(window, cx) {
+                    this.new_tab(window, cx)
+                }
+            }
         }
+        let root = this.compute_root(cx);
+        this.tree.set_root(root);
+        this.watch_tree(window, cx);
         this.watch_config(window, cx);
+        this.watch_files(window, cx);
+        this.watch_session(window, cx);
         this.watch_ipc(window, cx);
         // The red close button goes through the same unsaved-changes check as Cmd+Q.
         let me = cx.entity().downgrade();
@@ -449,6 +520,7 @@ impl Workspace {
         match config::reload() {
             Ok(o) => {
                 apply_theme_mode(cx);
+                self.apply_filetree_config();
                 let mut panes = Vec::new();
                 for t in self.groups.iter().flat_map(|g| &g.tabs) {
                     t.root.leaves(&mut panes);
@@ -518,12 +590,283 @@ impl Workspace {
         .detach();
     }
 
+    /// Estimated pane area, used only to turn ratios into initial panel sizes.
+    fn estimated_area(window: &Window) -> (f32, f32) {
+        let cfg = config::get();
+        if session::WINDOW_RESTORED.load(std::sync::atomic::Ordering::Relaxed) {
+            // The window has the restored size, not columns x rows: use what is really there.
+            let b = window.bounds().size;
+            let (w, h) = (f32::from(b.width), f32::from(b.height));
+            if w > 0.0 && h > 0.0 {
+                return (
+                    (w - PANE_BORDER * 2.0).max(1.0),
+                    (h - TITLEBAR_INSET - STATUS_BAR_HEIGHT - PANE_BORDER * 2.0).max(1.0),
+                );
+            }
+        }
+        let cell = (f32::from(crate::terminal::cell_width(window)), f32::from(crate::terminal::line_height()));
+        (cfg.window.columns as f32 * cell.0, cfg.window.rows as f32 * cell.1)
+    }
+
+    // ---- editors on disk ---------------------------------------------------------
+
+    /// Check every editor's file for external changes (about once a second, and when
+    /// the window comes back to the front).
+    fn watch_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                smol::Timer::after(std::time::Duration::from_secs(1)).await;
+                if this.update_in(cx, |this, _, cx| this.poll_files(cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.poll_files(cx);
+            }
+        })
+        .detach();
+    }
+
+    fn poll_files(&mut self, cx: &mut Context<Self>) {
+        for p in self.all_panes() {
+            if let Pane::Edit(e) = p {
+                e.update(cx, |e, cx| e.poll_external(cx));
+            }
+        }
+    }
+
+    // ---- session save / restore ----------------------------------------------------
+
+    fn snapshot(&self, window: &Window, cx: &App) -> session::Session {
+        let groups = self
+            .groups
+            .iter()
+            .map(|g| session::Group {
+                name: g.name.clone(),
+                active_tab: g.active_tab,
+                tabs: g
+                    .tabs
+                    .iter()
+                    .map(|t| {
+                        let mut leaves = Vec::new();
+                        t.root.leaves(&mut leaves);
+                        session::Tab {
+                            title: t.title.clone(),
+                            active_pane: leaves.iter().position(|p| p.id() == t.active.id()).unwrap_or(0),
+                            layout: Self::node_state(&t.root, cx),
+                        }
+                    })
+                    .collect(),
+            })
+            .collect();
+        session::Session {
+            version: session::VERSION,
+            active_group: self.cur,
+            sidebar: self.sidebar_mode,
+            sidebar_open: Some(self.sidebar),
+            sidebar_width: self.sidebar_width,
+            window: config::get().session.restore_window.then(|| Self::window_state(window)),
+            filetree_expanded: self.tree.expanded_paths(),
+            groups,
+        }
+    }
+
+    /// Size / position / maximized state of the window (the restore bounds while maximized
+    /// or fullscreen). Written through the debounced session save, never on every resize.
+    fn window_state(window: &Window) -> session::WindowState {
+        use session::WindowMode;
+        let (mode, b) = match window.window_bounds() {
+            WindowBounds::Windowed(b) => (WindowMode::Windowed, b),
+            WindowBounds::Maximized(b) => (WindowMode::Maximized, b),
+            WindowBounds::Fullscreen(b) => (WindowMode::Fullscreen, b),
+        };
+        // whole pixels: sub-pixel jitter must not look like a change
+        let r = |p: gpui_kit::Pixels| f32::from(p).round();
+        session::WindowState {
+            width: r(b.size.width),
+            height: r(b.size.height),
+            x: Some(r(b.origin.x)),
+            y: Some(r(b.origin.y)),
+            mode,
+        }
+    }
+
+    fn node_state(n: &Node, cx: &App) -> session::Node {
+        match n {
+            Node::Leaf(Pane::Term(t)) => session::Node::Terminal { cwd: t.read(cx).cwd() },
+            Node::Leaf(Pane::Edit(e)) => {
+                let e = e.read(cx);
+                session::Node::editor(e.path(), e.view_state())
+            }
+            Node::Split { axis, state, children, init } => {
+                let sizes: Vec<f32> = state.read(cx).sizes().iter().map(|s| f32::from(*s)).collect();
+                let basis = if sizes.len() == children.len() && sizes.iter().sum::<f32>() > 0.0 { sizes } else { init.clone() };
+                session::Node::Split {
+                    dir: if *axis == Axis::Horizontal { session::Dir::Right } else { session::Dir::Down },
+                    ratios: session::normalize_ratios(&basis, children.len()),
+                    children: children.iter().map(|c| Self::node_state(c, cx)).collect(),
+                }
+            }
+        }
+    }
+
+    /// Write the session file when it differs from the last write (or `force`).
+    fn save_session(&mut self, force: bool, window: &Window, cx: &App) {
+        if !session::enabled() {
+            return;
+        }
+        let Some(path) = session::session_path() else { return };
+        let snap = self.snapshot(window, cx);
+        if !force && self.session_last.as_ref() == Some(&snap) {
+            return;
+        }
+        match session::write_atomic(&path, &snap) {
+            Ok(()) => {
+                self.session_last = Some(snap);
+                self.session_err_logged = false;
+            }
+            Err(e) => {
+                if !self.session_err_logged {
+                    eprintln!("minimal-terminal: session: cannot write {}: {e}", path.display());
+                }
+                self.session_err_logged = true;
+            }
+        }
+    }
+
+    /// While the state changes, write it at most every `session.save_interval_secs`.
+    fn watch_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                let secs = config::get().session.save_interval_secs.max(1);
+                smol::Timer::after(std::time::Duration::from_secs(secs)).await;
+                if this.update_in(cx, |this, window, cx| this.save_session(false, window, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Rebuild the last session. `false` = nothing restored (disabled, no file, or a
+    /// broken one: warned about) and the caller starts normally.
+    fn restore_session(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !session::enabled() {
+            return false;
+        }
+        let Some(path) = session::session_path() else { return false };
+        let mut s = match session::read(&path) {
+            Ok(Some(s)) => s,
+            Ok(None) => return false,
+            Err(e) => {
+                // Keep the unusable file (it may belong to a newer version) before it gets overwritten.
+                let bad = path.with_extension("json.bad");
+                let kept = std::fs::rename(&path, &bad).is_ok();
+                eprintln!(
+                    "minimal-terminal: session: {e}; starting normally{}",
+                    if kept { format!(" (moved to {})", bad.display()) } else { String::new() }
+                );
+                self.set_notice(format!("セッションを復元できませんでした (通常起動): {e}"), cx);
+                return false;
+            }
+        };
+        let mut missing = Vec::new();
+        for t in s.groups.iter_mut().flat_map(|g| g.tabs.iter_mut()) {
+            missing.extend(t.layout.replace_missing(&|p| p.is_file(), &|p| p.is_dir()));
+        }
+        let area = Self::estimated_area(window);
+        self.groups.clear();
+        for g in &s.groups {
+            let mut tabs = Vec::new();
+            for t in &g.tabs {
+                let mut panes = Vec::new();
+                let root = self.build_restored(&t.layout, area, &mut panes, window, cx);
+                let active = panes.get(t.active_pane).or(panes.first()).cloned().expect("a tab has a pane");
+                tabs.push(TabState { title: t.title.clone(), root, active });
+            }
+            self.groups.push(Group { name: g.name.clone(), tabs, active_tab: g.active_tab });
+        }
+        self.group_seq = self.groups.len();
+        self.cur = s.active_group.min(self.groups.len() - 1);
+        self.sidebar_mode = s.sidebar;
+        self.sidebar = s.sidebar_open.unwrap_or(false);
+        self.sidebar_width = s.sidebar_width;
+        self.tree.set_expanded(s.filetree_expanded.clone());
+        self.tree_rows = None;
+        if !missing.is_empty() {
+            for m in &missing {
+                eprintln!("minimal-terminal: session: {} no longer exists; opened a terminal instead", m.display());
+            }
+            self.set_notice(
+                format!("復元: 見つからないファイル {} 件はターミナルに置き換えました ({})", missing.len(), missing[0].display()),
+                cx,
+            );
+        }
+        self.focus_active(window, cx);
+        cx.notify();
+        true
+    }
+
+    fn build_restored(
+        &mut self,
+        n: &session::Node,
+        area: (f32, f32),
+        panes: &mut Vec<Pane>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Node {
+        match n {
+            session::Node::Terminal { cwd } => {
+                let pane = Pane::Term(self.new_pane(window, cx, cwd.clone(), None));
+                panes.push(pane.clone());
+                Node::Leaf(pane)
+            }
+            session::Node::Editor { path, view } => {
+                let pane = match editor::load(Some(path)) {
+                    Ok(buf) => {
+                        let p = self.new_editor_pane(buf, Some(path.clone()), window, cx);
+                        if let Pane::Edit(e) = &p {
+                            e.update(cx, |e, _| e.restore_view(view));
+                        }
+                        p
+                    }
+                    Err(e) => {
+                        eprintln!("minimal-terminal: session: cannot open {}: {e}; opening a terminal instead", path.display());
+                        let dir = path.parent().filter(|d| d.is_dir()).map(|d| d.to_path_buf());
+                        Pane::Term(self.new_pane(window, cx, dir, None))
+                    }
+                };
+                panes.push(pane.clone());
+                Node::Leaf(pane)
+            }
+            session::Node::Split { dir, ratios, children } => {
+                let (axis, total) = match dir {
+                    session::Dir::Right => (Axis::Horizontal, area.0),
+                    session::Dir::Down => (Axis::Vertical, area.1),
+                };
+                let init = ratios.iter().map(|f| f * total).collect();
+                let kids = children
+                    .iter()
+                    .zip(ratios)
+                    .map(|(c, f)| {
+                        let a = match dir {
+                            session::Dir::Right => (area.0 * f, area.1),
+                            session::Dir::Down => (area.0, area.1 * f),
+                        };
+                        self.build_restored(c, a, panes, window, cx)
+                    })
+                    .collect();
+                Node::Split { axis, state: cx.new(|_| ResizableState::default()), children: kids, init }
+            }
+        }
+    }
+
     /// Instantiate the `startup:` layout (called once, at launch).
     fn build_startup(&mut self, s: &crate::startup::StartupConfig, window: &mut Window, cx: &mut Context<Self>) {
-        let cfg = config::get();
-        let cell = (f32::from(crate::terminal::cell_width(window)), f32::from(crate::terminal::line_height()));
-        // Estimated pane area, used only to turn ratios into initial panel sizes.
-        let area = (cfg.window.columns as f32 * cell.0, cfg.window.rows as f32 * cell.1);
+        let area = Self::estimated_area(window);
         self.groups.clear();
         for (gi, g) in s.groups.iter().enumerate() {
             let mut tabs = Vec::new();
@@ -635,6 +978,9 @@ impl Workspace {
                 {
                     tab.active = pane.clone();
                 }
+                if matches!(pane, Pane::Edit(_)) {
+                    openplan::touch(&mut self.editor_mru.borrow_mut(), pane.id());
+                }
                 cx.notify();
             }
             PaneEvent::Notice(text) => self.set_notice(text.clone(), cx),
@@ -655,6 +1001,9 @@ impl Workspace {
     fn focus_active(&self, window: &mut Window, cx: &mut App) {
         let g = self.group();
         if let Some(tab) = g.tabs.get(g.active_tab) {
+            if matches!(tab.active, Pane::Edit(_)) {
+                openplan::touch(&mut self.editor_mru.borrow_mut(), tab.active.id());
+            }
             window.focus(&tab.active.focus_handle(cx), cx);
         }
     }
@@ -833,9 +1182,16 @@ impl Workspace {
 
     fn open_prompt(&mut self, kind: PromptKind, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_rename();
-        self.confirm = None;
+        self.drop_confirm();
         self.rename_marked = None;
-        self.prompt = Some(PromptState { kind, input: LineInput::new(), error: None, armed: None });
+        // "Save as" starts from the buffer's current path.
+        let mut input = LineInput::new();
+        if let PromptKind::SaveAs { pane, .. } = &kind {
+            if let Some(p) = self.find_editor(*pane).and_then(|e| e.read(cx).path().map(|p| p.display().to_string())) {
+                input.set(&p);
+            }
+        }
+        self.prompt = Some(PromptState { kind, input, error: None, armed: None });
         // Keystrokes (and IME) go to the workspace while the prompt is open.
         window.focus(&self.focus_handle, cx);
         cx.notify();
@@ -910,17 +1266,34 @@ impl Workspace {
                     cx.notify();
                     return;
                 };
-                if path.exists() && p.armed.as_ref() != Some(&path) {
-                    p.error = Some(format!("{} already exists - press Enter again to overwrite", path.display()));
-                    p.armed = Some(path);
-                    self.prompt = Some(p);
-                    cx.notify();
-                    return;
-                }
                 let Some(ed) = self.find_editor(pane) else {
                     self.focus_active(window, cx);
                     return;
                 };
+                let current = ed.read(cx).path().map(|p| p.to_path_buf());
+                match prompt::check_save_target(&path, current.as_deref()) {
+                    Err(e) => {
+                        p.error = Some(e);
+                        self.prompt = Some(p);
+                        cx.notify();
+                        return;
+                    }
+                    Ok(SaveTarget::Same) => {
+                        // The buffer's own path: an ordinary save (with the external-change check).
+                        ed.update(cx, |e, cx| e.request_save(cx));
+                        self.focus_active(window, cx);
+                        cx.notify();
+                        return;
+                    }
+                    Ok(SaveTarget::Overwrite) if p.armed.as_ref() != Some(&path) => {
+                        p.error = Some(format!("{} already exists - press Enter again to overwrite", path.display()));
+                        p.armed = Some(path);
+                        self.prompt = Some(p);
+                        cx.notify();
+                        return;
+                    }
+                    Ok(_) => {}
+                }
                 let res = ed.update(cx, |e, cx| {
                     let r = e.save_to(path.clone());
                     cx.notify();
@@ -989,7 +1362,8 @@ impl Workspace {
         self.prompt = None;
         self.rename_marked = None;
         let names = dirty.iter().map(|e| e.read(cx).title()).collect();
-        self.confirm = Some(ConfirmState { closing, names });
+        self.drop_confirm();
+        self.confirm = Some(ConfirmState { closing, names, job: None });
         window.focus(&self.focus_handle, cx);
         cx.notify();
     }
@@ -998,7 +1372,11 @@ impl Workspace {
     /// (the close resumes afterwards). A failed save cancels the close.
     fn continue_closing(&mut self, closing: Closing, window: &mut Window, cx: &mut Context<Self>) {
         for ed in self.dirty_in(&closing, cx) {
-            match ed.update(cx, |e, _| e.save()) {
+            match ed.update(cx, |e, cx| {
+                let r = e.save();
+                cx.notify();
+                r
+            }) {
                 Ok(true) => {}
                 Ok(false) => {
                     self.reveal_pane(ed.entity_id());
@@ -1006,6 +1384,7 @@ impl Workspace {
                     return self.open_prompt(kind, window, cx);
                 }
                 Err(e) => {
+                    self.reveal_pane(ed.entity_id());
                     self.set_notice(format!("Save failed: {e}"), cx);
                     self.focus_active(window, cx);
                     return;
@@ -1021,6 +1400,7 @@ impl Workspace {
             Closing::Tab(id) => self.close_tab(id, window, cx),
             Closing::Group(ix) => self.delete_group(ix, window, cx),
             Closing::Quit => {
+                self.save_session(true, window, cx);
                 self.force_quit = true;
                 ipc::cleanup();
                 cx.quit();
@@ -1030,7 +1410,11 @@ impl Workspace {
 
     /// Window close button: allowed unless an editor has unsaved changes.
     fn allow_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.force_quit || self.dirty_in(&Closing::Quit, cx).is_empty() {
+        if self.force_quit {
+            return true;
+        }
+        if self.dirty_in(&Closing::Quit, cx).is_empty() {
+            self.save_session(true, window, cx);
             return true;
         }
         self.request_close(Closing::Quit, window, cx);
@@ -1053,22 +1437,35 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Close the dialog without choosing; an `mt-edit` request behind it is refused.
+    fn drop_confirm(&mut self) {
+        if let Some(job) = self.confirm.take().and_then(|c| c.job) {
+            let _ = job.reply.try_send(Reply::err("not opened: cancelled (the editor with unsaved changes was kept)"));
+        }
+    }
+
     fn confirm_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(c) = self.confirm.take() {
-            self.continue_closing(c.closing, window, cx);
+            match c.job {
+                Some(job) => self.replace_decided(*job, true, window, cx),
+                None => self.continue_closing(c.closing, window, cx),
+            }
         }
         cx.notify();
     }
 
     fn confirm_discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(c) = self.confirm.take() {
-            self.perform_close(c.closing, window, cx);
+            match c.job {
+                Some(job) => self.replace_decided(*job, false, window, cx),
+                None => self.perform_close(c.closing, window, cx),
+            }
         }
         cx.notify();
     }
 
     fn confirm_cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.confirm = None;
+        self.drop_confirm();
         self.focus_active(window, cx);
         cx.notify();
     }
@@ -1211,6 +1608,7 @@ impl Workspace {
         };
         let (s, d, x) = (this.clone(), this.clone(), this.clone());
         let more = c.names.len().saturating_sub(5);
+        let replacing = c.job.is_some();
         let boxed = div()
             .mt(px(120.))
             .w(px(440.))
@@ -1234,7 +1632,11 @@ impl Workspace {
                     .children(c.names.iter().take(5).map(|n| div().child(format!("● {n}"))))
                     .children((more > 0).then(|| div().child(format!("… 他 {more} 件")))),
             )
-            .child(div().text_size(px(12.)).text_color(fg_dim).child("保存しますか? 閉じるとこの変更は失われます。"))
+            .child(div().text_size(px(12.)).text_color(fg_dim).child(if replacing {
+                "mt-edit が別のファイルをこのエディタに開こうとしています。保存しますか? 保存せず入れ替えるとこの変更は失われます。"
+            } else {
+                "保存しますか? 閉じるとこの変更は失われます。"
+            }))
             .child(
                 div()
                     .flex()
@@ -1244,10 +1646,10 @@ impl Workspace {
                     .child(button("confirm-cancel", "キャンセル (Esc)", false).on_mouse_down(MouseButton::Left, move |_, window, cx| {
                         x.update(cx, |this, cx| this.confirm_cancel(window, cx));
                     }))
-                    .child(button("confirm-discard", "保存せず閉じる (D)", false).on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    .child(button("confirm-discard", if replacing { "保存せず入れ替え (D)" } else { "保存せず閉じる (D)" }, false).on_mouse_down(MouseButton::Left, move |_, window, cx| {
                         d.update(cx, |this, cx| this.confirm_discard(window, cx));
                     }))
-                    .child(button("confirm-save", "保存 (Enter)", true).on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    .child(button("confirm-save", if replacing { "保存して入れ替え (Enter)" } else { "保存 (Enter)" }, true).on_mouse_down(MouseButton::Left, move |_, window, cx| {
                         s.update(cx, |this, cx| this.confirm_save(window, cx));
                     })),
             );
@@ -1269,32 +1671,46 @@ impl Workspace {
         .detach();
     }
 
-    /// Open the requested files next to the calling pane (or focus the editor that
-    /// already has the file), then answer; `wait` requests are answered again when closed.
+    /// Serve an `mt-edit` request. Per file: an editor that already has it is focused;
+    /// otherwise the first file reuses the calling tab's last focused editor (its buffer
+    /// is swapped; unsaved changes are asked about first) or, with no editor in that
+    /// tab, is split in next to the calling pane; later files split next to the previous
+    /// one. `wait` requests are answered again when their files are closed/replaced.
     fn handle_ipc(&mut self, inc: Incoming, window: &mut Window, cx: &mut Context<Self>) {
-        enum Plan {
-            Existing(Entity<EditorPane>),
-            New(crate::buffer::Buffer, PathBuf),
-        }
         let Incoming { req, reply } = inc;
+        let files = req.files.iter().map(|f| (PathBuf::from(&f.path), f.line)).collect();
+        // The calling pane (it may be gone: then the active one).
+        let anchor = req
+            .pane
+            .and_then(|n| self.all_panes().into_iter().map(|p| p.id()).find(|id| id.as_u64() == n));
+        self.open_files(files, anchor, req.wait, reply, window, cx);
+    }
+
+    /// Open `files` (path, line) in editor panes -- the one routine behind `mt-edit` and the
+    /// file tree. `anchor` is the pane the request comes from (its tab decides which editor
+    /// is reused; `None` = the active tab). Problems are sent to `reply` as errors.
+    fn open_files(
+        &mut self,
+        files: Vec<(PathBuf, Option<u32>)>,
+        anchor: Option<EntityId>,
+        wait: bool,
+        reply: smol::channel::Sender<Reply>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // Load everything first so a bad file rejects the whole request, opening nothing.
-        let mut plans: Vec<(Plan, Option<u32>)> = Vec::new();
+        let mut plans = std::collections::VecDeque::new();
         let mut seen: Vec<PathBuf> = Vec::new();
-        for f in &req.files {
-            let path = PathBuf::from(&f.path);
+        for (path, line) in files {
             let key = canon_key(&path);
             if seen.contains(&key) {
                 continue;
             }
             seen.push(key.clone());
-            let existing = self.all_panes().into_iter().find_map(|p| match p {
-                Pane::Edit(e) if e.read(cx).path().is_some_and(|ep| canon_key(ep) == key) => Some(e),
-                _ => None,
-            });
-            match existing {
-                Some(e) => plans.push((Plan::Existing(e), f.line)),
+            match self.editor_with(&key, cx) {
+                Some(e) => plans.push_back((Plan::Existing(e), line)),
                 None => match editor::load(Some(&path)) {
-                    Ok(buf) => plans.push((Plan::New(buf, path), f.line)),
+                    Ok(buf) => plans.push_back((Plan::New(buf, path), line)),
                     Err(e) => {
                         let _ = reply.try_send(Reply::err(e));
                         return;
@@ -1302,16 +1718,43 @@ impl Workspace {
                 },
             }
         }
-        let axis = match config::get().editor.open_split {
-            config::OpenSplit::Right => Axis::Horizontal,
-            config::OpenSplit::Down => Axis::Vertical,
-        };
-        // Open next to the calling pane (it may be gone: then next to the active one).
-        let mut anchor = req
-            .pane
-            .and_then(|n| self.all_panes().into_iter().map(|p| p.id()).find(|id| id.as_u64() == n));
-        let mut ids: Vec<EntityId> = Vec::new();
-        for (plan, line) in plans {
+        let job = OpenJob { plans, anchor, ids: Vec::new(), first: true, wait, reply, replacing: None, axis: None };
+        self.run_open_job(job, window, cx);
+    }
+
+    /// An editor pane showing the file `key` (see `canon_key`), in any tab.
+    fn editor_with(&self, key: &std::path::Path, cx: &App) -> Option<Entity<EditorPane>> {
+        self.all_panes().into_iter().find_map(|p| match p {
+            Pane::Edit(e) if e.read(cx).path().is_some_and(|ep| canon_key(ep) == key) => Some(e),
+            _ => None,
+        })
+    }
+
+    /// The editor pane `mt-edit` would reuse for a request from `anchor`: the one of that
+    /// pane's tab (the active tab when `anchor` is unknown) focused last.
+    fn reuse_target(&self, anchor: Option<EntityId>) -> Option<Entity<EditorPane>> {
+        let g = self.group();
+        let tab = match anchor {
+            Some(a) => self.groups.iter().flat_map(|g| &g.tabs).find(|t| t.root.contains(a)),
+            None => g.tabs.get(g.active_tab),
+        }?;
+        let mut leaves = Vec::new();
+        tab.root.leaves(&mut leaves);
+        let editors: Vec<Entity<EditorPane>> = leaves
+            .into_iter()
+            .filter_map(|p| match p {
+                Pane::Edit(e) => Some(e),
+                _ => None,
+            })
+            .collect();
+        let ids: Vec<EntityId> = editors.iter().map(|e| e.entity_id()).collect();
+        let id = openplan::pick_target(&ids, &self.editor_mru.borrow())?;
+        editors.into_iter().find(|e| e.entity_id() == id)
+    }
+
+    /// Place the remaining files of `job`; pauses at the unsaved-changes dialog.
+    fn run_open_job(&mut self, mut job: OpenJob, window: &mut Window, cx: &mut Context<Self>) {
+        while let Some((plan, line)) = job.plans.pop_front() {
             let ed = match plan {
                 Plan::Existing(e) => {
                     self.reveal_pane(e.entity_id());
@@ -1319,47 +1762,366 @@ impl Workspace {
                     e
                 }
                 Plan::New(buf, path) => {
-                    let Pane::Edit(e) = self.new_editor_pane(buf, Some(path), window, cx) else { unreachable!() };
-                    if let Some(a) = anchor {
-                        self.reveal_pane(a);
+                    // Only the first file may take over an editor (a decided reuse is kept).
+                    let target = match job.replacing.take() {
+                        Some(t) => Some(t),
+                        None if job.first => self.reuse_target(job.anchor),
+                        None => None,
+                    };
+                    let dest = openplan::decide(None, target.as_ref().map(|t| t.entity_id()));
+                    match (dest, target) {
+                        (Dest::Replace(_), Some(t)) => {
+                            if t.read(cx).is_dirty() {
+                                if self.modal_active() {
+                                    let _ = job.reply.try_send(Reply::err(
+                                        "another dialog is open in minimal-terminal; finish it and try again",
+                                    ));
+                                    return;
+                                }
+                                let names = vec![t.read(cx).title()];
+                                self.reveal_pane(t.entity_id());
+                                job.replacing = Some(t.clone());
+                                job.plans.push_front((Plan::New(buf, path), line));
+                                self.commit_rename();
+                                self.rename_marked = None;
+                                self.confirm = Some(ConfirmState {
+                                    closing: Closing::Pane(t.entity_id()),
+                                    names,
+                                    job: Some(Box::new(job)),
+                                });
+                                window.focus(&self.focus_handle, cx);
+                                cx.notify();
+                                return;
+                            }
+                            self.replace_editor(&t, buf, path, window, cx);
+                            t
+                        }
+                        (Dest::Split | Dest::Focus(_), _) | (Dest::Replace(_), None) => {
+                            let Pane::Edit(e) = self.new_editor_pane(buf, Some(path), window, cx) else { unreachable!() };
+                            if let Some(a) = job.anchor {
+                                self.reveal_pane(a);
+                            }
+                            let at = job.anchor.unwrap_or_else(|| self.group().tabs[self.group().active_tab].active.id());
+                            let axis = match job.axis {
+                                Some(a) => a,
+                                None => {
+                                    let a = self.open_axis(at);
+                                    job.axis = Some(a);
+                                    a
+                                }
+                            };
+                            let state = cx.new(|_| ResizableState::default());
+                            self.split_in_tab(at, axis, Pane::Edit(e.clone()), state, window, cx);
+                            e
+                        }
                     }
-                    let target = anchor.unwrap_or_else(|| self.group().tabs[self.group().active_tab].active.id());
-                    let state = cx.new(|_| ResizableState::default());
-                    self.split_in_tab(target, axis, Pane::Edit(e.clone()), state, window, cx);
-                    anchor = Some(e.entity_id());
-                    e
                 }
             };
+            job.first = false;
+            job.anchor = Some(ed.entity_id());
             if let Some(l) = line {
                 ed.update(cx, |e, cx| e.goto_line(l as usize, cx));
             }
-            if !ids.contains(&ed.entity_id()) {
-                ids.push(ed.entity_id());
+            if !job.ids.contains(&ed.entity_id()) {
+                job.ids.push(ed.entity_id());
             }
         }
         if self.modal_active() {
             window.focus(&self.focus_handle, cx);
         }
-        let _ = reply.try_send(Reply::ack());
-        if req.wait {
-            let wg = Rc::new(WaitGroup { left: Cell::new(ids.len()), reply });
-            for id in ids {
-                self.waiters.entry(id).or_default().push(wg.clone());
-            }
+        let _ = job.reply.try_send(Reply::ack());
+        if job.wait {
+            self.waiters.add(job.ids, job.reply);
         }
         cx.notify();
     }
 
-    /// Editor panes `ids` are closing: finish the `--wait` requests that were waiting for them.
-    fn release_waiters(&mut self, ids: &[EntityId]) {
-        for id in ids {
-            for wg in self.waiters.remove(id).unwrap_or_default() {
-                wg.left.set(wg.left.get().saturating_sub(1));
-                if wg.left.get() == 0 {
-                    let _ = wg.reply.try_send(Reply::closed());
-                }
+    /// Axis for a new editor split off pane `at` (`editor.open_split`, `auto` looks at the layout).
+    fn open_axis(&self, at: EntityId) -> Axis {
+        let sbs = self
+            .groups
+            .iter()
+            .flat_map(|g| &g.tabs)
+            .find_map(|t| t.root.in_side_by_side(at, false))
+            .unwrap_or(false);
+        match openplan::split_axis(config::get().editor.open_split, sbs) {
+            openplan::SplitAxis::Right => Axis::Horizontal,
+            openplan::SplitAxis::Down => Axis::Vertical,
+        }
+    }
+
+    /// Load `buf`/`path` into the editor pane `t`; whoever waited for its old file is released.
+    fn replace_editor(&mut self, t: &Entity<EditorPane>, buf: crate::buffer::Buffer, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.release_waiters(&[t.entity_id()]);
+        t.update(cx, |e, cx| e.replace_file(buf, path, cx));
+        self.reveal_pane(t.entity_id());
+        self.focus_active(window, cx);
+    }
+
+    /// The dialog about the unsaved editor of an `mt-edit` request was answered.
+    fn replace_decided(&mut self, mut job: OpenJob, save: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(t) = job.replacing.clone().filter(|_| save) {
+            let res = t.update(cx, |e, cx| {
+                let r = e.save();
+                cx.notify();
+                r
+            });
+            let fail = match res {
+                Ok(true) => None,
+                Ok(false) => Some("the editor holds an untitled buffer with unsaved changes; save it first".to_string()),
+                Err(e) => Some(format!("save failed: {e}")),
+            };
+            if let Some(msg) = fail {
+                self.set_notice(format!("Not replaced: {msg}"), cx);
+                let _ = job.reply.try_send(Reply::err(format!("not opened: {msg}")));
+                self.focus_active(window, cx);
+                return;
             }
         }
+        // The editor may be gone by now; then the file just opens like any other.
+        if job.replacing.as_ref().is_some_and(|t| self.find_editor(t.entity_id()).is_none()) {
+            job.replacing = None;
+            job.first = false;
+        }
+        self.run_open_job(job, window, cx);
+    }
+
+    /// Editor panes `ids` are closing: finish the `--wait` requests that were waiting for them.
+    fn release_waiters(&mut self, ids: &[EntityId]) {
+        self.waiters.release(ids);
+    }
+
+    // ---- file tree ----------------------------------------------------
+
+    fn tree_opts() -> filetree::Opts {
+        let c = &config::get().filetree;
+        filetree::Opts { show_hidden: c.show_hidden, respect_gitignore: c.respect_gitignore, max_entries: c.max_entries }
+    }
+
+    /// Working directory of the focused terminal pane (the tab's first terminal when the
+    /// active pane is an editor).
+    fn pane_cwd(&self, cx: &App) -> Option<PathBuf> {
+        let g = self.group();
+        let tab = g.tabs.get(g.active_tab)?;
+        if let Pane::Term(t) = &tab.active {
+            return t.read(cx).cwd();
+        }
+        let mut leaves = Vec::new();
+        tab.root.leaves(&mut leaves);
+        leaves.into_iter().find_map(|p| match p {
+            Pane::Term(t) => t.read(cx).cwd(),
+            _ => None,
+        })
+    }
+
+    /// Tree root per `filetree.root`: fixed path, else pane cwd, `terminal.working_directory`, HOME.
+    fn compute_root(&self, cx: &App) -> PathBuf {
+        let cfg = config::get();
+        filetree::resolve_root(
+            cfg.filetree.root.as_deref(),
+            self.pane_cwd(cx).as_deref(),
+            cfg.terminal.working_directory.as_deref(),
+            config::home().as_deref(),
+            &|p| p.is_dir(),
+        )
+    }
+
+    /// Settings were reloaded: new options apply at once; a changed fixed root is adopted.
+    fn apply_filetree_config(&mut self) {
+        let mut changed = self.tree.set_opts(Self::tree_opts());
+        if let Some(r) = config::get().filetree.root.as_ref().filter(|r| r.is_dir()) {
+            if self.tree.root() != r.as_path() {
+                self.tree.set_root(r.clone());
+                changed = true;
+            }
+        }
+        if changed {
+            self.tree_rows = None;
+        }
+    }
+
+    fn tree_showing(&self) -> bool {
+        self.sidebar && self.sidebar_mode == session::SidebarMode::Files
+    }
+
+    /// Rows of the tree (loading what the expanded set needs).
+    fn tree_rows(&mut self) -> Rc<Vec<Row>> {
+        if self.tree_rows.is_none() {
+            self.tree.sync();
+            self.tree_rows = Some(Rc::new(self.tree.rows()));
+        }
+        self.tree_rows.clone().expect("just filled")
+    }
+
+    fn set_sidebar_mode(&mut self, mode: session::SidebarMode, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_rename();
+        self.sidebar_mode = mode;
+        if mode == session::SidebarMode::Files {
+            if self.tree.poll() {
+                self.tree_rows = None;
+            }
+            window.focus(&self.tree_focus, cx);
+        } else {
+            self.focus_active(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Cmd+Shift+B: closed -> open the tree; groups -> tree; tree -> groups.
+    fn toggle_file_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tree_showing() {
+            self.set_sidebar_mode(session::SidebarMode::Groups, window, cx);
+        } else {
+            self.sidebar = true;
+            self.set_sidebar_mode(session::SidebarMode::Files, window, cx);
+        }
+    }
+
+    /// "Match the current pane": root = the focused pane's directory (or the fixed root).
+    fn tree_sync_root(&mut self, cx: &mut Context<Self>) {
+        let root = self.compute_root(cx);
+        self.tree.set_root(root);
+        self.tree_rows = None;
+        cx.notify();
+    }
+
+    fn tree_refresh(&mut self, cx: &mut Context<Self>) {
+        self.tree.refresh();
+        self.tree_rows = None;
+        cx.notify();
+    }
+
+    fn active_editor_path(&self, cx: &App) -> Option<PathBuf> {
+        let g = self.group();
+        match &g.tabs.get(g.active_tab)?.active {
+            Pane::Edit(e) => e.read(cx).path().map(PathBuf::from),
+            _ => None,
+        }
+    }
+
+    /// Expand to the active editor's file and select it.
+    fn tree_reveal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(file) = self.active_editor_path(cx) else {
+            self.set_notice("アクティブなエディタのファイルがありません".into(), cx);
+            return;
+        };
+        let file = if file.is_absolute() { file } else { prompt::default_base().join(file) };
+        let ok = self.tree.reveal(&file) || self.tree.reveal(&canon_key(&file));
+        if !ok {
+            self.set_notice(format!("ファイルはツリーのルート外です: {}", file.display()), cx);
+            return;
+        }
+        self.sidebar = true;
+        self.sidebar_mode = session::SidebarMode::Files;
+        self.tree_rows = None;
+        self.scroll_tree_to_selected(ScrollStrategy::Center);
+        window.focus(&self.tree_focus, cx);
+        cx.notify();
+    }
+
+    fn scroll_tree_to_selected(&mut self, strategy: ScrollStrategy) {
+        let rows = self.tree_rows();
+        if let Some(i) = self.tree.selected_index(&rows) {
+            self.tree_scroll.scroll_to_item(i, strategy);
+        }
+    }
+
+    /// Row clicked: select; a double click opens a file / toggles a directory.
+    fn tree_click(&mut self, path: PathBuf, clicks: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.modal_active() {
+            return;
+        }
+        self.commit_rename();
+        window.focus(&self.tree_focus, cx);
+        self.tree.select(Some(path));
+        if clicks >= 2 {
+            self.tree_activate(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// The `▸/▾` marker was clicked.
+    fn tree_toggle(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if self.modal_active() {
+            return;
+        }
+        window.focus(&self.tree_focus, cx);
+        self.tree.select(Some(path.clone()));
+        self.tree.toggle(&path);
+        self.tree_rows = None;
+        cx.notify();
+    }
+
+    /// Enter / double click on the selection.
+    fn tree_activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.tree.activate_selected() {
+            Some(file) => self.tree_open(file, window, cx),
+            None => self.tree_rows = None,
+        }
+    }
+
+    /// Open a file from the tree like `mt-edit` does, based on the current group's active tab.
+    fn tree_open(&mut self, file: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let g = self.group();
+        let anchor = g.tabs.get(g.active_tab).map(|t| t.active.id());
+        let (tx, rx) = smol::channel::bounded(4);
+        self.open_files(vec![(file, None)], anchor, false, tx, window, cx);
+        cx.spawn(async move |this, cx| {
+            if let Ok(Reply { error: Some(e), .. }) = rx.recv().await {
+                let _ = this.update(cx, |this, cx| this.set_notice(format!("開けません: {e}"), cx));
+            }
+        })
+        .detach();
+    }
+
+    fn on_tree_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let ks = &event.keystroke;
+        if self.modal_active() || ks.modifiers.platform || ks.modifiers.control || ks.modifiers.alt {
+            return;
+        }
+        let nav = match ks.key.as_str() {
+            "up" => Nav::Up,
+            "down" => Nav::Down,
+            "left" => Nav::Left,
+            "right" => Nav::Right,
+            "home" => Nav::First,
+            "end" => Nav::Last,
+            "enter" => {
+                self.tree_activate(window, cx);
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            "escape" => {
+                self.focus_active(window, cx);
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            _ => return,
+        };
+        self.tree.navigate(nav);
+        self.tree_rows = None;
+        self.scroll_tree_to_selected(ScrollStrategy::Nearest);
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// Re-scan changed directories about every 2 seconds while the tree is visible.
+    fn watch_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| loop {
+            smol::Timer::after(std::time::Duration::from_secs(2)).await;
+            let alive = this.update_in(cx, |this, _, cx| {
+                if this.tree_showing() && this.tree.poll() {
+                    this.tree_rows = None;
+                    cx.notify();
+                }
+            });
+            if alive.is_err() {
+                break;
+            }
+        })
+        .detach();
     }
 
     // ---- groups -------------------------------------------------------
@@ -1492,7 +2254,7 @@ impl Workspace {
     }
 
     /// Top row (under the transparent title bar) and the group sidebar.
-    fn render_chrome(&self, cx: &mut Context<Self>) -> (impl IntoElement + use<>, Option<AnyElement>) {
+    fn render_chrome(&self, tree_rows: Option<Rc<Vec<Row>>>, cx: &mut Context<Self>) -> (impl IntoElement + use<>, Option<AnyElement>) {
         let th = &config::get().theme;
         let dark = luminance(th.background) < 0.5;
         let towards = if dark { 0xffffff } else { 0x000000 };
@@ -1555,6 +2317,41 @@ impl Workspace {
         let edge = hsla(mix(th.background, towards, 0.16));
         let sel_bg = hsla(mix(th.background, towards, 0.14));
         let hover = hsla(mix(th.background, towards, 0.09));
+        let groups_mode = tree_rows.is_none();
+        let files_el = tree_rows.map(|rows| self.render_filetree(rows, cx));
+        let seg_btn = |label: &'static str, mode: session::SidebarMode| {
+            let this = this.clone();
+            let on = self.sidebar_mode == mode;
+            div()
+                .id(label)
+                .flex_1()
+                .h_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(5.))
+                .text_size(px(11.))
+                .text_color(if on { fg } else { fg_dim })
+                .when(on, |d| d.bg(sel_bg))
+                .when(!on, |d| d.hover(|h| h.bg(hover)))
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    this.update(cx, |t, cx| t.set_sidebar_mode(mode, window, cx));
+                })
+                .child(label)
+        };
+        let seg = div()
+            .flex()
+            .flex_row()
+            .flex_none()
+            .w_full()
+            .h(px(24.))
+            .p(px(2.))
+            .gap(px(2.))
+            .rounded(px(7.))
+            .bg(btn_bg)
+            .child(seg_btn("Groups", session::SidebarMode::Groups))
+            .child(seg_btn("Files", session::SidebarMode::Files));
         let can_delete = self.groups.len() > 1;
         let new_g = this.clone();
         let grab = this.clone();
@@ -1643,36 +2440,41 @@ impl Workspace {
             .bg(side_bg)
             .border_r_1()
             .border_color(edge)
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .h(px(24.))
-                    .px(px(8.))
-                    .text_size(px(11.))
-                    .text_color(fg_dim)
-                    .child("GROUPS")
-                    .child(
-                        div()
-                            .id("new-group")
-                            .size(px(20.))
-                            .rounded(px(5.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(px(15.))
-                            .text_color(fg)
-                            .hover(|h| h.bg(hover))
-                            .cursor_pointer()
-                            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                                new_g.update(cx, |this, cx| this.new_group(window, cx));
-                            })
-                            .child("+"),
-                    ),
-            )
-            .children(items)
+            .child(seg)
+            .when(groups_mode, |d| {
+                d
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .h(px(24.))
+                        .px(px(8.))
+                        .text_size(px(11.))
+                        .text_color(fg_dim)
+                        .child("GROUPS")
+                        .child(
+                            div()
+                                .id("new-group")
+                                .size(px(20.))
+                                .rounded(px(5.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(15.))
+                                .text_color(fg)
+                                .hover(|h| h.bg(hover))
+                                .cursor_pointer()
+                                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                    new_g.update(cx, |this, cx| this.new_group(window, cx));
+                                })
+                                .child("+"),
+                        ),
+                )
+                    .children(items)
+            })
+            .children(files_el)
             .child(
                 // Drag handle on the right edge.
                 div()
@@ -1693,6 +2495,94 @@ impl Workspace {
             )
             .into_any_element();
         (top_row, Some(sidebar))
+    }
+
+    /// The sidebar's file tree: root bar (path, refresh, match pane, reveal) and the rows.
+    fn render_filetree(&self, rows: Rc<Vec<Row>>, cx: &mut Context<Self>) -> AnyElement {
+        let th = &config::get().theme;
+        let ft = th.filetree;
+        let towards = if luminance(th.background) < 0.5 { 0xffffff } else { 0x000000 };
+        let hover = hsla(mix(th.background, towards, 0.09));
+        let colors = TreeColors {
+            fg: hsla(ft.foreground),
+            dir: hsla(ft.directory),
+            sel: hsla(ft.selection),
+            active: hsla(ft.active_file),
+            muted: hsla(ft.muted),
+            hover,
+        };
+        let this = cx.entity();
+        let sel_ix = self.tree.selected_index(&rows);
+        let active = self.active_editor_path(cx).map(|p| {
+            let c = canon_key(&p);
+            (p, c)
+        });
+
+        // Root path, shortened from the left to fit the width.
+        let label = filetree::tilde(self.tree.root(), config::home().as_deref());
+        let max = (((self.sidebar_px() - 16.0 - 3.0 * 22.0 - 12.0) / 6.4) as usize).max(8);
+        let n = label.chars().count();
+        let label = if n > max { format!("…{}", label.chars().skip(n - (max - 1)).collect::<String>()) } else { label };
+
+        let btn = |id: &'static str, glyph: &'static str, f: fn(&mut Workspace, &mut Window, &mut Context<Workspace>)| {
+            let this = this.clone();
+            div()
+                .id(id)
+                .flex_none()
+                .size(px(22.))
+                .rounded(px(5.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(13.))
+                .text_color(colors.fg)
+                .hover(|h| h.bg(hover))
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    cx.stop_propagation();
+                    this.update(cx, |t, cx| f(t, window, cx));
+                })
+                .child(glyph)
+        };
+        let header = div()
+            .flex()
+            .flex_row()
+            .flex_none()
+            .items_center()
+            .h(px(24.))
+            .pl(px(6.))
+            .child(div().flex_1().min_w(px(0.)).whitespace_nowrap().overflow_hidden().text_size(px(11.)).text_color(colors.muted).child(label))
+            .child(btn("ft-refresh", "↻", |t, _, cx| t.tree_refresh(cx)))
+            .child(btn("ft-sync", "⌖", |t, _, cx| t.tree_sync_root(cx)))
+            .child(btn("ft-reveal", "◎", |t, w, cx| t.tree_reveal(w, cx)));
+
+        let row_this = this.clone();
+        let list = uniform_list("filetree-rows", rows.len(), {
+            let rows = rows.clone();
+            move |range, _, _| {
+                range
+                    .map(|i| tree_row(i, &rows[i], Some(i) == sel_ix, active.as_ref(), &colors, &row_this))
+                    .collect::<Vec<_>>()
+            }
+        })
+        .track_scroll(&self.tree_scroll)
+        .size_full();
+
+        div()
+            .id("filetree")
+            .key_context("FileTree")
+            .track_focus(&self.tree_focus)
+            .on_key_down(cx.listener(Self::on_tree_key))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, window, cx| window.focus(&this.tree_focus, cx)))
+            .flex_1()
+            .min_h(px(0.))
+            .w_full()
+            .flex()
+            .flex_col()
+            .text_color(colors.fg)
+            .child(header)
+            .child(div().flex_1().min_h(px(0.)).w_full().child(list))
+            .into_any_element()
     }
 
     fn render_node(&self, node: &Node, active: EntityId, multi: bool) -> AnyElement {
@@ -1740,6 +2630,7 @@ impl Focusable for Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tree_rows = self.tree_showing().then(|| self.tree_rows());
         let group = &self.groups[self.cur];
         let tab = &group.tabs[group.active_tab];
         let mut leaves = Vec::new();
@@ -1901,7 +2792,7 @@ impl Render for Workspace {
                 Pane::Edit(e) => e.read(cx).status(),
             });
 
-        let (top_row, sidebar) = self.render_chrome(cx);
+        let (top_row, sidebar) = self.render_chrome(tree_rows, cx);
         let modal = self.modal_active();
         let modal_el = self.render_modal(cx);
 
@@ -1946,6 +2837,8 @@ impl Render for Workspace {
                 .on_action(cx.listener(|this, _: &SplitEditorRight, w, cx| this.open_editor(OpenTarget::Right, w, cx)))
                 .on_action(cx.listener(|this, _: &SplitEditorDown, w, cx| this.open_editor(OpenTarget::Down, w, cx)))
                 .on_action(cx.listener(|this, _: &ToggleSidebar, w, cx| this.toggle_sidebar(w, cx)))
+                .on_action(cx.listener(|this, _: &ToggleFileTree, w, cx| this.toggle_file_tree(w, cx)))
+                .on_action(cx.listener(|this, _: &RevealInTree, w, cx| this.tree_reveal(w, cx)))
                 .on_action(cx.listener(|this, _: &NewGroup, w, cx| this.new_group(w, cx)))
                 .on_action(cx.listener(|this, _: &NextGroup, w, cx| this.cycle_group(1, w, cx)))
                 .on_action(cx.listener(|this, _: &PrevGroup, w, cx| this.cycle_group(-1, w, cx)))
@@ -2017,6 +2910,92 @@ impl Render for Workspace {
                     ),
             )
             .children(modal_el)
+    }
+}
+
+/// Colors of the file tree rows (`theme.filetree`).
+#[derive(Clone, Copy)]
+struct TreeColors {
+    fg: Hsla,
+    dir: Hsla,
+    sel: Hsla,
+    active: Hsla,
+    muted: Hsla,
+    hover: Hsla,
+}
+
+/// One row of the tree. `active` = (path, canonical path) of the active editor's file.
+fn tree_row(
+    ix: usize,
+    row: &Row,
+    selected: bool,
+    active: Option<&(PathBuf, PathBuf)>,
+    c: &TreeColors,
+    this: &Entity<Workspace>,
+) -> AnyElement {
+    let indent = 6.0 + row.depth as f32 * 12.0;
+    let base = div()
+        .id(ElementId::NamedInteger("ft-row".into(), ix as u64))
+        .w_full()
+        .h(px(22.))
+        .flex_none()
+        .pl(px(indent))
+        .pr(px(6.))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(3.))
+        .rounded(px(4.))
+        .text_size(px(12.))
+        .whitespace_nowrap()
+        .overflow_hidden();
+    let name = |color: Hsla, text: String| div().flex_1().min_w(px(0.)).truncate().text_color(color).child(text);
+    let glyph = |color: Hsla, text: &'static str| {
+        div().flex_none().w(px(12.)).flex().justify_center().text_size(px(10.)).text_color(color).child(text)
+    };
+    match &row.kind {
+        RowKind::More(n) => base.pl(px(indent + 15.)).text_color(c.muted).child(format!("…他 {n} 件")).into_any_element(),
+        RowKind::Error(e) => base.pl(px(indent + 15.)).text_color(c.muted).child(format!("⚠ {e}")).into_any_element(),
+        RowKind::Dir { .. } | RowKind::File => {
+            let is_dir = matches!(row.kind, RowKind::Dir { .. });
+            let is_active = !is_dir
+                && active.is_some_and(|(raw, canon)| {
+                    row.path == *raw || (raw.file_name().is_some_and(|n| n == row.name.as_str()) && canon_key(&row.path) == *canon)
+                });
+            let path = row.path.clone();
+            let click = this.clone();
+            let lead = match row.kind {
+                RowKind::Dir { expanded } => {
+                    let (p, t) = (row.path.clone(), this.clone());
+                    glyph(c.dir, if expanded { "▾" } else { "▸" })
+                        .id(ElementId::NamedInteger("ft-arrow".into(), ix as u64))
+                        .cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                            cx.stop_propagation();
+                            t.update(cx, |t, cx| t.tree_toggle(p.clone(), window, cx));
+                        })
+                        .into_any_element()
+                }
+                _ => glyph(c.muted, filetree::file_glyph(&row.name)).into_any_element(),
+            };
+            let color = if is_dir {
+                c.dir
+            } else if is_active {
+                c.active
+            } else {
+                c.fg
+            };
+            base.when(selected, |d| d.bg(c.sel))
+                .when(!selected, |d| d.hover(|h| h.bg(c.hover)))
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, window, cx| {
+                    let clicks = e.click_count;
+                    click.update(cx, |t, cx| t.tree_click(path.clone(), clicks, window, cx));
+                })
+                .child(lead)
+                .child(name(color, row.name.clone()))
+                .into_any_element()
+        }
     }
 }
 

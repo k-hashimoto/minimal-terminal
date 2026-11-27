@@ -147,3 +147,67 @@ fn usage_errors_exit_two_and_help_exits_zero() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("usage: mt-edit"));
     std::fs::remove_dir_all(&d).unwrap();
 }
+
+#[test]
+fn cancelled_replace_is_an_error_exit_with_the_message() {
+    // The GUI answers a request whose reuse target has unsaved changes with an error
+    // when the user cancels (or the save fails): nothing opens, exit code 1.
+    let d = tmpdir("cancel");
+    let sock = d.join("ipc-5.sock");
+    let rx = ipc::serve(&sock).unwrap();
+    let gui = std::thread::spawn(move || {
+        let inc = rx.recv_blocking().unwrap();
+        inc.reply.send_blocking(Reply::err("not opened: cancelled (the editor with unsaved changes was kept)")).unwrap();
+    });
+    let out = mt_edit(Some(&sock), &d, &["--wait", "b.txt"]).output().unwrap();
+    gui.join().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("cancelled"), "{}", stderr(&out));
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn a_waiter_whose_file_is_replaced_exits_zero_and_the_new_wait_continues() {
+    // GUI stand-in for reuse: request B (--wait) swaps A's pane over to b.txt, so A's
+    // file counts as closed (A exits 0) while B keeps waiting for its own file.
+    let d = tmpdir("replace");
+    let sock = d.join("ipc-6.sock");
+    let rx = ipc::serve(&sock).unwrap();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let gui = std::thread::spawn(move || {
+        let a = rx.recv_blocking().unwrap();
+        assert!(a.req.wait && a.req.files.len() == 1);
+        a.reply.send_blocking(Reply::ack()).unwrap();
+        let b = rx.recv_blocking().unwrap();
+        assert!(b.req.wait && b.req.files[0].path.ends_with("b.txt"));
+        a.reply.send_blocking(Reply::closed()).unwrap(); // a.txt replaced by b.txt
+        b.reply.send_blocking(Reply::ack()).unwrap();
+        go_rx.recv().unwrap(); // the user closes the pane showing b.txt
+        b.reply.send_blocking(Reply::closed()).unwrap();
+    });
+    let mut a = mt_edit(Some(&sock), &d, &["--wait", "a.txt"]).spawn().unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let mut b = mt_edit(Some(&sock), &d, &["--wait", "b.txt"]).spawn().unwrap();
+    let t = Instant::now();
+    let a_status = loop {
+        if let Some(s) = a.try_wait().unwrap() {
+            break s;
+        }
+        assert!(t.elapsed() < Duration::from_secs(10), "a.txt waiter was not released");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(a_status.code(), Some(0));
+    assert!(b.try_wait().unwrap().is_none(), "b.txt is still open");
+    go_tx.send(()).unwrap();
+    let t = Instant::now();
+    let b_status = loop {
+        if let Some(s) = b.try_wait().unwrap() {
+            break s;
+        }
+        assert!(t.elapsed() < Duration::from_secs(10), "b.txt waiter did not exit");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(b_status.code(), Some(0));
+    gui.join().unwrap();
+    std::fs::remove_dir_all(&d).unwrap();
+}

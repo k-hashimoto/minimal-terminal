@@ -44,7 +44,7 @@ window:
 
 ## テーマファイルに書ける内容
 
-`ui` / `font` / `window` / `terminal` / `theme` / `startup` の各セクションを `config.yaml` と同じ書式で書けます (項目は [config-reference.md](config-reference.md) を参照)。省略した項目は下位 (埋め込み既定) の値になります。
+`ui` / `font` / `editor` / `session` / `filetree` / `window` / `terminal` / `theme` / `startup` の各セクションを `config.yaml` と同じ書式で書けます (項目は [config-reference.md](config-reference.md) を参照)。省略した項目は下位 (埋め込み既定) の値になります。
 
 ```yaml
 # ~/.config/minimal-terminal/themes/solarized.yaml
@@ -102,6 +102,18 @@ theme:
       comment: "#6a9955"
 ```
 
+## ファイルツリーの配色
+
+サイドバーのファイルツリー ([filetree.md](filetree.md)) の色は `theme:` 内の `filetree:` で指定します (`foreground` 文字 / `directory` ディレクトリ / `selection` 選択行の背景 / `active_file` アクティブなエディタのファイル / `muted` アイコン・ルートのパス・「…他 N 件」)。dark / light には値が入っています。持たない旧形式のテーマは前景色と背景色から導出されます。半透明 (`window.opacity`) のときの背景はサイドバーと同じ扱いです。`filetree:` セクション (`root` / `show_hidden` など) もテーマごとに持てます。
+
+```yaml
+theme:
+  filetree:
+    directory: "#569cd6"
+    selection: "#37373d"
+    active_file: "#e5c07b"
+```
+
 ### シンタックスの色
 
 `theme.editor.syntax.<カテゴリ>` に `"#rrggbb"` で指定します。config.yaml やテーマで一部のカテゴリだけ書いても、他のカテゴリは (テーマ → 埋め込み既定の順に) 引き継がれます。どこにも色が無いカテゴリは前景色で表示されます。言語ごとのトークンは、各 grammar のハイライト定義の名前 (`@keyword.control` など) をこの表のカテゴリへ割り当てています。
@@ -124,5 +136,8 @@ theme:
 | `attribute` | 属性名・Rust の `#[...]` など | `"#9cdcfe"` | `"#0550ae"` |
 | `heading` | Markdown の見出し | `"#569cd6"` | `"#0550ae"` |
 | `link` | リンク・URL | `"#3794ff"` | `"#0969da"` |
+| `emphasis` | Markdown の強調 (`*em*` `_em_`) | `"#c586c0"` | `"#8250df"` |
+| `strong` | Markdown の太字 (`**strong**`) | `"#e5c07b"` | `"#953800"` |
+| `code` | Markdown のインラインコード・コードブロック (言語未対応のもの) | `"#ce9178"` | `"#0a3069"` |
 
 旧形式のテーマ (`theme.editor` を持たず foreground/background だけを指定) は、背景の明るさで上の dark / light どちらかのパレットが使われます。
