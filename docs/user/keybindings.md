@@ -28,6 +28,14 @@ macOS 前提です (`Cmd` = ⌘、`Ctrl` = ⌃、`Opt` = ⌥)。現在キーバ�
 | `Cmd+Shift+D` | 上下に分割 |
 | `Cmd+]` | 次のペインへフォーカス移動 |
 
+## エディタを開く
+
+| キー | 動作 |
+|---|---|
+| `Cmd+Shift+E` | 新しいタブでエディタを開く (パス入力欄が出る) |
+| `Cmd+Opt+E` | 左右に分割してエディタを開く |
+| `Cmd+Opt+Shift+E` | 上下に分割してエディタを開く |
+
 ## グループ (サイドバー)
 
 | キー | 動作 |
@@ -51,5 +59,28 @@ macOS 前提です (`Cmd` = ⌘、`Ctrl` = ⌃、`Opt` = ⌥)。現在キーバ�
 | `Opt+文字` | `Esc` + 文字を送信 (Meta キー相当) |
 
 Enter / Tab / Esc / Backspace / 矢印 / Home / End / Delete / PageUp / PageDown は通常どおりシェルに送られます。日本語などの IME 入力にも対応しています。
+
+## エディタペイン内
+
+詳細は [editor.md](editor.md) を参照してください。
+
+| キー | 動作 |
+|---|---|
+| 矢印 / `Home` / `End` / `PageUp` / `PageDown` | カーソル移動 (`Shift` で範囲選択) |
+| `Cmd+←` / `Cmd+→` | 行頭 / 行末 |
+| `Cmd+↑` / `Cmd+↓` | 文書の先頭 / 末尾 |
+| `Opt+←` / `Opt+→` | 単語単位で移動 |
+| `Cmd+A` | 全選択 |
+| `Cmd+C` / `Cmd+X` / `Cmd+V` | コピー / 切り取り / 貼り付け |
+| `Cmd+Z` / `Cmd+Shift+Z` | 元に戻す / やり直す |
+| `Opt+Backspace` / `Opt+Delete` | 単語単位で削除 |
+| `Cmd+Backspace` | 行頭まで削除 |
+| `Tab` | タブ幅の空白 (または `\t`) を入力 (`editor.insert_spaces`) |
+| `Cmd+S` | 保存 |
+| マウスのドラッグ / ダブル / トリプルクリック | 範囲選択 / 単語 / 行 |
+
+パス入力欄・確認ダイアログでは `Enter` (決定) / `Esc` (中止)。確認ダイアログの「保存せず閉じる」は `D` です。
+
+メニュー「Editor」から New Editor Tab / Split Editor Right / Split Editor Down / Save も実行できます。
 
 メニュー「Terminal」からも Settings… / Reload Config / Toggle Sidebar / New Group / Next Group / Previous Group / Quit を実行できます。

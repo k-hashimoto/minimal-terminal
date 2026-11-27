@@ -11,6 +11,7 @@ minimal-terminal の設定方法をまとめたドキュメントです。
 | [theme.md](theme.md) | テーマ (設定プロファイル) の作り方・切り替え方 |
 | [startup.md](startup.md) | 起動時のグループ / タブ / ペイン分割 / 自動実行コマンド |
 | [keybindings.md](keybindings.md) | キーバインド一覧 |
+| [editor.md](editor.md) | 組み込みエディタ (ペインとして開く・編集・保存・設定) |
 
 ## 設定ファイルの場所
 

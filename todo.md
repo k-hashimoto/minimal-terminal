@@ -81,3 +81,15 @@
 - [ ] 起動レイアウトの GUI 目視確認 (ratio の見た目、複数グループ/タブ、コマンド実行)
 - [ ] 現在のレイアウトを `startup` として書き出す機能
 - [ ] ratio を実サイズ基準で厳密に適用 (現状は window.columns/rows からの見積もり)
+
+## ビルトインエディタ (仕様: `docs/editor-spec.md`)
+- [x] 段階1: エディタをペインの一種類に (`Pane` enum、`src/buffer.rs` / `editor.rs` / `prompt.rs`)。新規エディタタブ `Cmd+Shift+E` / 右 `Cmd+Opt+E` / 下 `Cmd+Opt+Shift+E` (メニュー「Editor」)、パス入力ミニプロンプト (~展開・IME・Esc中止・新規ファイル・無題)、表示/移動/選択/入力/Undo-Redo/クリップボード/行番号/現在行/スクロール/折り返し、保存 `Cmd+S` (無題は保存先確認)、UTF-8のみ・LF/CRLF/BOM保持、未保存 `●` 表示、未保存のままペイン/タブ/グループ/アプリを閉じる際の確認ダイアログ、`editor:` 設定と `theme.editor` 配色、docs/user/editor.md (起動時自動生成の対象に追加)
+- [ ] 段階1の GUI/IME 実機確認 (描画・IME候補位置・ドラッグ選択端スクロール・折り返し・メニュー・閉じるボタンの確認ダイアログ)
+- [ ] 段階2: 検索 `Cmd+F` / 置換
+- [ ] 段階2: シンタックスハイライト (tree-sitter、`theme.editor.syntax.*`)
+- [ ] 段階2: シェルから開く `mt-edit` ヘルパー + IPC (Unixソケット、`--wait`)
+- [ ] 段階2: `$EDITOR` 連携 (`mt-edit --wait` を環境に設定)
+- [ ] 段階2: ファイルのドロップで開く
+- [ ] 段階2: `startup:` のペイン定義で `editor: <path>` を指定
+- [ ] 段階2: 複数カーソル / LSP
+- [ ] 段階2以降の細目: 外部変更の検知、Shift+Tab・複数行インデント、自動インデント、`Cmd+Shift+S` 名前を付けて保存、保存の原子化、大きなファイルの上限、`unicode-width` による幅判定の改善 (エディタも `char_cols` を共用)

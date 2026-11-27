@@ -12,6 +12,7 @@
 | `theme` | 文字列 または マップ | (`config.yaml` 初期生成時は `dark.yaml`) | 文字列ならテーマファイルの指定。マップなら配色の直接指定 (下記 `theme` セクション) | 即時 |
 | `ui` | マップ | - | UI 設定 | 下記 |
 | `font` | マップ | - | フォント設定 | 下記 |
+| `editor` | マップ | - | 組み込みエディタ設定 ([editor.md](editor.md)) | 下記 |
 | `window` | マップ | - | ウィンドウ設定 | 下記 |
 | `terminal` | マップ | - | シェル・環境設定 | 下記 |
 | `startup` | マップ | なし (1 グループ・1 タブ・1 ペイン) | 起動時レイアウト。[startup.md](startup.md) 参照 | 再起動 |
@@ -30,6 +31,22 @@
 | `font.fallback` | 文字列のリスト | `[Symbols Nerd Font Mono]` | フォールバックフォント (リストは置換されます) | 即時 |
 | `font.size` | 数値 (> 0) | `11.0` | フォントサイズ | 即時 |
 | `font.line_height` | 数値 (> 0) | `1.2` | 行の高さ (フォントサイズに対する倍率) | 即時 |
+
+## editor
+
+組み込みエディタ ([editor.md](editor.md)) の設定です。
+
+| キー | 型 | 既定値 | 説明 | 反映 |
+|---|---|---|---|---|
+| `editor.tab_width` | 整数 (1–16) | `4` | タブストップの幅 (桁数)。Tab キーで入る空白の数にも使う | 即時 |
+| `editor.insert_spaces` | 真偽値 | `true` | `true`: Tab キーで空白を入力 / `false`: タブ文字を入力 | 即時 |
+| `editor.line_numbers` | 真偽値 | `true` | 行番号を表示 | 即時 |
+| `editor.wrap` | 真偽値 | `false` | `true`: 長い行を折り返す / `false`: 折り返さず横スクロール | 即時 |
+| `editor.font.family` | 文字列 | 未指定 (`font.family`) | エディタのフォント名 (等幅フォント) | 即時 |
+| `editor.font.size` | 数値 (> 0) | 未指定 (`font.size`) | エディタのフォントサイズ | 即時 |
+| `editor.font.line_height` | 数値 (> 0) | 未指定 (`font.line_height`) | 行の高さ (倍率) | 即時 |
+
+`editor.font.*` は項目ごとに、未指定ならターミナルの `font` と同じ値を使います。フォールバックフォント (`font.fallback`) は共通です。
 
 ## window
 
@@ -65,6 +82,13 @@
 | `theme.background` | `"#rrggbb"` | `"#1e1e1e"` | 背景色 | 即時 |
 | `theme.ansi.normal` | `"#rrggbb"` のリスト (最大 8) | `["#000000", "#cd3131", "#0dbc79", "#e5e510", "#2472c8", "#bc3fbc", "#11a8cd", "#e5e5e5"]` | ANSI 色 0–7 (黒・赤・緑・黄・青・マゼンタ・シアン・白)。一部だけの指定可 (残りは既定) | 即時 |
 | `theme.ansi.bright` | `"#rrggbb"` のリスト (最大 8) | `["#666666", "#f14c4c", "#23d18b", "#f5f543", "#3b8eea", "#d670d6", "#29b8db", "#ffffff"]` | ANSI 色 8–15 (明るい版) | 即時 |
+
+| `theme.editor.line_number` | `"#rrggbb"` | `"#858585"` | エディタの行番号の色 | 即時 |
+| `theme.editor.current_line` | `"#rrggbb"` | `"#2a2d2e"` | エディタの現在行の背景色 | 即時 |
+| `theme.editor.selection` | `"#rrggbb"` | `"#264f78"` | エディタの選択範囲の背景色 | 即時 |
+| `theme.editor.cursor` | `"#rrggbb"` | `"#aeafad"` | エディタのカーソル色 | 即時 |
+
+`theme.editor.*` が未指定で、同じレイヤーで `foreground` / `background` だけを指定している場合 (旧形式のテーマなど) は、前景/背景から自動で導出されます。light テーマの既定は `#8c959f` / `#f6f8fa` / `#add6ff` / `#1f2328` です。
 
 色は `#` + 16 進 6 桁で、YAML では引用符で囲んでください (`"#ffffff"`)。
 

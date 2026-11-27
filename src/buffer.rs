@@ -1,0 +1,974 @@
+//! Text buffer of the built-in editor: rope text, cursor/selection, undo/redo,
+//! line-ending detection and display-column helpers. Pure logic (no gpui), so it
+//! is unit-tested directly.
+//!
+//! Positions are char indices into the rope. Text is stored with `\n` only; CRLF
+//! files are normalized on load and converted back on save (`Eol`).
+
+use std::ops::Range;
+
+use ropey::Rope;
+
+use crate::terminal::char_cols;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Eol {
+    Lf,
+    Crlf,
+}
+
+impl Eol {
+    pub fn label(self) -> &'static str {
+        match self {
+            Eol::Lf => "LF",
+            Eol::Crlf => "CRLF",
+        }
+    }
+}
+
+/// How an edit may be merged into the previous undo group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Typing,
+    Backspace,
+    Delete,
+    /// Never merged (newline, paste, selection replace, ...).
+    Other,
+}
+
+#[derive(Clone, Debug)]
+struct Edit {
+    pos: usize,
+    removed: String,
+    inserted: String,
+}
+
+#[derive(Clone, Debug)]
+struct Group {
+    edits: Vec<Edit>,
+    /// (anchor, cursor) before the first edit / after the last edit.
+    before: (usize, usize),
+    after: (usize, usize),
+}
+
+pub struct Buffer {
+    rope: Rope,
+    anchor: usize,
+    cursor: usize,
+    /// Display column kept across consecutive vertical moves.
+    desired: Option<usize>,
+    undo: Vec<Group>,
+    redo: Vec<Group>,
+    /// `undo.len()` at the last save; `None` = the saved state is unreachable.
+    save_point: Option<usize>,
+    last: Option<Kind>,
+    pub eol: Eol,
+    pub bom: bool,
+}
+
+// ---------------------------------------------------------------------------
+// Decoding / encoding
+// ---------------------------------------------------------------------------
+
+/// UTF-8 only. Invalid bytes are an error (the file is not opened).
+pub fn decode(bytes: &[u8]) -> Result<Buffer, String> {
+    let s = std::str::from_utf8(bytes)
+        .map_err(|e| format!("not valid UTF-8 (invalid byte at offset {})", e.valid_up_to()))?;
+    Ok(Buffer::from_text(s))
+}
+
+pub fn normalize_newlines(s: &str) -> String {
+    s.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+impl Buffer {
+    pub fn from_text(s: &str) -> Self {
+        let (s, bom) = match s.strip_prefix('\u{feff}') {
+            Some(r) => (r, true),
+            None => (s, false),
+        };
+        let crlf = s.matches("\r\n").count();
+        let lf = s.matches('\n').count() - crlf;
+        // Mixed endings are normalized to the majority one on save.
+        let eol = if crlf > 0 && crlf >= lf { Eol::Crlf } else { Eol::Lf };
+        let text = if crlf > 0 { s.replace("\r\n", "\n") } else { s.to_string() };
+        Buffer {
+            rope: Rope::from_str(&text),
+            anchor: 0,
+            cursor: 0,
+            desired: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            save_point: Some(0),
+            last: None,
+            eol,
+            bom,
+        }
+    }
+
+    /// File contents to write: original line endings and BOM restored.
+    pub fn to_file_string(&self) -> String {
+        let mut s = String::new();
+        if self.bom {
+            s.push('\u{feff}');
+        }
+        let t = self.rope.to_string();
+        match self.eol {
+            Eol::Lf => s.push_str(&t),
+            Eol::Crlf => s.push_str(&t.replace('\n', "\r\n")),
+        }
+        s
+    }
+
+    #[cfg(test)]
+    pub fn text(&self) -> String {
+        self.rope.to_string()
+    }
+
+    // --- state ------------------------------------------------------------
+
+    pub fn is_dirty(&self) -> bool {
+        self.save_point != Some(self.undo.len())
+    }
+
+    pub fn mark_saved(&mut self) {
+        self.save_point = Some(self.undo.len());
+        self.last = None;
+    }
+
+    pub fn cursor(&self) -> usize {
+        self.cursor
+    }
+
+    pub fn len_chars(&self) -> usize {
+        self.rope.len_chars()
+    }
+
+    pub fn sel_range(&self) -> Range<usize> {
+        self.anchor.min(self.cursor)..self.anchor.max(self.cursor)
+    }
+
+    pub fn has_selection(&self) -> bool {
+        self.anchor != self.cursor
+    }
+
+    pub fn selected_text(&self) -> Option<String> {
+        self.has_selection().then(|| self.rope.slice(self.sel_range()).to_string())
+    }
+
+    // --- lines ------------------------------------------------------------
+
+    /// Number of lines (a trailing newline yields a final empty line).
+    pub fn line_count(&self) -> usize {
+        self.rope.len_lines()
+    }
+
+    pub fn line_start(&self, line: usize) -> usize {
+        self.rope.line_to_char(line.min(self.line_count() - 1))
+    }
+
+    /// Chars in the line, excluding the newline.
+    pub fn line_len(&self, line: usize) -> usize {
+        let l = self.rope.line(line.min(self.line_count() - 1));
+        let n = l.len_chars();
+        if n > 0 && l.char(n - 1) == '\n' { n - 1 } else { n }
+    }
+
+    pub fn line_text(&self, line: usize) -> String {
+        let l = self.rope.line(line.min(self.line_count() - 1));
+        let n = self.line_len(line);
+        l.slice(..n).to_string()
+    }
+
+    /// (line, char column) of `pos`.
+    pub fn line_col(&self, pos: usize) -> (usize, usize) {
+        let pos = pos.min(self.len_chars());
+        let line = self.rope.char_to_line(pos);
+        (line, pos - self.rope.line_to_char(line))
+    }
+
+    fn char_at(&self, pos: usize) -> char {
+        self.rope.char(pos)
+    }
+
+    // --- cursor movement ---------------------------------------------------
+
+    pub fn set_cursor(&mut self, pos: usize, extend: bool) {
+        self.cursor = pos.min(self.len_chars());
+        if !extend {
+            self.anchor = self.cursor;
+        }
+        self.desired = None;
+        self.last = None;
+    }
+
+    pub fn select(&mut self, anchor: usize, cursor: usize) {
+        let n = self.len_chars();
+        self.anchor = anchor.min(n);
+        self.cursor = cursor.min(n);
+        self.desired = None;
+        self.last = None;
+    }
+
+    pub fn select_all(&mut self) {
+        self.select(0, self.len_chars());
+    }
+
+    pub fn move_left(&mut self, extend: bool) {
+        if !extend && self.has_selection() {
+            self.set_cursor(self.sel_range().start, false);
+        } else if self.cursor > 0 {
+            self.set_cursor(self.cursor - 1, extend);
+        }
+    }
+
+    pub fn move_right(&mut self, extend: bool) {
+        if !extend && self.has_selection() {
+            self.set_cursor(self.sel_range().end, false);
+        } else if self.cursor < self.len_chars() {
+            self.set_cursor(self.cursor + 1, extend);
+        }
+    }
+
+    pub fn move_line_start(&mut self, extend: bool) {
+        let (l, _) = self.line_col(self.cursor);
+        self.set_cursor(self.line_start(l), extend);
+    }
+
+    pub fn move_line_end(&mut self, extend: bool) {
+        let (l, _) = self.line_col(self.cursor);
+        self.set_cursor(self.line_start(l) + self.line_len(l), extend);
+    }
+
+    pub fn move_doc_start(&mut self, extend: bool) {
+        self.set_cursor(0, extend);
+    }
+
+    pub fn move_doc_end(&mut self, extend: bool) {
+        self.set_cursor(self.len_chars(), extend);
+    }
+
+    pub fn move_word_left(&mut self, extend: bool) {
+        self.set_cursor(self.word_left(self.cursor), extend);
+    }
+
+    pub fn move_word_right(&mut self, extend: bool) {
+        self.set_cursor(self.word_right(self.cursor), extend);
+    }
+
+    /// Move by `delta` lines keeping the display column. Past the first/last
+    /// line the cursor goes to the start/end of the document.
+    pub fn move_vertical(&mut self, delta: isize, tab: usize, extend: bool) {
+        let (line, ch) = self.line_col(self.cursor);
+        let desired = match self.desired {
+            Some(d) => d,
+            None => col_of(&self.line_text(line), ch, tab),
+        };
+        let target = line as isize + delta;
+        let pos = if target < 0 {
+            0
+        } else if target as usize >= self.line_count() {
+            self.len_chars()
+        } else {
+            let t = target as usize;
+            self.line_start(t) + char_at_col(&self.line_text(t), desired as f32, tab)
+        };
+        self.set_cursor(pos, extend);
+        self.desired = Some(desired);
+    }
+
+    fn word_left(&self, pos: usize) -> usize {
+        let mut p = pos;
+        while p > 0 && class(self.char_at(p - 1)) == 0 {
+            p -= 1;
+        }
+        if p > 0 {
+            let c = class(self.char_at(p - 1));
+            while p > 0 && class(self.char_at(p - 1)) == c {
+                p -= 1;
+            }
+        }
+        p
+    }
+
+    fn word_right(&self, pos: usize) -> usize {
+        let n = self.len_chars();
+        let mut p = pos;
+        while p < n && class(self.char_at(p)) == 0 {
+            p += 1;
+        }
+        if p < n {
+            let c = class(self.char_at(p));
+            while p < n && class(self.char_at(p)) == c {
+                p += 1;
+            }
+        }
+        p
+    }
+
+    /// Word (or run of same-class chars) around `pos`, not crossing a newline.
+    pub fn word_range_at(&self, pos: usize) -> Range<usize> {
+        let n = self.len_chars();
+        let pos = pos.min(n);
+        let on = |p: usize| p < n && self.char_at(p) != '\n';
+        let probe = if on(pos) {
+            pos
+        } else if pos > 0 && on(pos - 1) {
+            pos - 1
+        } else {
+            return pos..pos;
+        };
+        let c = class(self.char_at(probe));
+        let (mut a, mut b) = (probe, probe + 1);
+        while a > 0 && on(a - 1) && class(self.char_at(a - 1)) == c {
+            a -= 1;
+        }
+        while on(b) && class(self.char_at(b)) == c {
+            b += 1;
+        }
+        a..b
+    }
+
+    /// The whole line around `pos` including its newline.
+    pub fn line_range_at(&self, pos: usize) -> Range<usize> {
+        let (l, _) = self.line_col(pos);
+        let a = self.line_start(l);
+        let b = if l + 1 < self.line_count() { self.line_start(l + 1) } else { self.len_chars() };
+        a..b
+    }
+
+    // --- editing -----------------------------------------------------------
+
+    /// Replace `range` with `text`; the cursor ends after the inserted text.
+    fn replace(&mut self, range: Range<usize>, text: &str, kind: Kind) {
+        let removed = if range.is_empty() { String::new() } else { self.rope.slice(range.clone()).to_string() };
+        if removed.is_empty() && text.is_empty() {
+            return;
+        }
+        let before = (self.anchor, self.cursor);
+        if !range.is_empty() {
+            self.rope.remove(range.clone());
+        }
+        if !text.is_empty() {
+            self.rope.insert(range.start, text);
+        }
+        let p = range.start + text.chars().count();
+        self.anchor = p;
+        self.cursor = p;
+        self.desired = None;
+        self.record(Edit { pos: range.start, removed, inserted: text.to_string() }, before, kind);
+    }
+
+    fn record(&mut self, edit: Edit, before: (usize, usize), kind: Kind) {
+        self.redo.clear();
+        if self.save_point.is_some_and(|s| s > self.undo.len()) {
+            self.save_point = None; // the saved state was on the discarded redo branch
+        }
+        let after = (self.cursor, self.cursor);
+        let merge = kind != Kind::Other
+            && self.last == Some(kind)
+            && self.save_point != Some(self.undo.len())
+            && self.undo.last().is_some_and(|g| g.after == before && !breaks_typing(g, &edit, kind));
+        if merge {
+            let g = self.undo.last_mut().unwrap();
+            g.edits.push(edit);
+            g.after = after;
+        } else {
+            self.undo.push(Group { edits: vec![edit], before, after });
+        }
+        self.last = (kind != Kind::Other).then_some(kind);
+    }
+
+    /// Insert text at the cursor, replacing the selection. `\r\n` / `\r` become `\n`.
+    pub fn insert_text(&mut self, text: &str) {
+        let text = normalize_newlines(text);
+        if text.is_empty() {
+            return;
+        }
+        let single = {
+            let mut it = text.chars();
+            matches!((it.next(), it.next()), (Some(c), None) if c != '\n')
+        };
+        let kind = if single && !self.has_selection() { Kind::Typing } else { Kind::Other };
+        let r = self.sel_range();
+        self.replace(r, &text, kind);
+    }
+
+    /// Tab key: spaces up to the next tab stop, or a tab character.
+    pub fn insert_tab(&mut self, tab: usize, spaces: bool) {
+        if !spaces {
+            self.insert_text("\t");
+            return;
+        }
+        let start = self.sel_range().start;
+        let (l, ch) = self.line_col(start);
+        let col = col_of(&self.line_text(l), ch, tab);
+        self.insert_text(&" ".repeat(tab - col % tab));
+    }
+
+    pub fn backspace(&mut self) {
+        if self.has_selection() {
+            self.delete_selection();
+        } else if self.cursor > 0 {
+            self.replace(self.cursor - 1..self.cursor, "", Kind::Backspace);
+        }
+    }
+
+    pub fn delete_forward(&mut self) {
+        if self.has_selection() {
+            self.delete_selection();
+        } else if self.cursor < self.len_chars() {
+            self.replace(self.cursor..self.cursor + 1, "", Kind::Delete);
+        }
+    }
+
+    pub fn delete_selection(&mut self) {
+        let r = self.sel_range();
+        self.replace(r, "", Kind::Other);
+    }
+
+    pub fn delete_word_back(&mut self) {
+        if self.has_selection() {
+            return self.delete_selection();
+        }
+        let a = self.word_left(self.cursor);
+        self.replace(a..self.cursor, "", Kind::Other);
+    }
+
+    pub fn delete_word_forward(&mut self) {
+        if self.has_selection() {
+            return self.delete_selection();
+        }
+        let b = self.word_right(self.cursor);
+        self.replace(self.cursor..b, "", Kind::Other);
+    }
+
+    /// Cmd+Backspace: delete to the line start (or the previous newline when already there).
+    pub fn delete_to_line_start(&mut self) {
+        if self.has_selection() {
+            return self.delete_selection();
+        }
+        let (l, _) = self.line_col(self.cursor);
+        let s = self.line_start(l);
+        let a = if s == self.cursor { s.saturating_sub(1) } else { s };
+        self.replace(a..self.cursor, "", Kind::Other);
+    }
+
+    // --- undo / redo -------------------------------------------------------
+
+    pub fn undo(&mut self) -> bool {
+        let Some(g) = self.undo.pop() else { return false };
+        for e in g.edits.iter().rev() {
+            let n = e.inserted.chars().count();
+            if n > 0 {
+                self.rope.remove(e.pos..e.pos + n);
+            }
+            if !e.removed.is_empty() {
+                self.rope.insert(e.pos, &e.removed);
+            }
+        }
+        self.select(g.before.0, g.before.1);
+        self.redo.push(g);
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let Some(g) = self.redo.pop() else { return false };
+        for e in &g.edits {
+            let n = e.removed.chars().count();
+            if n > 0 {
+                self.rope.remove(e.pos..e.pos + n);
+            }
+            if !e.inserted.is_empty() {
+                self.rope.insert(e.pos, &e.inserted);
+            }
+        }
+        self.select(g.after.0, g.after.1);
+        self.undo.push(g);
+        true
+    }
+}
+
+/// Typing group boundary: a space typed right after a non-space starts a new group.
+fn breaks_typing(g: &Group, e: &Edit, kind: Kind) -> bool {
+    if kind != Kind::Typing {
+        return false;
+    }
+    let prev = g.edits.last().and_then(|p| p.inserted.chars().last());
+    let new = e.inserted.chars().next();
+    matches!((prev, new), (Some(p), Some(n)) if n.is_whitespace() && !p.is_whitespace())
+}
+
+/// 0 = whitespace/newline, 1 = word char, 2 = other (punctuation).
+fn class(c: char) -> u8 {
+    if c.is_whitespace() {
+        0
+    } else if c.is_alphanumeric() || c == '_' {
+        1
+    } else {
+        2
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Display columns (monospace grid, tab stops, full-width chars)
+// ---------------------------------------------------------------------------
+
+/// Columns taken by `c` when it starts at column `col`.
+pub fn advance(c: char, col: usize, tab: usize) -> usize {
+    if c == '\t' { tab - col % tab } else { char_cols(c) }
+}
+
+/// Display column of char index `idx` in `s` (columns counted from the start of `s`).
+pub fn col_of(s: &str, idx: usize, tab: usize) -> usize {
+    s.chars().take(idx).fold(0, |col, c| col + advance(c, col, tab))
+}
+
+/// Char index nearest to the fractional column `x` (a click lands on the closer edge).
+pub fn char_at_col(s: &str, x: f32, tab: usize) -> usize {
+    let mut col = 0usize;
+    for (i, c) in s.chars().enumerate() {
+        let w = advance(c, col, tab);
+        if x < col as f32 + w as f32 / 2.0 {
+            return i;
+        }
+        col += w;
+    }
+    s.chars().count()
+}
+
+/// Split a line into visual rows of at most `width` columns (char index ranges; never empty).
+pub fn wrap_chunks(s: &str, width: usize, tab: usize) -> Vec<Range<usize>> {
+    let width = width.max(2);
+    let mut out = Vec::new();
+    let (mut start, mut col, mut n) = (0, 0, 0);
+    for c in s.chars() {
+        let w = advance(c, col, tab);
+        if col + w > width && n > start {
+            out.push(start..n);
+            start = n;
+            col = advance(c, 0, tab);
+        } else {
+            col += w;
+        }
+        n += 1;
+    }
+    out.push(start..n);
+    out
+}
+
+/// A run of text to draw at a display column.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Seg {
+    pub col: usize,
+    pub cols: usize,
+    pub text: String,
+}
+
+/// Drawable segments of `s` intersecting the columns `from..to`. Tabs become spaces,
+/// control chars `·`; each full-width char is its own segment so it stays anchored
+/// to its cell whatever the fallback font's advance is.
+pub fn segments(s: &str, tab: usize, from: usize, to: usize) -> Vec<Seg> {
+    let mut out: Vec<Seg> = Vec::new();
+    let mut run = false; // the last segment is an open narrow run
+    let mut col = 0usize;
+    for c in s.chars() {
+        let w = advance(c, col, tab);
+        let (c0, c1) = (col, col + w);
+        col = c1;
+        if c1 <= from {
+            continue;
+        }
+        if c0 >= to {
+            break;
+        }
+        let start = c0.max(from);
+        if w >= 2 && c != '\t' {
+            out.push(Seg { col: c0, cols: w, text: c.to_string() });
+            run = false;
+            continue;
+        }
+        let (text, cols) = match c {
+            '\t' => (" ".repeat(c1 - start), c1 - start),
+            c if c.is_control() => ("·".to_string(), 1),
+            c => (c.to_string(), 1),
+        };
+        match out.last_mut() {
+            Some(l) if run && l.col + l.cols == start => {
+                l.text.push_str(&text);
+                l.cols += cols;
+            }
+            _ => {
+                out.push(Seg { col: start, cols, text });
+                run = true;
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn buf(s: &str) -> Buffer {
+        Buffer::from_text(s)
+    }
+
+    #[test]
+    fn insert_and_delete() {
+        let mut b = buf("");
+        b.insert_text("abc");
+        assert_eq!(b.text(), "abc");
+        assert_eq!(b.cursor(), 3);
+        b.move_left(false);
+        b.backspace();
+        assert_eq!(b.text(), "ac");
+        b.delete_forward();
+        assert_eq!(b.text(), "a");
+        b.backspace();
+        b.backspace(); // at start: no-op
+        assert_eq!(b.text(), "");
+        b.insert_text("日本語");
+        assert_eq!(b.len_chars(), 3);
+        assert_eq!(b.line_len(0), 3);
+    }
+
+    #[test]
+    fn insert_normalizes_newlines_and_replaces_selection() {
+        let mut b = buf("hello world");
+        b.select(0, 5);
+        b.insert_text("a\r\nb\rc");
+        assert_eq!(b.text(), "a\nb\nc world");
+        assert!(!b.has_selection());
+        assert_eq!(b.line_count(), 3);
+        assert_eq!(b.line_text(1), "b");
+    }
+
+    #[test]
+    fn selection_movement_collapse_and_extend() {
+        let mut b = buf("abcdef");
+        b.set_cursor(2, false);
+        b.move_right(true);
+        b.move_right(true);
+        assert_eq!(b.sel_range(), 2..4);
+        assert_eq!(b.selected_text().as_deref(), Some("cd"));
+        b.move_left(false); // collapses to the start
+        assert_eq!((b.cursor(), b.has_selection()), (2, false));
+        b.select(4, 1);
+        assert_eq!(b.sel_range(), 1..4);
+        b.move_right(false);
+        assert_eq!(b.cursor(), 4);
+        b.select_all();
+        assert_eq!(b.selected_text().as_deref(), Some("abcdef"));
+        b.delete_selection();
+        assert_eq!(b.text(), "");
+    }
+
+    #[test]
+    fn vertical_moves_keep_display_column() {
+        let mut b = buf("abcdef\nab\nabcdef");
+        b.set_cursor(5, false);
+        b.move_vertical(1, 4, false);
+        assert_eq!(b.line_col(b.cursor()), (1, 2)); // clamped to the short line
+        b.move_vertical(1, 4, false);
+        assert_eq!(b.line_col(b.cursor()), (2, 5)); // desired column restored
+        b.move_vertical(1, 4, false);
+        assert_eq!(b.cursor(), b.len_chars()); // past the last line -> end
+        b.set_cursor(12, false); // line 2, column 2
+        b.move_vertical(-1, 4, false);
+        assert_eq!(b.line_col(b.cursor()), (1, 2));
+        b.move_vertical(-1, 4, false);
+        assert_eq!(b.line_col(b.cursor()), (0, 2));
+        b.move_vertical(-1, 4, false);
+        assert_eq!(b.cursor(), 0);
+    }
+
+    #[test]
+    fn vertical_move_with_wide_chars() {
+        let mut b = buf("日本語\nabcdef");
+        b.set_cursor(2, false); // column 4
+        b.move_vertical(1, 4, false);
+        assert_eq!(b.line_col(b.cursor()), (1, 4));
+    }
+
+    #[test]
+    fn line_start_end_and_doc() {
+        let mut b = buf("one\ntwo\n");
+        b.set_cursor(5, false);
+        b.move_line_start(false);
+        assert_eq!(b.cursor(), 4);
+        b.move_line_end(false);
+        assert_eq!(b.cursor(), 7);
+        b.move_doc_end(false);
+        assert_eq!(b.line_col(b.cursor()), (2, 0));
+        assert_eq!(b.line_count(), 3);
+        b.move_doc_start(true);
+        assert_eq!(b.sel_range(), 0..8);
+    }
+
+    #[test]
+    fn word_movement_and_ranges() {
+        let mut b = buf("foo bar_baz  +-  日本語");
+        b.move_word_right(false);
+        assert_eq!(b.cursor(), 3);
+        b.move_word_right(false);
+        assert_eq!(b.cursor(), 11);
+        b.move_word_right(false);
+        assert_eq!(b.cursor(), 15); // punctuation run
+        b.move_word_right(false);
+        assert_eq!(b.cursor(), 20);
+        b.move_word_left(false);
+        assert_eq!(b.cursor(), 17);
+        assert_eq!(b.word_range_at(5), 4..11);
+        assert_eq!(b.word_range_at(17), 17..20);
+        assert_eq!(b.word_range_at(3), 3..4); // on the space run
+    }
+
+    #[test]
+    fn word_range_does_not_cross_newline() {
+        let b = buf("ab\ncd");
+        assert_eq!(b.word_range_at(2), 0..2);
+        assert_eq!(b.word_range_at(3), 3..5);
+        assert_eq!(buf("").word_range_at(0), 0..0);
+    }
+
+    #[test]
+    fn line_range_includes_newline() {
+        let b = buf("ab\ncd");
+        assert_eq!(b.line_range_at(1), 0..3);
+        assert_eq!(b.line_range_at(4), 3..5);
+    }
+
+    #[test]
+    fn undo_redo_groups_typing_and_breaks_at_words() {
+        let mut b = buf("");
+        for c in "hello world".chars() {
+            b.insert_text(&c.to_string());
+        }
+        assert_eq!(b.text(), "hello world");
+        assert!(b.undo());
+        assert_eq!(b.text(), "hello");
+        assert!(b.undo());
+        assert_eq!(b.text(), "");
+        assert!(!b.undo());
+        assert!(b.redo());
+        assert_eq!(b.text(), "hello");
+        assert!(b.redo());
+        assert_eq!(b.text(), "hello world");
+        assert!(!b.redo());
+        // a new edit after undo drops the redo history
+        b.undo();
+        b.insert_text("!");
+        assert!(!b.redo());
+    }
+
+    #[test]
+    fn newline_paste_and_moves_break_groups() {
+        let mut b = buf("");
+        b.insert_text("a");
+        b.insert_text("b");
+        b.insert_text("\n");
+        b.insert_text("c");
+        b.undo();
+        assert_eq!(b.text(), "ab\n");
+        b.undo();
+        assert_eq!(b.text(), "ab");
+        b.undo();
+        assert_eq!(b.text(), "");
+        b.redo();
+        b.redo();
+        b.redo();
+        // moving the cursor splits the typing group
+        b.set_cursor(0, false);
+        b.insert_text("x");
+        b.insert_text("y");
+        b.set_cursor(b.len_chars(), false);
+        b.insert_text("z");
+        b.undo();
+        assert_eq!(b.text(), "xyab\nc");
+        b.undo();
+        assert_eq!(b.text(), "ab\nc");
+    }
+
+    #[test]
+    fn backspace_run_is_one_group_and_restores_cursor() {
+        let mut b = buf("abcdef");
+        b.set_cursor(6, false);
+        b.backspace();
+        b.backspace();
+        b.backspace();
+        assert_eq!(b.text(), "abc");
+        b.undo();
+        assert_eq!(b.text(), "abcdef");
+        assert_eq!(b.cursor(), 6);
+        b.redo();
+        assert_eq!((b.text().as_str(), b.cursor()), ("abc", 3));
+        // forward delete run
+        let mut b = buf("abcdef");
+        b.delete_forward();
+        b.delete_forward();
+        b.undo();
+        assert_eq!(b.text(), "abcdef");
+    }
+
+    #[test]
+    fn undo_restores_selection_replace() {
+        let mut b = buf("hello world");
+        b.select(6, 11);
+        b.insert_text("rust");
+        assert_eq!(b.text(), "hello rust");
+        b.undo();
+        assert_eq!(b.text(), "hello world");
+        assert_eq!(b.sel_range(), 6..11);
+        b.redo();
+        assert_eq!(b.cursor(), 10);
+    }
+
+    #[test]
+    fn word_and_line_deletes() {
+        let mut b = buf("foo bar\nbaz");
+        b.set_cursor(7, false);
+        b.delete_word_back();
+        assert_eq!(b.text(), "foo \nbaz");
+        b.delete_to_line_start();
+        assert_eq!(b.text(), "\nbaz");
+        b.delete_to_line_start(); // already at line start: joins with the previous line
+        assert_eq!(b.text(), "\nbaz");
+        b.set_cursor(1, false);
+        b.delete_to_line_start();
+        assert_eq!(b.text(), "baz");
+        b.delete_word_forward();
+        assert_eq!(b.text(), "");
+    }
+
+    #[test]
+    fn dirty_tracking() {
+        let mut b = buf("x");
+        assert!(!b.is_dirty());
+        b.insert_text("a");
+        assert!(b.is_dirty());
+        b.undo();
+        assert!(!b.is_dirty()); // back at the saved state
+        b.redo();
+        b.mark_saved();
+        assert!(!b.is_dirty());
+        b.insert_text("b");
+        assert!(b.is_dirty());
+        b.undo();
+        assert!(!b.is_dirty());
+        // typing continues in the saved group is not merged into it
+        let mut b = buf("");
+        b.insert_text("a");
+        b.mark_saved();
+        b.insert_text("b");
+        assert!(b.is_dirty());
+        b.undo();
+        assert_eq!(b.text(), "a");
+        assert!(!b.is_dirty());
+        // undo past the save point, then a new edit: the saved state is unreachable
+        b.undo();
+        assert!(b.is_dirty());
+        b.insert_text("z");
+        assert!(b.is_dirty());
+        b.undo();
+        assert!(b.is_dirty());
+    }
+
+    #[test]
+    fn crlf_is_detected_and_preserved() {
+        let b = buf("a\r\nb\r\nc");
+        assert_eq!(b.eol, Eol::Crlf);
+        assert_eq!(b.text(), "a\nb\nc");
+        assert_eq!(b.line_count(), 3);
+        assert_eq!(b.to_file_string(), "a\r\nb\r\nc");
+        let mut b = buf("a\r\nb\r\n");
+        b.move_doc_end(false);
+        b.insert_text("c\nd");
+        assert_eq!(b.to_file_string(), "a\r\nb\r\nc\r\nd");
+        // LF stays LF; mixed => majority
+        assert_eq!(buf("a\nb\n").eol, Eol::Lf);
+        assert_eq!(buf("a\nb\r\n").eol, Eol::Crlf); // tie => CRLF
+        assert_eq!(buf("a\nb\nc\r\n").eol, Eol::Lf);
+        assert_eq!(buf("a\nb\r\nc\r\n").eol, Eol::Crlf);
+        assert_eq!(buf("a").eol, Eol::Lf);
+        assert_eq!(Eol::Crlf.label(), "CRLF");
+    }
+
+    #[test]
+    fn bom_is_stripped_and_restored() {
+        let b = decode("\u{feff}hi".as_bytes()).unwrap();
+        assert!(b.bom);
+        assert_eq!(b.text(), "hi");
+        assert_eq!(b.to_file_string(), "\u{feff}hi");
+    }
+
+    #[test]
+    fn invalid_utf8_is_rejected() {
+        let e = decode(&[b'a', b'b', 0xff, 0xfe]).err().expect("must fail");
+        assert!(e.contains("UTF-8") && e.contains("offset 2"), "{e}");
+        assert!(decode("日本語\n".as_bytes()).is_ok());
+        assert_eq!(decode(b"").unwrap().line_count(), 1);
+    }
+
+    #[test]
+    fn insert_tab_spaces_and_tabs() {
+        let mut b = buf("");
+        b.insert_tab(4, true);
+        assert_eq!(b.text(), "    ");
+        b.insert_text("ab");
+        b.insert_tab(4, true);
+        assert_eq!(b.text(), "    ab  ");
+        let mut b = buf("");
+        b.insert_tab(4, false);
+        assert_eq!(b.text(), "\t");
+        // wide chars count 2 columns
+        let mut b = buf("日");
+        b.move_doc_end(false);
+        b.insert_tab(4, true);
+        assert_eq!(b.text(), "日  ");
+    }
+
+    #[test]
+    fn display_column_helpers() {
+        assert_eq!(col_of("a\tb", 2, 4), 4);
+        assert_eq!(col_of("a\tb", 3, 4), 5);
+        assert_eq!(col_of("日本a", 2, 4), 4);
+        assert_eq!(char_at_col("abc", 1.4, 4), 1);
+        assert_eq!(char_at_col("abc", 1.6, 4), 2);
+        assert_eq!(char_at_col("abc", 99.0, 4), 3);
+        assert_eq!(char_at_col("日本", 1.2, 4), 1); // closer to the right edge of the first char
+        assert_eq!(char_at_col("日本", 0.5, 4), 0);
+        assert_eq!(char_at_col("", 3.0, 4), 0);
+    }
+
+    #[test]
+    fn wrapping() {
+        assert_eq!(wrap_chunks("", 5, 4), vec![0..0]);
+        assert_eq!(wrap_chunks("abcdefgh", 3, 4), vec![0..3, 3..6, 6..8]);
+        // a wide char never straddles the boundary
+        assert_eq!(wrap_chunks("a日本", 3, 4), vec![0..2, 2..3]);
+        assert_eq!(wrap_chunks("abc", 3, 4), vec![0..3]);
+    }
+
+    #[test]
+    fn segments_merge_narrow_chars_and_isolate_wide() {
+        let s = segments("ab日c\td", 4, 0, 100);
+        assert_eq!(
+            s,
+            vec![
+                Seg { col: 0, cols: 2, text: "ab".into() },
+                Seg { col: 2, cols: 2, text: "日".into() },
+                Seg { col: 4, cols: 5, text: "c   d".into() },
+            ]
+        );
+        // horizontal window: skip what is left of col 3, stop at col 5
+        let s = segments("abcdefgh", 4, 3, 5);
+        assert_eq!(s, vec![Seg { col: 3, cols: 2, text: "de".into() }]);
+        // a wide char straddling the left edge is kept (drawn partially clipped)
+        let s = segments("日a", 4, 1, 10);
+        assert_eq!(s[0], Seg { col: 0, cols: 2, text: "日".into() });
+        assert_eq!(s[1].text, "a");
+        assert_eq!(segments("\u{1}x", 4, 0, 9)[0].text, "·x");
+    }
+}

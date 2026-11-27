@@ -80,7 +80,39 @@ pub struct ThemeConfig {
     pub foreground: u32,
     pub background: u32,
     pub ansi: [u32; 16],
+    pub editor: EditorColors,
 }
+
+/// Colors of the built-in editor (`theme.editor`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EditorColors {
+    pub line_number: u32,
+    pub current_line: u32,
+    pub selection: u32,
+    pub cursor: u32,
+}
+
+/// Font overrides of the editor; unset fields use the terminal's `font`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EditorFont {
+    pub family: Option<String>,
+    pub size: Option<f32>,
+    pub line_height: Option<f32>,
+}
+
+#[derive(Clone, Debug)]
+pub struct EditorConfig {
+    /// Tab stop width in columns (1..=16).
+    pub tab_width: usize,
+    /// Tab key inserts spaces instead of a tab character.
+    pub insert_spaces: bool,
+    pub line_numbers: bool,
+    /// Soft-wrap long lines.
+    pub wrap: bool,
+    pub font: EditorFont,
+}
+
+pub const TAB_WIDTH_MAX: usize = 16;
 
 /// Allowed sidebar width range (px); also used to clamp dragging.
 pub const SIDEBAR_WIDTH_MIN: f32 = 140.0;
@@ -96,6 +128,7 @@ pub struct UiConfig {
 pub struct Config {
     pub ui: UiConfig,
     pub font: FontConfig,
+    pub editor: EditorConfig,
     pub window: WindowConfig,
     pub terminal: TerminalConfig,
     pub theme: ThemeConfig,
@@ -121,6 +154,13 @@ fn blank() -> Config {
     Config {
         ui: UiConfig { sidebar_width: 0.0 },
         font: FontConfig { family: String::new(), fallback: Vec::new(), size: 0.0, line_height: 0.0 },
+        editor: EditorConfig {
+            tab_width: 4,
+            insert_spaces: true,
+            line_numbers: true,
+            wrap: false,
+            font: EditorFont::default(),
+        },
         window: WindowConfig {
             columns: 0,
             rows: 0,
@@ -140,6 +180,7 @@ fn blank() -> Config {
             foreground: 0,
             background: 0,
             ansi: [0; 16],
+            editor: EditorColors { line_number: 0, current_line: 0, selection: 0, cursor: 0 },
         },
         theme_source: None,
         startup: None,
@@ -412,7 +453,7 @@ fn parse_strict(
     };
 
     let mut cfg = base;
-    check_keys(&root, "", &["font", "window", "terminal", "theme", "ui", "startup"]);
+    check_keys(&root, "", &["font", "window", "terminal", "theme", "ui", "editor", "startup"]);
 
     // Layer 1: the theme file (when `theme:` is a string).
     let mut merged = Mapping::new();
@@ -446,6 +487,9 @@ fn parse_strict(
     }
     if let Some(m) = section(&merged, "ui") {
         read_ui(&m, &mut cfg.ui);
+    }
+    if let Some(m) = section(&merged, "editor") {
+        read_editor(&m, &mut cfg.editor);
     }
     if let Some(m) = section(&merged, "window") {
         read_window(&m, &mut cfg.window);
@@ -623,6 +667,46 @@ fn read_ui(m: &Mapping, out: &mut UiConfig) {
     }
 }
 
+fn read_editor(m: &Mapping, out: &mut EditorConfig) {
+    check_keys(m, "editor.", &["tab_width", "insert_spaces", "line_numbers", "wrap", "font"]);
+    if let Some(v) = positive_usize(m, "editor", "tab_width", TAB_WIDTH_MAX) {
+        out.tab_width = v;
+    }
+    if let Some(v) = field::<bool>(m, "editor", "insert_spaces") {
+        out.insert_spaces = v;
+    }
+    if let Some(v) = field::<bool>(m, "editor", "line_numbers") {
+        out.line_numbers = v;
+    }
+    if let Some(v) = field::<bool>(m, "editor", "wrap") {
+        out.wrap = v;
+    }
+    match m.get("font") {
+        None | Some(Value::Null) => {}
+        Some(Value::Mapping(fm)) => {
+            check_keys(fm, "editor.font.", &["family", "size", "line_height"]);
+            // Unset (or invalid) fields fall back to the terminal font.
+            out.font = EditorFont {
+                family: nonempty_string(fm, "editor.font", "family"),
+                size: positive_f32(fm, "editor.font", "size"),
+                line_height: positive_f32(fm, "editor.font", "line_height"),
+            };
+        }
+        Some(_) => warn("invalid `editor.font`: must be a mapping; using the terminal font"),
+    }
+}
+
+impl EditorConfig {
+    /// (family, size, line_height multiplier) with the terminal font as the default.
+    pub fn resolved_font(&self, term: &FontConfig) -> (String, f32, f32) {
+        (
+            self.font.family.clone().unwrap_or_else(|| term.family.clone()),
+            self.font.size.unwrap_or(term.size),
+            self.font.line_height.unwrap_or(term.line_height),
+        )
+    }
+}
+
 fn read_window(m: &Mapping, out: &mut WindowConfig) {
     check_keys(m, "window.", &["columns", "rows", "opacity", "blur", "background_image"]);
     if let Some(v) = positive_usize(m, "window", "columns", 1000) {
@@ -791,7 +875,7 @@ fn theme_file_layer(text: &str, label: &str, dir: Option<&std::path::Path>) -> R
     let mut section_colors = Mapping::new();
     for (k, v) in m {
         match k.as_str() {
-            Some("font" | "window" | "terminal" | "ui" | "startup") => {
+            Some("font" | "window" | "terminal" | "ui" | "editor" | "startup") => {
                 out.insert(k, v);
             }
             Some("mode" | "foreground" | "background" | "ansi") => {
@@ -860,7 +944,7 @@ fn load_theme_layer(spec: &str, dir: Option<&std::path::Path>) -> (Mapping, Opti
 }
 
 fn read_theme(m: &Mapping, sec: &str, out: &mut ThemeConfig) {
-    check_keys(m, &format!("{sec}."), &["mode", "foreground", "background", "ansi"]);
+    check_keys(m, &format!("{sec}."), &["mode", "foreground", "background", "ansi", "editor"]);
     if let Some(s) = field::<String>(m, sec, "mode") {
         match s.as_str() {
             "dark" => out.mode = ThemeModeSetting::Dark,
@@ -877,6 +961,7 @@ fn read_theme(m: &Mapping, sec: &str, out: &mut ThemeConfig) {
     if let Some(c) = color_field(m, sec, "background") {
         out.background = c;
     }
+    read_editor_colors(m, sec, out);
     match m.get("ansi") {
         None | Some(Value::Null) => {}
         Some(Value::Mapping(am)) => {
@@ -904,6 +989,56 @@ fn read_theme(m: &Mapping, sec: &str, out: &mut ThemeConfig) {
             }
         }
         Some(_) => warn(format!("invalid `{sec}.ansi`: must be a mapping (normal/bright); using default")),
+    }
+}
+
+/// Editor colors: an explicit `theme.editor.*` wins; otherwise, when this layer
+/// sets the foreground/background (e.g. a legacy theme file without editor
+/// colors), they are derived from those so a light theme never inherits dark
+/// editor colors; otherwise the current value (embedded default) stays.
+fn read_editor_colors(m: &Mapping, sec: &str, out: &mut ThemeConfig) {
+    let em = match m.get("editor") {
+        None | Some(Value::Null) => None,
+        Some(Value::Mapping(em)) => {
+            check_keys(em, &format!("{sec}.editor."), &["line_number", "current_line", "selection", "cursor"]);
+            Some(em)
+        }
+        Some(_) => {
+            warn(format!("invalid `{sec}.editor`: must be a mapping; using default"));
+            None
+        }
+    };
+    let colors_changed = ["foreground", "background"].iter().any(|k| m.get(*k).is_some_and(|v| !v.is_null()));
+    let d = derive_editor_colors(out.foreground, out.background);
+    let sec = format!("{sec}.editor");
+    let pick = |key: &str, cur: &mut u32, derived: u32| {
+        match em.and_then(|em| color_field(em, &sec, key)) {
+            Some(c) => *cur = c,
+            None if colors_changed => *cur = derived,
+            None => {}
+        }
+    };
+    pick("line_number", &mut out.editor.line_number, d.line_number);
+    pick("current_line", &mut out.editor.current_line, d.current_line);
+    pick("selection", &mut out.editor.selection, d.selection);
+    pick("cursor", &mut out.editor.cursor, d.cursor);
+}
+
+fn mix_rgb(a: u32, b: u32, t: f32) -> u32 {
+    let ch = |sh: u32| {
+        let (x, y) = (((a >> sh) & 0xff) as f32, ((b >> sh) & 0xff) as f32);
+        (x + (y - x) * t).round() as u32
+    };
+    (ch(16) << 16) | (ch(8) << 8) | ch(0)
+}
+
+/// Editor colors derived from the terminal's foreground/background.
+pub fn derive_editor_colors(fg: u32, bg: u32) -> EditorColors {
+    EditorColors {
+        line_number: mix_rgb(bg, fg, 0.45),
+        current_line: mix_rgb(bg, fg, 0.07),
+        selection: mix_rgb(bg, 0x3b8eea, 0.4),
+        cursor: fg,
     }
 }
 
@@ -986,6 +1121,7 @@ mod tests {
             let m = v.as_mapping().unwrap();
             for (sec, keys) in [
                 ("ui", &["sidebar_width"][..]),
+                ("editor", &["tab_width", "insert_spaces", "line_numbers", "wrap"]),
                 ("font", &["family", "fallback", "size", "line_height"]),
                 ("window", &["columns", "rows", "opacity", "blur"]),
                 ("terminal", &["working_directory", "scrollback", "env"]),
@@ -995,6 +1131,10 @@ mod tests {
                 for k in keys {
                     assert!(s.contains_key(*k), "{name}: {sec}.{k}");
                 }
+            }
+            let ed = m["theme"]["editor"].as_mapping().unwrap_or_else(|| panic!("{name}: theme.editor"));
+            for k in ["line_number", "current_line", "selection", "cursor"] {
+                assert!(ed.contains_key(k), "{name}: theme.editor.{k}");
             }
         }
         // light = dark except the colors
@@ -1227,6 +1367,94 @@ mod tests {
         write_default_themes(&d);
         assert_eq!(std::fs::read_to_string(d.join("themes/dark.yaml")).unwrap(), "# mine\n");
         assert_eq!(std::fs::read_to_string(d.join("themes/light.yaml")).unwrap(), LIGHT_THEME_YAML);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    // --- editor ---
+
+    #[test]
+    fn editor_defaults_come_from_the_embedded_theme() {
+        let c = Config::default();
+        assert_eq!((c.editor.tab_width, c.editor.insert_spaces), (4, true));
+        assert_eq!((c.editor.line_numbers, c.editor.wrap), (true, false));
+        assert_eq!(c.editor.font, EditorFont::default());
+        // font unset => the terminal font
+        assert_eq!(c.editor.resolved_font(&c.font), ("Menlo".to_string(), 11.0, 1.2));
+        assert_eq!(
+            c.theme.editor,
+            EditorColors { line_number: 0x858585, current_line: 0x2a2d2e, selection: 0x264f78, cursor: 0xaeafad }
+        );
+        let l = parse("theme: light\n", "t");
+        assert_eq!(l.theme.editor.current_line, 0xf6f8fa);
+        assert_eq!(l.theme.editor.cursor, 0x1f2328);
+    }
+
+    #[test]
+    fn editor_section_parses_and_overrides() {
+        let c = parse(
+            "editor:\n  tab_width: 2\n  insert_spaces: false\n  line_numbers: false\n  wrap: true\n  font:\n    family: Courier\n    size: 14\n",
+            "t",
+        );
+        assert_eq!((c.editor.tab_width, c.editor.insert_spaces, c.editor.line_numbers, c.editor.wrap), (2, false, false, true));
+        assert_eq!(c.editor.resolved_font(&c.font), ("Courier".to_string(), 14.0, 1.2));
+        assert_eq!(c.font.size, 11.0); // the terminal font is untouched
+    }
+
+    #[test]
+    fn invalid_editor_values_fall_back_per_item() {
+        let c = parse(
+            "editor:\n  tab_width: 0\n  insert_spaces: maybe\n  line_numbers: false\n  wrap: 3\n  font:\n    size: -1\n    family: Hack\n",
+            "t",
+        );
+        assert_eq!((c.editor.tab_width, c.editor.insert_spaces, c.editor.line_numbers, c.editor.wrap), (4, true, false, false));
+        assert_eq!((c.editor.font.family.as_deref(), c.editor.font.size), (Some("Hack"), None));
+        for bad in ["17", "-2", "x", "1.5"] {
+            assert_eq!(parse(&format!("editor:\n  tab_width: {bad}\n"), "t").editor.tab_width, 4, "{bad}");
+        }
+        assert_eq!(parse("editor:\n  tab_width: 16\n", "t").editor.tab_width, 16);
+        // wrong container types
+        assert_eq!(parse("editor: 5\n", "t").editor.tab_width, 4);
+        assert_eq!(parse("editor:\n  font: 5\n", "t").editor.font, EditorFont::default());
+    }
+
+    #[test]
+    fn editor_precedence_defaults_theme_config() {
+        let d = tmpdir("editor-prec");
+        std::fs::write(
+            d.join("themes/t.yaml"),
+            "editor:\n  tab_width: 8\n  wrap: true\n  font:\n    size: 13\ntheme:\n  editor:\n    selection: \"#112233\"\n    cursor: \"#ff0000\"\n",
+        )
+        .unwrap();
+        let c = parse_in("theme: t.yaml\n", &d);
+        assert_eq!((c.editor.tab_width, c.editor.wrap, c.editor.insert_spaces), (8, true, true));
+        assert_eq!(c.editor.font.size, Some(13.0));
+        assert_eq!((c.theme.editor.selection, c.theme.editor.cursor), (0x112233, 0xff0000));
+        assert_eq!(c.theme.editor.current_line, 0x2a2d2e); // unset => embedded default
+        // config.yaml wins key by key
+        let c = parse_in("theme: t.yaml\neditor:\n  tab_width: 3\n", &d);
+        assert_eq!((c.editor.tab_width, c.editor.wrap), (3, true));
+        assert_eq!((c.theme.editor.selection, c.theme.editor.cursor), (0x112233, 0xff0000));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn editor_colors_are_derived_for_legacy_themes_and_invalid_ones_fall_back() {
+        let d = tmpdir("editor-legacy");
+        // legacy light theme without editor colors must not inherit the dark ones
+        std::fs::write(d.join("themes/old.yaml"), "mode: light\nforeground: \"#111111\"\nbackground: \"#f0f0f0\"\n").unwrap();
+        let c = parse_in("theme: old.yaml\n", &d);
+        assert_eq!(c.theme.editor, derive_editor_colors(0x111111, 0xf0f0f0));
+        assert_eq!(c.theme.editor.cursor, 0x111111);
+        assert!(c.theme.editor.current_line > 0xdddddd);
+        // an inline override of only the background derives against the new background too
+        let c = parse_in("theme:\n  background: \"#ffffff\"\n  foreground: \"#000000\"\n", &d);
+        assert_eq!(c.theme.editor, derive_editor_colors(0x000000, 0xffffff));
+        // explicit values still win over derivation
+        let c = parse_in("theme:\n  background: \"#ffffff\"\n  editor:\n    cursor: \"#abcdef\"\n", &d);
+        assert_eq!(c.theme.editor.cursor, 0xabcdef);
+        // invalid color => derived/default, others untouched
+        let c = parse("theme:\n  editor:\n    selection: red\n    cursor: \"#010203\"\n", "t");
+        assert_eq!((c.theme.editor.selection, c.theme.editor.cursor), (0x264f78, 0x010203));
         let _ = std::fs::remove_dir_all(&d);
     }
 

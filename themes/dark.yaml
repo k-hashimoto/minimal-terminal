@@ -17,6 +17,17 @@ font:
   size: 11.0
   line_height: 1.2        # multiplier of size
 
+# --- editor --- (built-in editor panes; applied immediately on reload. Colors: theme.editor below)
+editor:
+  tab_width: 4            # 1-16; tab stop width, and the number of spaces the Tab key inserts
+  insert_spaces: true     # true: Tab key inserts spaces / false: inserts a tab character
+  line_numbers: true      # show the line number gutter
+  wrap: false             # true: soft-wrap long lines / false: horizontal scrolling
+  # font:                 # unset = same as the terminal font
+  #   family: Menlo
+  #   size: 11.0
+  #   line_height: 1.2
+
 # --- window ---
 window:
   columns: 129            # restart required
@@ -46,6 +57,11 @@ theme:
   ansi:                   # partial lists allowed (unset entries keep defaults)
     normal: ["#000000", "#cd3131", "#0dbc79", "#e5e510", "#2472c8", "#bc3fbc", "#11a8cd", "#e5e5e5"]
     bright: ["#666666", "#f14c4c", "#23d18b", "#f5f543", "#3b8eea", "#d670d6", "#29b8db", "#ffffff"]
+  editor:                 # built-in editor colors (unset => derived from foreground/background)
+    line_number: "#858585"
+    current_line: "#2a2d2e"
+    selection: "#264f78"
+    cursor: "#aeafad"
 
 # --- startup --- (applied at launch only; changes need a restart. See docs/startup-spec.md)
 # Omitted = one group "Group 1" with one tab / one pane. Commands are typed into the

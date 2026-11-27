@@ -67,6 +67,10 @@ pub enum PaneEvent {
     Changed,
     /// The pane was clicked and wants focus.
     Focused,
+    /// Editor panes: a short message for the status bar.
+    Notice(String),
+    /// Editor panes: the buffer has no path yet; ask for a save destination.
+    NeedSavePath,
 }
 
 #[derive(Clone)]

@@ -60,3 +60,9 @@ mtime ポーリング (500ms) / Reload Config (Cmd+Shift+R) が config.yaml と�
 ## 今後の課題
 - OS の外観に連動したテーマ自動切替、テーマ選択UI。
 - `theme.active_pane_border` など色項目の追加。
+
+## エディタの配色・設定 (追加)
+
+- `theme.editor.{line_number,current_line,selection,cursor}` (`#rrggbb`) を追加。dark/light の themes/*.yaml に値を持つ。`editor:` セクション (tab_width / insert_spaces / line_numbers / wrap / font) も設定プロファイルの一部として同じ合成ルール (埋め込み既定 < テーマ < config.yaml、キー単位マージ) に従う。
+- 旧形式テーマ (`theme.editor` なし) で、そのレイヤーが foreground/background を指定している場合、editor 色は前景/背景から導出する (`config::derive_editor_colors`)。指定が無ければ埋め込み既定を維持。
+- 仕様全体は `docs/editor-spec.md`。

@@ -1,5 +1,8 @@
+mod buffer;
 mod config;
 mod docs;
+mod editor;
+mod prompt;
 mod startup;
 mod terminal;
 mod workspace;

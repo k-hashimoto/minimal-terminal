@@ -85,3 +85,14 @@ theme:
 
 - `mode: system` は起動時に OS の外観に合わせるだけで、OS の light/dark 切り替えへの自動追従はしません。
 - `Cmd+,` が開くのは常に `config.yaml` です (テーマファイルは直接編集してください)。
+
+## エディタの配色
+
+組み込みエディタ ([editor.md](editor.md)) の色は、`theme:` セクション内の `editor:` で指定します (`line_number` 行番号 / `current_line` 現在行の背景 / `selection` 選択範囲 / `cursor` カーソル)。dark / light には値が入っています。これらを持たない旧形式のテーマは、前景色と背景色から自動導出されます。エディタの設定項目 (`editor:` セクション: `tab_width` など) もテーマごとに持てます。
+
+```yaml
+theme:
+  editor:
+    selection: "#264f78"
+    cursor: "#aeafad"
+```

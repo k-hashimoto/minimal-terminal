@@ -11,9 +11,11 @@ use gpui_kit::{
     Bounds, ElementInputHandler, EntityInputHandler, MouseMoveEvent, MouseUpEvent, Pixels,
     UTF16Selection,
 };
-use std::ops::Range;
+use std::{ops::Range, path::PathBuf};
 
 use crate::config;
+use crate::editor::{self, EditorPane};
+use crate::prompt::{self, LineInput};
 use crate::startup::{Layout, SplitDir};
 use crate::terminal::{bg_alpha, hsla, PaneEvent, TerminalPane};
 
@@ -66,7 +68,8 @@ actions!(
     terminal,
     [
         Quit, ReloadConfig, OpenConfig, NewTab, ClosePane, SplitRight, SplitDown, NextTab, PrevTab,
-        NextPane, ToggleSidebar, NewGroup, NextGroup, PrevGroup
+        NextPane, ToggleSidebar, NewGroup, NextGroup, PrevGroup, NewEditorTab, SplitEditorRight,
+        SplitEditorDown
     ]
 );
 
@@ -82,20 +85,33 @@ pub fn apply_theme_mode(cx: &mut App) {
 
 pub fn bind_keys(cx: &mut App) {
     crate::terminal::bind_keys(cx);
-    cx.on_action(|_: &Quit, cx| cx.quit());
-    cx.set_menus(vec![Menu {
-        name: "Terminal".into(),
-        disabled: false,
-        items: vec![
-            MenuItem::action("Settings…", OpenConfig),
-            MenuItem::action("Reload Config", ReloadConfig),
-            MenuItem::action("Toggle Sidebar", ToggleSidebar),
-            MenuItem::action("New Group", NewGroup),
-            MenuItem::action("Next Group", NextGroup),
-            MenuItem::action("Previous Group", PrevGroup),
-            MenuItem::action("Quit", Quit),
-        ],
-    }]);
+    editor::bind_keys(cx);
+    // Quit is handled by the Workspace (unsaved editors are confirmed first).
+    cx.set_menus(vec![
+        Menu {
+            name: "Terminal".into(),
+            disabled: false,
+            items: vec![
+                MenuItem::action("Settings…", OpenConfig),
+                MenuItem::action("Reload Config", ReloadConfig),
+                MenuItem::action("Toggle Sidebar", ToggleSidebar),
+                MenuItem::action("New Group", NewGroup),
+                MenuItem::action("Next Group", NextGroup),
+                MenuItem::action("Previous Group", PrevGroup),
+                MenuItem::action("Quit", Quit),
+            ],
+        },
+        Menu {
+            name: "Editor".into(),
+            disabled: false,
+            items: vec![
+                MenuItem::action("New Editor Tab", NewEditorTab),
+                MenuItem::action("Split Editor Right", SplitEditorRight),
+                MenuItem::action("Split Editor Down", SplitEditorDown),
+                MenuItem::action("Save", editor::Save),
+            ],
+        },
+    ]);
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-t", NewTab, None),
@@ -113,11 +129,77 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-shift-n", NewGroup, None),
         KeyBinding::new("cmd-alt-down", NextGroup, None),
         KeyBinding::new("cmd-alt-up", PrevGroup, None),
+        KeyBinding::new("cmd-shift-e", NewEditorTab, None),
+        KeyBinding::new("cmd-alt-e", SplitEditorRight, None),
+        KeyBinding::new("cmd-alt-shift-e", SplitEditorDown, None),
     ]);
 }
 
+/// What a pane shows: a terminal or an editor. Tabs, splits, focus and closing
+/// treat both alike.
+#[derive(Clone)]
+enum Pane {
+    Term(Entity<TerminalPane>),
+    Edit(Entity<EditorPane>),
+}
+
+impl Pane {
+    fn id(&self) -> EntityId {
+        match self {
+            Pane::Term(p) => p.entity_id(),
+            Pane::Edit(p) => p.entity_id(),
+        }
+    }
+
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        match self {
+            Pane::Term(p) => p.focus_handle(cx),
+            Pane::Edit(p) => p.focus_handle(cx),
+        }
+    }
+
+    fn shutdown(&self, cx: &App) {
+        if let Pane::Term(p) = self {
+            p.read(cx).shutdown();
+        }
+    }
+
+    fn element(&self) -> AnyElement {
+        match self {
+            Pane::Term(p) => p.clone().into_any_element(),
+            Pane::Edit(p) => p.clone().into_any_element(),
+        }
+    }
+
+    /// Terminal: the shell's title. Editor: file name with the unsaved mark.
+    fn title(&self, cx: &App) -> Option<String> {
+        match self {
+            Pane::Term(p) => p.read(cx).title.clone(),
+            Pane::Edit(p) => Some(p.read(cx).display_title()),
+        }
+    }
+
+    fn fallback_title(&self, n: usize) -> String {
+        match self {
+            Pane::Term(_) => format!("Terminal {n}"),
+            Pane::Edit(_) => "Untitled".into(),
+        }
+    }
+
+    fn is_dirty(&self, cx: &App) -> bool {
+        matches!(self, Pane::Edit(p) if p.read(cx).is_dirty())
+    }
+
+    fn refresh_metrics(&self, window: &mut Window, cx: &mut App) {
+        match self {
+            Pane::Term(p) => p.update(cx, |p, cx| p.refresh_metrics(window, cx)),
+            Pane::Edit(p) => p.update(cx, |p, cx| p.refresh_metrics(window, cx)),
+        }
+    }
+}
+
 enum Node {
-    Leaf(Entity<TerminalPane>),
+    Leaf(Pane),
     Split {
         axis: Axis,
         state: Entity<ResizableState>,
@@ -130,12 +212,12 @@ enum Node {
 impl Node {
     fn contains(&self, id: EntityId) -> bool {
         match self {
-            Node::Leaf(p) => p.entity_id() == id,
+            Node::Leaf(p) => p.id() == id,
             Node::Split { children, .. } => children.iter().any(|c| c.contains(id)),
         }
     }
 
-    fn leaves(&self, out: &mut Vec<Entity<TerminalPane>>) {
+    fn leaves(&self, out: &mut Vec<Pane>) {
         match self {
             Node::Leaf(p) => out.push(p.clone()),
             Node::Split { children, .. } => children.iter().for_each(|c| c.leaves(out)),
@@ -147,7 +229,7 @@ impl Node {
         let mut v = Vec::new();
         self.leaves(&mut v);
         for p in v {
-            p.read(cx).shutdown();
+            p.shutdown(cx);
         }
     }
 
@@ -156,11 +238,11 @@ impl Node {
         &mut self,
         id: EntityId,
         axis: Axis,
-        new: &Entity<TerminalPane>,
+        new: &Pane,
         state: &Entity<ResizableState>,
     ) -> bool {
         match self {
-            Node::Leaf(p) if p.entity_id() == id => {
+            Node::Leaf(p) if p.id() == id => {
                 let old = p.clone();
                 *self = Node::Split {
                     axis,
@@ -180,7 +262,7 @@ impl Node {
     /// Remove the leaf `id`, collapsing splits that are left with one child.
     fn remove(self, id: EntityId, cx: &mut App) -> Option<Node> {
         match self {
-            Node::Leaf(p) => (p.entity_id() != id).then_some(Node::Leaf(p)),
+            Node::Leaf(p) => (p.id() != id).then_some(Node::Leaf(p)),
             Node::Split {
                 axis,
                 state,
@@ -216,7 +298,7 @@ struct TabState {
     /// Fixed title from `startup` (never replaced by the shell's OSC title).
     title: Option<String>,
     root: Node,
-    active: Entity<TerminalPane>,
+    active: Pane,
 }
 
 /// A set of tabs; only the current group's tabs are shown in the tab bar.
@@ -225,6 +307,50 @@ struct Group {
     tabs: Vec<TabState>,
     active_tab: usize,
 }
+
+/// What is being closed; unsaved editors inside it are confirmed first.
+#[derive(Clone)]
+enum Closing {
+    Pane(EntityId),
+    /// The tab containing this pane.
+    Tab(EntityId),
+    Group(usize),
+    Quit,
+}
+
+#[derive(Clone, Copy)]
+enum OpenTarget {
+    Tab,
+    Right,
+    Down,
+}
+
+enum PromptKind {
+    /// Path of the file to open in a new editor pane.
+    Open(OpenTarget),
+    /// Save destination of an untitled buffer; `then` resumes a pending close.
+    SaveAs { pane: EntityId, then: Option<Closing> },
+}
+
+/// The in-window mini prompt (path input). IME composition text lives in `rename_marked`.
+struct PromptState {
+    kind: PromptKind,
+    input: LineInput,
+    error: Option<String>,
+    /// Existing path the user was warned about; a second Enter overwrites it.
+    armed: Option<PathBuf>,
+}
+
+/// "Save / Don't save / Cancel" dialog for unsaved editors.
+struct ConfirmState {
+    closing: Closing,
+    names: Vec<String>,
+}
+
+const PROMPT_WIDTH: f32 = 560.0;
+const PROMPT_TOP: f32 = TITLEBAR_INSET + 10.0;
+/// Approximate advance of one prompt text column (for the IME candidate window).
+const PROMPT_COL_PX: f32 = 7.0;
 
 pub struct Workspace {
     groups: Vec<Group>,
@@ -240,6 +366,10 @@ pub struct Workspace {
     sidebar_width: Option<f32>,
     resizing_sidebar: bool,
     focus_handle: FocusHandle,
+    prompt: Option<PromptState>,
+    confirm: Option<ConfirmState>,
+    /// Set right before quitting so the window-close hook lets it through.
+    force_quit: bool,
     /// Transient status-bar message (generation, text), e.g. reload result.
     notice: Option<(u64, String)>,
     notice_gen: u64,
@@ -262,6 +392,9 @@ impl Workspace {
             sidebar_width: None,
             resizing_sidebar: false,
             focus_handle: cx.focus_handle(),
+            prompt: None,
+            confirm: None,
+            force_quit: false,
             notice: None,
             notice_gen: 0,
         };
@@ -270,6 +403,11 @@ impl Workspace {
             None => this.new_tab(window, cx),
         }
         this.watch_config(window, cx);
+        // The red close button goes through the same unsaved-changes check as Cmd+Q.
+        let me = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            me.update(cx, |ws, cx| ws.allow_window_close(window, cx)).unwrap_or(true)
+        });
         this
     }
 
@@ -300,7 +438,7 @@ impl Workspace {
                     t.root.leaves(&mut panes);
                 }
                 for p in panes {
-                    p.update(cx, |p, cx| p.refresh_metrics(window, cx));
+                    p.refresh_metrics(window, cx);
                 }
                 let mut msg = String::from("Config reloaded");
                 if o.warnings > 0 {
@@ -395,13 +533,13 @@ impl Workspace {
         &mut self,
         l: &Layout,
         area: (f32, f32),
-        panes: &mut Vec<Entity<TerminalPane>>,
+        panes: &mut Vec<Pane>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Node {
         match l {
             Layout::Pane(p) => {
-                let pane = self.new_pane(window, cx, p.cwd.clone(), p.command.clone());
+                let pane = Pane::Term(self.new_pane(window, cx, p.cwd.clone(), p.command.clone()));
                 panes.push(pane.clone());
                 Node::Leaf(pane)
             }
@@ -436,30 +574,40 @@ impl Workspace {
         command: Option<String>,
     ) -> Entity<TerminalPane> {
         let pane = cx.new(|cx| TerminalPane::new(window, cx, cwd, command));
-        cx.subscribe_in(&pane, window, Self::on_pane_event).detach();
+        cx.subscribe_in(&pane, window, |this, p, ev, window, cx| {
+            this.on_pane_event(Pane::Term(p.clone()), ev, window, cx)
+        })
+        .detach();
         pane
     }
 
-    fn on_pane_event(
-        &mut self,
-        pane: &Entity<TerminalPane>,
-        event: &PaneEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn new_editor_pane(&mut self, buf: crate::buffer::Buffer, path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Pane {
+        let pane = cx.new(|cx| EditorPane::new(buf, path, window, cx));
+        cx.subscribe_in(&pane, window, |this, p, ev, window, cx| {
+            this.on_pane_event(Pane::Edit(p.clone()), ev, window, cx)
+        })
+        .detach();
+        Pane::Edit(pane)
+    }
+
+    fn on_pane_event(&mut self, pane: Pane, event: &PaneEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            PaneEvent::Exited => self.close_pane(pane.entity_id(), window, cx),
+            PaneEvent::Exited => self.close_pane(pane.id(), window, cx),
             PaneEvent::Changed => cx.notify(),
             PaneEvent::Focused => {
                 if let Some(tab) = self
                     .groups
                     .iter_mut()
                     .flat_map(|g| g.tabs.iter_mut())
-                    .find(|t| t.root.contains(pane.entity_id()))
+                    .find(|t| t.root.contains(pane.id()))
                 {
                     tab.active = pane.clone();
                 }
                 cx.notify();
+            }
+            PaneEvent::Notice(text) => self.set_notice(text.clone(), cx),
+            PaneEvent::NeedSavePath => {
+                self.open_prompt(PromptKind::SaveAs { pane: pane.id(), then: None }, window, cx)
             }
         }
     }
@@ -480,8 +628,12 @@ impl Workspace {
     }
 
     fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pane = Pane::Term(self.new_pane(window, cx, None, None));
+        self.new_tab_with(pane, window, cx);
+    }
+
+    fn new_tab_with(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_rename();
-        let pane = self.new_pane(window, cx, None, None);
         let g = self.group_mut();
         g.tabs.push(TabState {
             title: None,
@@ -509,13 +661,17 @@ impl Workspace {
     }
 
     fn split(&mut self, axis: Axis, window: &mut Window, cx: &mut Context<Self>) {
-        let new = self.new_pane(window, cx, None, None);
+        let new = Pane::Term(self.new_pane(window, cx, None, None));
+        self.split_with(axis, new, window, cx);
+    }
+
+    fn split_with(&mut self, axis: Axis, new: Pane, window: &mut Window, cx: &mut Context<Self>) {
         let state = cx.new(|_| ResizableState::default());
         let g = self.group_mut();
         let Some(tab) = g.tabs.get_mut(g.active_tab) else {
             return;
         };
-        let active = tab.active.entity_id();
+        let active = tab.active.id();
         if tab.root.split(active, axis, &new, &state) {
             tab.active = new;
         }
@@ -536,7 +692,7 @@ impl Workspace {
         let tab = g.tabs.remove(ti);
         match tab.root.remove(id, cx) {
             Some(root) => {
-                let active = if tab.active.entity_id() == id {
+                let active = if tab.active.id() == id {
                     let mut leaves = Vec::new();
                     root.leaves(&mut leaves);
                     leaves.remove(0)
@@ -608,11 +764,439 @@ impl Workspace {
         tab.root.leaves(&mut leaves);
         let ix = leaves
             .iter()
-            .position(|p| p.entity_id() == tab.active.entity_id())
+            .position(|p| p.id() == tab.active.id())
             .unwrap_or(0);
         tab.active = leaves[(ix + 1) % leaves.len()].clone();
         self.focus_active(window, cx);
         cx.notify();
+    }
+
+    // ---- editor: open/save prompts and the unsaved-changes dialog ---------
+
+    fn modal_active(&self) -> bool {
+        self.prompt.is_some() || self.confirm.is_some()
+    }
+
+    fn open_prompt(&mut self, kind: PromptKind, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_rename();
+        self.confirm = None;
+        self.rename_marked = None;
+        self.prompt = Some(PromptState { kind, input: LineInput::new(), error: None, armed: None });
+        // Keystrokes (and IME) go to the workspace while the prompt is open.
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn cancel_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.prompt = None;
+        self.rename_marked = None;
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    fn all_panes(&self) -> Vec<Pane> {
+        let mut v = Vec::new();
+        for t in self.groups.iter().flat_map(|g| &g.tabs) {
+            t.root.leaves(&mut v);
+        }
+        v
+    }
+
+    fn find_editor(&self, id: EntityId) -> Option<Entity<EditorPane>> {
+        self.all_panes().into_iter().find_map(|p| match p {
+            Pane::Edit(e) if e.entity_id() == id => Some(e),
+            _ => None,
+        })
+    }
+
+    /// Show the tab holding pane `id` (so a save-as prompt refers to something visible).
+    fn reveal_pane(&mut self, id: EntityId) {
+        for (gi, g) in self.groups.iter_mut().enumerate() {
+            if let Some(ti) = g.tabs.iter().position(|t| t.root.contains(id)) {
+                let mut v = Vec::new();
+                g.tabs[ti].root.leaves(&mut v);
+                if let Some(p) = v.into_iter().find(|p| p.id() == id) {
+                    g.tabs[ti].active = p;
+                }
+                g.active_tab = ti;
+                self.cur = gi;
+                return;
+            }
+        }
+    }
+
+    fn commit_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mut p) = self.prompt.take() else { return };
+        self.rename_marked = None;
+        let path = prompt::resolve_input_path(&p.input.text(), &prompt::default_base());
+        match &p.kind {
+            PromptKind::Open(target) => {
+                let target = *target;
+                match editor::load(path.as_deref()) {
+                    Ok(buf) => {
+                        let pane = self.new_editor_pane(buf, path, window, cx);
+                        match target {
+                            OpenTarget::Tab => self.new_tab_with(pane, window, cx),
+                            OpenTarget::Right => self.split_with(Axis::Horizontal, pane, window, cx),
+                            OpenTarget::Down => self.split_with(Axis::Vertical, pane, window, cx),
+                        }
+                    }
+                    Err(e) => {
+                        p.error = Some(e);
+                        self.prompt = Some(p);
+                        cx.notify();
+                    }
+                }
+            }
+            PromptKind::SaveAs { pane, then } => {
+                let (pane, then) = (*pane, then.clone());
+                let Some(path) = path else {
+                    p.error = Some("Enter a file path".into());
+                    self.prompt = Some(p);
+                    cx.notify();
+                    return;
+                };
+                if path.exists() && p.armed.as_ref() != Some(&path) {
+                    p.error = Some(format!("{} already exists - press Enter again to overwrite", path.display()));
+                    p.armed = Some(path);
+                    self.prompt = Some(p);
+                    cx.notify();
+                    return;
+                }
+                let Some(ed) = self.find_editor(pane) else {
+                    self.focus_active(window, cx);
+                    return;
+                };
+                let res = ed.update(cx, |e, cx| {
+                    let r = e.save_to(path.clone());
+                    cx.notify();
+                    r
+                });
+                match res {
+                    Ok(()) => {
+                        self.set_notice(format!("Saved {}", path.display()), cx);
+                        match then {
+                            Some(c) => self.continue_closing(c, window, cx),
+                            None => self.focus_active(window, cx),
+                        }
+                    }
+                    Err(e) => {
+                        p.error = Some(format!("Save failed: {e}"));
+                        self.prompt = Some(p);
+                    }
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn leaves_of(&self, closing: &Closing) -> Vec<Pane> {
+        let mut v = Vec::new();
+        match closing {
+            Closing::Pane(id) => v.extend(self.all_panes().into_iter().filter(|p| p.id() == *id)),
+            Closing::Tab(id) => {
+                if let Some(t) = self.groups.iter().flat_map(|g| &g.tabs).find(|t| t.root.contains(*id)) {
+                    t.root.leaves(&mut v);
+                }
+            }
+            Closing::Group(ix) => {
+                if let Some(g) = self.groups.get(*ix) {
+                    g.tabs.iter().for_each(|t| t.root.leaves(&mut v));
+                }
+            }
+            Closing::Quit => v = self.all_panes(),
+        }
+        v
+    }
+
+    /// Editors with unsaved changes inside what is being closed.
+    fn dirty_in(&self, closing: &Closing, cx: &App) -> Vec<Entity<EditorPane>> {
+        self.leaves_of(closing)
+            .into_iter()
+            .filter_map(|p| match p {
+                Pane::Edit(e) if e.read(cx).is_dirty() => Some(e),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Close something; with unsaved editors inside, ask first.
+    fn request_close(&mut self, closing: Closing, window: &mut Window, cx: &mut Context<Self>) {
+        if let Closing::Group(ix) = &closing {
+            if self.groups.len() <= 1 || *ix >= self.groups.len() {
+                return; // the last group cannot be deleted
+            }
+        }
+        let dirty = self.dirty_in(&closing, cx);
+        if dirty.is_empty() {
+            return self.perform_close(closing, window, cx);
+        }
+        self.commit_rename();
+        self.prompt = None;
+        self.rename_marked = None;
+        let names = dirty.iter().map(|e| e.read(cx).title()).collect();
+        self.confirm = Some(ConfirmState { closing, names });
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    /// "Save": write every unsaved editor; an untitled one asks for a path first
+    /// (the close resumes afterwards). A failed save cancels the close.
+    fn continue_closing(&mut self, closing: Closing, window: &mut Window, cx: &mut Context<Self>) {
+        for ed in self.dirty_in(&closing, cx) {
+            match ed.update(cx, |e, _| e.save()) {
+                Ok(true) => {}
+                Ok(false) => {
+                    self.reveal_pane(ed.entity_id());
+                    let kind = PromptKind::SaveAs { pane: ed.entity_id(), then: Some(closing.clone()) };
+                    return self.open_prompt(kind, window, cx);
+                }
+                Err(e) => {
+                    self.set_notice(format!("Save failed: {e}"), cx);
+                    self.focus_active(window, cx);
+                    return;
+                }
+            }
+        }
+        self.perform_close(closing, window, cx);
+    }
+
+    fn perform_close(&mut self, closing: Closing, window: &mut Window, cx: &mut Context<Self>) {
+        match closing {
+            Closing::Pane(id) => self.close_pane(id, window, cx),
+            Closing::Tab(id) => self.close_tab(id, window, cx),
+            Closing::Group(ix) => self.delete_group(ix, window, cx),
+            Closing::Quit => {
+                self.force_quit = true;
+                cx.quit();
+            }
+        }
+    }
+
+    /// Window close button: allowed unless an editor has unsaved changes.
+    fn allow_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.force_quit || self.dirty_in(&Closing::Quit, cx).is_empty() {
+            return true;
+        }
+        self.request_close(Closing::Quit, window, cx);
+        false
+    }
+
+    fn open_editor(&mut self, target: OpenTarget, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_prompt(PromptKind::Open(target), window, cx);
+    }
+
+    fn on_confirm_key(&mut self, ks: &gpui_kit::Keystroke, window: &mut Window, cx: &mut Context<Self>) {
+        let plain = !ks.modifiers.platform && !ks.modifiers.control && !ks.modifiers.alt;
+        match ks.key.as_str() {
+            "enter" => self.confirm_save(window, cx),
+            "escape" => self.confirm_cancel(window, cx),
+            "d" if plain => self.confirm_discard(window, cx),
+            _ => {}
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn confirm_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(c) = self.confirm.take() {
+            self.continue_closing(c.closing, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn confirm_discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(c) = self.confirm.take() {
+            self.perform_close(c.closing, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn confirm_cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirm = None;
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    fn on_prompt_key(&mut self, ks: &gpui_kit::Keystroke, window: &mut Window, cx: &mut Context<Self>) {
+        let m = &ks.modifiers;
+        let Some(p) = self.prompt.as_mut() else { return };
+        match ks.key.as_str() {
+            "enter" => return self.commit_prompt_key(window, cx),
+            "escape" => {
+                self.cancel_prompt(window, cx);
+                return cx.stop_propagation();
+            }
+            "backspace" if m.platform => p.input.delete_to_start(),
+            "backspace" => p.input.backspace(),
+            "delete" => p.input.delete(),
+            "left" if m.platform => p.input.home(),
+            "left" => p.input.left(),
+            "right" if m.platform => p.input.end(),
+            "right" => p.input.right(),
+            "home" => p.input.home(),
+            "end" => p.input.end(),
+            "v" if m.platform => {
+                if let Some(t) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                    p.input.insert(t.lines().next().unwrap_or(""));
+                }
+            }
+            // Printable text arrives via the input handler (IME aware).
+            _ => return,
+        }
+        p.error = None;
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn commit_prompt_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_prompt(window, cx);
+        cx.stop_propagation();
+    }
+
+    /// Dimmed backdrop + the open/save prompt or the unsaved-changes dialog.
+    fn render_modal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.modal_active() {
+            return None;
+        }
+        let th = &config::get().theme;
+        let dark = luminance(th.background) < 0.5;
+        let towards = if dark { 0xffffff } else { 0x000000 };
+        let fg = hsla(th.foreground);
+        let fg_dim = hsla(mix(th.foreground, th.background, 0.4));
+        let panel = hsla(mix(th.background, towards, 0.10));
+        let edge = hsla(mix(th.background, towards, 0.28));
+        let input_bg = hsla(mix(th.background, towards, 0.04));
+        let btn_bg = hsla(mix(th.background, towards, 0.16));
+        let btn_hover = hsla(mix(th.background, towards, 0.26));
+        let accent = hsla(0x3b8eea);
+        let this = cx.entity();
+
+        let backdrop = div()
+            .id("modal-backdrop")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .flex()
+            .flex_col()
+            .items_center();
+
+        if let Some(p) = &self.prompt {
+            let (label, hint) = match &p.kind {
+                PromptKind::Open(_) => (
+                    "Open file".to_string(),
+                    "Enter: 開く (存在しないパスは新規ファイル / 空なら無題)  ·  Esc: 中止".to_string(),
+                ),
+                PromptKind::SaveAs { .. } => (
+                    format!("Save as (relative paths: {})", prompt::default_base().display()),
+                    "Enter: 保存  ·  Esc: 中止".to_string(),
+                ),
+            };
+            let cancel = this.clone();
+            let marked = self.rename_marked.as_ref().map(|(m, _)| m.clone());
+            let input = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .h(px(28.))
+                .px(px(8.))
+                .rounded(px(5.))
+                .bg(input_bg)
+                .border_1()
+                .border_color(accent)
+                .text_size(px(13.))
+                .text_color(fg)
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .child(p.input.before())
+                .children(marked.map(|m| div().underline().child(m)))
+                .child(div().flex_none().w(px(1.5)).h(px(16.)).bg(fg))
+                .child(p.input.after());
+            let boxed = div()
+                .mt(px(PROMPT_TOP))
+                .w(px(PROMPT_WIDTH))
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .p(px(12.))
+                .rounded(px(8.))
+                .bg(panel)
+                .border_1()
+                .border_color(edge)
+                .text_color(fg)
+                .child(div().text_size(px(11.)).text_color(fg_dim).child(label))
+                .child(input)
+                .children(p.error.clone().map(|e| div().text_size(px(11.)).text_color(hsla(0xf14c4c)).child(e)))
+                .child(div().text_size(px(11.)).text_color(fg_dim).child(hint));
+            return Some(
+                backdrop
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        cancel.update(cx, |this, cx| this.cancel_prompt(window, cx));
+                    })
+                    .child(boxed.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
+                    .into_any_element(),
+            );
+        }
+
+        let c = self.confirm.as_ref()?;
+        let button = |id: &'static str, text: &'static str, primary: bool| {
+            div()
+                .id(id)
+                .px(px(12.))
+                .py(px(5.))
+                .rounded(px(6.))
+                .text_size(px(12.))
+                .cursor_pointer()
+                .text_color(fg)
+                .bg(if primary { accent } else { btn_bg })
+                .hover(|h| h.bg(if primary { accent } else { btn_hover }))
+                .child(text)
+        };
+        let (s, d, x) = (this.clone(), this.clone(), this.clone());
+        let more = c.names.len().saturating_sub(5);
+        let boxed = div()
+            .mt(px(120.))
+            .w(px(440.))
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .p(px(16.))
+            .rounded(px(10.))
+            .bg(panel)
+            .border_1()
+            .border_color(edge)
+            .text_color(fg)
+            .child(div().text_size(px(14.)).child("未保存の変更があります"))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .text_size(px(12.))
+                    .text_color(fg_dim)
+                    .children(c.names.iter().take(5).map(|n| div().child(format!("● {n}"))))
+                    .children((more > 0).then(|| div().child(format!("… 他 {more} 件")))),
+            )
+            .child(div().text_size(px(12.)).text_color(fg_dim).child("保存しますか? 閉じるとこの変更は失われます。"))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap(px(8.))
+                    .child(button("confirm-cancel", "キャンセル (Esc)", false).on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        x.update(cx, |this, cx| this.confirm_cancel(window, cx));
+                    }))
+                    .child(button("confirm-discard", "保存せず閉じる (D)", false).on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        d.update(cx, |this, cx| this.confirm_discard(window, cx));
+                    }))
+                    .child(button("confirm-save", "保存 (Enter)", true).on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        s.update(cx, |this, cx| this.confirm_save(window, cx));
+                    })),
+            );
+        Some(backdrop.child(boxed).into_any_element())
     }
 
     // ---- groups -------------------------------------------------------
@@ -627,7 +1211,7 @@ impl Workspace {
     fn new_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_rename();
         self.group_seq += 1;
-        let pane = self.new_pane(window, cx, None, None);
+        let pane = Pane::Term(self.new_pane(window, cx, None, None));
         self.groups.push(Group {
             name: format!("Group {}", self.group_seq),
             tabs: vec![TabState {
@@ -704,6 +1288,12 @@ impl Workspace {
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let ks = &event.keystroke;
+        if self.confirm.is_some() {
+            return self.on_confirm_key(ks, window, cx);
+        }
+        if self.prompt.is_some() {
+            return self.on_prompt_key(ks, window, cx);
+        }
         if self.renaming.is_some() {
             match ks.key.as_str() {
                 "enter" => {
@@ -869,7 +1459,7 @@ impl Workspace {
                             .hover(|h| h.bg(sel_bg))
                             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                                 cx.stop_propagation();
-                                del.update(cx, |this, cx| this.delete_group(i, window, cx));
+                                del.update(cx, |this, cx| this.request_close(Closing::Group(i), window, cx));
                             })
                             .child("×"),
                     )
@@ -945,12 +1535,12 @@ impl Workspace {
             Node::Leaf(pane) => div()
                 .size_full()
                 .border(px(PANE_BORDER))
-                .border_color(if multi && pane.entity_id() == active {
+                .border_color(if multi && pane.id() == active {
                     hsla(0x3b8eea)
                 } else {
                     bg_alpha(config::get().theme.background)
                 })
-                .child(pane.clone())
+                .child(pane.element())
                 .into_any_element(),
             Node::Split {
                 axis,
@@ -992,18 +1582,24 @@ impl Render for Workspace {
         let multi = leaves.len() > 1;
         let pane_ix = leaves
             .iter()
-            .position(|p| p.entity_id() == tab.active.entity_id())
+            .position(|p| p.id() == tab.active.id())
             .unwrap_or(0);
-        let (cols, rows) = tab.active.read(cx).size;
 
         let tab_labels: Vec<String> = group
             .tabs
             .iter()
             .enumerate()
             .map(|(i, t)| {
-                let title = t.title.clone().or_else(|| t.active.read(cx).title.clone());
-                let title = title.unwrap_or_else(|| format!("Terminal {}", i + 1));
-                title.chars().take(24).collect()
+                let title = t.title.clone().or_else(|| t.active.title(cx));
+                let title = title.unwrap_or_else(|| t.active.fallback_title(i + 1));
+                let mut label: String = title.chars().take(24).collect();
+                // An unsaved editor anywhere in the tab marks the tab (the active one already shows it).
+                let mut leaves = Vec::new();
+                t.root.leaves(&mut leaves);
+                if !label.starts_with('●') && leaves.iter().any(|p| p.is_dirty(cx)) {
+                    label = format!("● {label}");
+                }
+                label
             })
             .collect();
 
@@ -1052,7 +1648,7 @@ impl Render for Workspace {
                             let selected = i == group.active_tab;
                             let select = this.clone();
                             let close = this.clone();
-                            let pane_id = group.tabs[i].active.entity_id();
+                            let pane_id = group.tabs[i].active.id();
                             div()
                                 .id(ElementId::Integer(i as u64))
                                 .group("tab")
@@ -1088,7 +1684,7 @@ impl Render for Workspace {
                                         .hover(|h| h.bg(hover))
                                         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                                             cx.stop_propagation();
-                                            close.update(cx, |this, cx| this.close_tab(pane_id, window, cx));
+                                            close.update(cx, |this, cx| this.request_close(Closing::Tab(pane_id), window, cx));
                                         })
                                         .child("×"),
                                 )
@@ -1132,12 +1728,20 @@ impl Render for Workspace {
                 leaves.len(),
                 self.notice.as_ref().map(|(_, n)| format!("  ·  {n}")).unwrap_or_default()
             ))
-            .right(format!("{cols}×{rows}  ·  {} {}pt", config::get().font.family, config::get().font.size));
+            .right(match &tab.active {
+                Pane::Term(t) => {
+                    let (cols, rows) = t.read(cx).size;
+                    format!("{cols}×{rows}  ·  {} {}pt", config::get().font.family, config::get().font.size)
+                }
+                Pane::Edit(e) => e.read(cx).status(),
+            });
 
         let (top_row, sidebar) = self.render_chrome(cx);
+        let modal = self.modal_active();
+        let modal_el = self.render_modal(cx);
 
         // Registers the IME input handler while a group name is being edited.
-        let renaming = self.renaming.is_some();
+        let renaming = self.renaming.is_some() || self.prompt.is_some();
         let (ime_entity, ime_focus) = (cx.entity(), self.focus_handle.clone());
         let ime_canvas = gpui_kit::canvas(
             |_, _, _| {},
@@ -1171,24 +1775,34 @@ impl Render for Workspace {
             .key_context("Workspace")
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
-            .on_action(cx.listener(|this, _: &NewTab, w, cx| this.new_tab(w, cx)))
-            .on_action(cx.listener(|this, _: &OpenConfig, _, cx| this.open_config(cx)))
-            .on_action(cx.listener(|this, _: &ReloadConfig, w, cx| this.reload_config(w, cx)))
-            .on_action(cx.listener(|this, _: &ClosePane, w, cx| {
+            .when(!modal, |d| d
+                .on_action(cx.listener(|this, _: &Quit, w, cx| this.request_close(Closing::Quit, w, cx)))
+                .on_action(cx.listener(|this, _: &NewEditorTab, w, cx| this.open_editor(OpenTarget::Tab, w, cx)))
+                .on_action(cx.listener(|this, _: &SplitEditorRight, w, cx| this.open_editor(OpenTarget::Right, w, cx)))
+                .on_action(cx.listener(|this, _: &SplitEditorDown, w, cx| this.open_editor(OpenTarget::Down, w, cx)))
+                .on_action(cx.listener(|this, _: &ToggleSidebar, w, cx| this.toggle_sidebar(w, cx)))
+                .on_action(cx.listener(|this, _: &NewGroup, w, cx| this.new_group(w, cx)))
+                .on_action(cx.listener(|this, _: &NextGroup, w, cx| this.cycle_group(1, w, cx)))
+                .on_action(cx.listener(|this, _: &PrevGroup, w, cx| this.cycle_group(-1, w, cx)))
+                .on_action(cx.listener(|this, _: &NewTab, w, cx| this.new_tab(w, cx)))
+                .on_action(cx.listener(|this, _: &OpenConfig, _, cx| this.open_config(cx)))
+                .on_action(cx.listener(|this, _: &ReloadConfig, w, cx| this.reload_config(w, cx)))
+                .on_action(cx.listener(|this, _: &ClosePane, w, cx| {
                 if let Some(tab) = this.groups[this.cur].tabs.get(this.groups[this.cur].active_tab) {
-                    let id = tab.active.entity_id();
-                    this.close_pane(id, w, cx);
+                    let id = tab.active.id();
+                    this.request_close(Closing::Pane(id), w, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &SplitRight, w, cx| {
+                .on_action(cx.listener(|this, _: &SplitRight, w, cx| {
                 this.split(Axis::Horizontal, w, cx)
             }))
-            .on_action(cx.listener(|this, _: &SplitDown, w, cx| {
+                .on_action(cx.listener(|this, _: &SplitDown, w, cx| {
                 this.split(Axis::Vertical, w, cx)
             }))
-            .on_action(cx.listener(|this, _: &NextTab, w, cx| this.cycle_tab(1, w, cx)))
-            .on_action(cx.listener(|this, _: &PrevTab, w, cx| this.cycle_tab(-1, w, cx)))
-            .on_action(cx.listener(|this, _: &NextPane, w, cx| this.next_pane(w, cx)))
+                .on_action(cx.listener(|this, _: &NextTab, w, cx| this.cycle_tab(1, w, cx)))
+                .on_action(cx.listener(|this, _: &PrevTab, w, cx| this.cycle_tab(-1, w, cx)))
+                .on_action(cx.listener(|this, _: &NextPane, w, cx| this.next_pane(w, cx)))
+            )
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
                 if this.resizing_sidebar {
                     // The sidebar starts at the window's left edge, so x is the width.
@@ -1205,10 +1819,6 @@ impl Render for Workspace {
                 this.resizing_sidebar = false;
             }))
             .when(self.resizing_sidebar, |d| d.cursor_col_resize())
-            .on_action(cx.listener(|this, _: &ToggleSidebar, w, cx| this.toggle_sidebar(w, cx)))
-            .on_action(cx.listener(|this, _: &NewGroup, w, cx| this.new_group(w, cx)))
-            .on_action(cx.listener(|this, _: &NextGroup, w, cx| this.cycle_group(1, w, cx)))
-            .on_action(cx.listener(|this, _: &PrevGroup, w, cx| this.cycle_group(-1, w, cx)))
             .size_full()
             .flex()
             .flex_col()
@@ -1236,11 +1846,12 @@ impl Render for Workspace {
                                 div()
                                     .flex_1()
                                     .min_h(px(0.))
-                                    .child(self.render_node(&tab.root, tab.active.entity_id(), multi)),
+                                    .child(self.render_node(&tab.root, tab.active.id(), multi)),
                             )
                             .child(status),
                     ),
             )
+            .children(modal_el)
     }
 }
 
@@ -1277,7 +1888,10 @@ impl EntityInputHandler for Workspace {
 
     fn replace_text_in_range(&mut self, _: Option<Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
         self.rename_marked = None;
-        if let Some((_, t)) = self.renaming.as_mut() {
+        if let Some(p) = self.prompt.as_mut() {
+            p.input.insert(text);
+            p.error = None;
+        } else if let Some((_, t)) = self.renaming.as_mut() {
             t.extend(text.chars().filter(|c| !c.is_control()));
         }
         cx.notify();
@@ -1309,6 +1923,17 @@ impl EntityInputHandler for Workspace {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
+        if let Some(p) = &self.prompt {
+            let cols: usize = p.input.before().chars().map(crate::terminal::char_cols).sum::<usize>()
+                + self.rename_marked.as_ref().map_or(0, |(m, _)| m.chars().map(crate::terminal::char_cols).sum());
+            let left = (f32::from(element_bounds.size.width) - PROMPT_WIDTH) / 2.0;
+            let x = left + 12.0 + 8.0 + cols as f32 * PROMPT_COL_PX;
+            let y = PROMPT_TOP + 12.0 + 14.0 + 6.0;
+            return Some(Bounds::new(
+                gpui_kit::point(element_bounds.origin.x + px(x), element_bounds.origin.y + px(y)),
+                gpui_kit::size(px(PROMPT_COL_PX), px(28.0)),
+            ));
+        }
         let (ix, text) = self.renaming.as_ref()?;
         let cols: usize = text.chars().map(crate::terminal::char_cols).sum();
         let x = (16.0 + cols as f32 * 7.0).min(self.sidebar_px() - 24.0);
