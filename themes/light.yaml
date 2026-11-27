@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=../config.schema.json
 # minimal-terminal theme: light  (GitHub Light style colors; all other settings equal dark's)
 # This file accepts every setting that config.yaml accepts (ui / font / window / terminal / theme).
 # Precedence: built-in defaults < this theme file < keys explicitly written in config.yaml.

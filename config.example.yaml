@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=./config.schema.json
 # minimal-terminal 設定ファイル (config.yaml)
 # 初回起動時に ~/.config/minimal-terminal/config.yaml としてこの内容が書き出されます (既存ファイルは上書きしません)。
 # 同時に themes/dark.yaml と themes/light.yaml (全設定項目を含む完全な既定) も書き出されます。

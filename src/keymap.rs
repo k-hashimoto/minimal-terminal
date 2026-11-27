@@ -44,6 +44,15 @@ impl Ctx {
         self == other || self == Ctx::Global || other == Ctx::Global
     }
 
+    /// Stable English name (used in generated schema / `config actions`).
+    pub fn name(self) -> &'static str {
+        match self {
+            Ctx::Global => "global",
+            Ctx::Terminal => "terminal",
+            Ctx::Editor => "editor",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Ctx::Global => "全体",

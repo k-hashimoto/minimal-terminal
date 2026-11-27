@@ -11,7 +11,7 @@ ropey = { version = "1.6.1", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_yaml_ng = "0.10.0"
 smol = "2.0.2"
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 libc = "0.2"
 ignore = "0.4"
 regex = "1.13.2"
@@ -33,6 +33,7 @@ tree-sitter-cpp = "0.23.4"
 tree-sitter-java = "0.23.5"
 tree-sitter-ruby = "0.23.1"
 tree-sitter-containerfile = "0.9.2"
+schemars = "1"
 
 [[bin]]
 name = "minimal-terminal"
@@ -41,3 +42,6 @@ path = "src/main.rs"
 [[bin]]
 name = "mt-edit"
 path = "src/bin/mt-edit.rs"
+
+[dev-dependencies]
+jsonschema = { version = "0.30", default-features = false }

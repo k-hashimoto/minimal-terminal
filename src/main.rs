@@ -1,4 +1,5 @@
 mod buffer;
+mod cli;
 mod config;
 mod diskwatch;
 mod docs;
@@ -13,6 +14,7 @@ mod largefile;
 mod openplan;
 mod prompt;
 mod search;
+mod schema;
 mod session;
 mod syntax;
 mod startup;
@@ -41,12 +43,19 @@ const FONTS: &[&[u8]] = &[
 ];
 
 fn main() {
+    // `minimal-terminal config ...`: inspect / validate settings; never opens a window.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("config") {
+        std::process::exit(cli::run(&args[1..]));
+    }
     config::init();
     let cfg = config::get();
     // Socket for `mt-edit`; must exist before the first terminal pane starts.
     ipc::start();
     // Write the user docs in the background; never delays the window.
     docs::spawn_write();
+    // config.schema.json next to config.yaml (editor completion / AI tooling); background too.
+    let _ = std::thread::Builder::new().name("write-schema".into()).spawn(config::write_schema_file);
     gpui_kit::application().run(|cx: &mut App| {
         gpui_kit::init(cx);
         workspace::apply_theme_mode(cx);

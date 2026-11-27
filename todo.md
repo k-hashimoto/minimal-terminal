@@ -141,3 +141,11 @@
 - [ ] エディタの移動・削除系キー (Cmd+←/→, Opt+Backspace 等) の設定化
 - [ ] Cmd+Ctrl+S 等、ほかのアプリと被りやすいキーの再検討、Cmd+N (新規ウィンドウ) は単一ウィンドウのため未対応
 - [ ] IME 変換中のアプリ操作ショートカット (Cmd+W 等) の挙動は実機未確認
+
+## AI 向け設定 (docs/ai-config.md)
+- [x] 設定構造体 (`src/schema.rs`, serde + schemars) から `config.schema.json` を生成 (リポジトリ直下 + 起動時に設定ディレクトリへ書き出し)。初回 config.yaml / themes に `# yaml-language-server: $schema=...` を付与
+- [x] `minimal-terminal config validate / show --resolved / keys / actions / path / schema` (GUI を開かない、`--json` 対応)
+- [x] `docs/ai-config.md` (項目表は `config keys --markdown` と同じメタデータから生成)。ずれ防止テスト: `schema::tests::generated_files_are_current` ほか (更新は `UPDATE_GENERATED=1 cargo test generated_files_are_current`)
+- 見送り: `config set` / `config get` (値を書き換えるコマンド。コメント保持の YAML 編集が必要)、`config.d/` 方式の上書きファイル、制御用ソケット / MCP サーバー経由の設定変更
+- [ ] `config validate` の行・列はキーの位置まで (値の位置・テーマファイル由来の警告は位置なし)
+- [ ] `config show` で不正値により既定に戻った項目の `origin` が `config` のままになる (警告は出る)

@@ -319,7 +319,7 @@ fn install(cfg: Config) {
     *CURRENT.write().unwrap() = Some(Box::leak(Box::new(cfg)));
 }
 
-fn resolve_path() -> Option<(PathBuf, bool)> {
+pub(crate) fn resolve_path() -> Option<(PathBuf, bool)> {
     let mut cli_path = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -463,6 +463,29 @@ fn write_default_if_missing(path: &std::path::Path) {
     write_if_missing(path, INITIAL_CONFIG_YAML, "config");
 }
 
+/// Name of the generated JSON Schema next to config.yaml.
+pub const SCHEMA_FILE: &str = "config.schema.json";
+
+/// Write (or refresh) `config.schema.json` next to the default config.yaml. Generated from the
+/// settings structs, so it is rewritten whenever its content differs (app updates). Only for the
+/// default location; `--config` / env paths are left alone. Failures only produce a warning.
+pub fn write_schema_file() {
+    let Some((path, false)) = SOURCE.get().cloned().flatten() else { return };
+    write_schema_into(&config_dir(&path));
+}
+
+/// Write `<dir>/config.schema.json` unless it already has the current content.
+fn write_schema_into(dir: &std::path::Path) {
+    let target = dir.join(SCHEMA_FILE);
+    let text = crate::schema::schema_text();
+    if std::fs::read_to_string(&target).is_ok_and(|cur| cur == text) {
+        return;
+    }
+    if let Err(e) = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&target, text)) {
+        eprintln!("minimal-terminal: config: cannot write {}: {e}", target.display());
+    }
+}
+
 /// Write `themes/dark.yaml` and `themes/light.yaml` next to the config (never overwrites).
 fn write_default_themes(dir: &std::path::Path) {
     let themes = dir.join("themes");
@@ -490,7 +513,7 @@ fn write_if_missing(path: &std::path::Path, content: &str, what: &str) {
 }
 
 /// Directory containing the config file (themes live in `<dir>/themes/`).
-fn config_dir(config_path: &std::path::Path) -> PathBuf {
+pub(crate) fn config_dir(config_path: &std::path::Path) -> PathBuf {
     match config_path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
         _ => PathBuf::from("."),
@@ -501,9 +524,32 @@ pub(crate) fn home() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)
 }
 
+thread_local! {
+    /// While `Some`, warnings are collected here instead of printed (used by `config validate`
+    /// and the tests; the loader is single-threaded, so a thread-local is enough).
+    static CAPTURE: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Run `f` with warnings captured; returns its result and the warning messages.
+pub(crate) fn capture_warnings<T>(f: impl FnOnce() -> T) -> (T, Vec<String>) {
+    CAPTURE.with(|c| *c.borrow_mut() = Some(Vec::new()));
+    let r = f();
+    let w = CAPTURE.with(|c| c.borrow_mut().take()).unwrap_or_default();
+    (r, w)
+}
+
 pub(crate) fn warn(msg: impl std::fmt::Display) {
     WARN_COUNT.fetch_add(1, Ordering::Relaxed);
-    eprintln!("minimal-terminal: config: {msg}");
+    let captured = CAPTURE.with(|c| match c.borrow_mut().as_mut() {
+        Some(v) => {
+            v.push(msg.to_string());
+            true
+        }
+        None => false,
+    });
+    if !captured {
+        eprintln!("minimal-terminal: config: {msg}");
+    }
 }
 
 fn load(path: &PathBuf, explicit: bool) -> Config {
@@ -544,12 +590,31 @@ fn parse_strict(
     base: Config,
     dir: Option<&std::path::Path>,
 ) -> Result<Config, String> {
+    parse_layered(text, origin, base, dir).map(|(c, _)| c)
+}
+
+/// The two layers above the embedded defaults, kept for `config show` (which key came from where).
+#[derive(Default)]
+pub struct Layers {
+    /// The theme file's settings (empty when `theme:` is not a file reference).
+    pub theme: Mapping,
+    /// What config.yaml itself wrote.
+    pub config: Mapping,
+}
+
+/// `parse_strict` that also returns the merged-from layers.
+pub(crate) fn parse_layered(
+    text: &str,
+    origin: &str,
+    base: Config,
+    dir: Option<&std::path::Path>,
+) -> Result<(Config, Layers), String> {
     let value: Value = serde_yaml_ng::from_str(text).map_err(|e| match e.location() {
         Some(l) => format!("{origin}:{}:{}: {e}", l.line(), l.column()),
         None => format!("{origin}: {e}"),
     })?;
     let root = match value {
-        Value::Null => return Ok(base), // empty file
+        Value::Null => return Ok((base, Layers::default())), // empty file
         Value::Mapping(m) => m,
         _ => return Err(format!("{origin}: top level must be a mapping")),
     };
@@ -585,6 +650,7 @@ fn parse_strict(
     }
     // A null in `keybindings` means "disabled" and must beat the lower layer.
     crate::keymap::nulls_to_disabled(&mut overlay);
+    let layers = Layers { theme: merged.clone(), config: overlay.clone() };
     merge_maps(&mut merged, overlay);
 
     if let Some(m) = section(&merged, "font") {
@@ -616,7 +682,7 @@ fn parse_strict(
         Some(Value::Mapping(m)) => read_theme(m, "theme", &mut cfg.theme),
         Some(_) => warn("invalid `theme`: must be a mapping; using default"),
     }
-    Ok(cfg)
+    Ok((cfg, layers))
 }
 
 /// Per-key merge: maps recurse, everything else (lists, scalars) is replaced.
@@ -1312,6 +1378,26 @@ pub fn derive_syntax_colors(bg: u32) -> SyntaxColors {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn schema_file_is_written_and_refreshed() {
+        let dir = std::env::temp_dir().join(format!("mt-schema-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write_schema_into(&dir);
+        let f = dir.join(SCHEMA_FILE);
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), crate::schema::schema_text());
+        std::fs::write(&f, "stale").unwrap(); // an app update overwrites an outdated copy
+        write_schema_into(&dir);
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), crate::schema::schema_text());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn first_run_files_point_the_editor_at_the_schema() {
+        assert!(INITIAL_CONFIG_YAML.starts_with("# yaml-language-server: $schema=./config.schema.json\n"));
+        assert!(DARK_THEME_YAML.starts_with("# yaml-language-server: $schema=../config.schema.json\n"));
+        assert!(LIGHT_THEME_YAML.starts_with("# yaml-language-server: $schema=../config.schema.json\n"));
+    }
 
     #[test]
     fn embedded_yaml_is_complete_and_valid() {
