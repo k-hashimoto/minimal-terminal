@@ -1,48 +1,27 @@
-# minimal-terminal 設定ファイル (既定値)
-# このファイルはバイナリに埋め込まれており、初回起動時に
-# ~/.config/minimal-terminal/config.yaml へ書き出されます (既存ファイルは上書きしません)。
-# パスは --config <path> または $MINIMAL_TERMINAL_CONFIG で変更できます
-# (明示パスが存在しない場合、自動生成はされず既定値で起動します)。
-# 省略した項目は、ここに書かれた既定値になります。
+# minimal-terminal 設定ファイル (config.yaml)
+# 初回起動時に ~/.config/minimal-terminal/config.yaml としてこの内容が書き出されます (既存ファイルは上書きしません)。
+# 同時に themes/dark.yaml と themes/light.yaml (全設定項目を含む完全な既定) も書き出されます。
+# パスは --config <path> または $MINIMAL_TERMINAL_CONFIG で変更できます (明示パスが存在しない場合は自動生成されません)。
 #
-# 編集: Cmd+, / メニュー「Settings…」でこのファイルを TextEdit で開きます (保存すると自動で反映されます)。
-# リロード: Cmd+Shift+R / メニュー「Reload Config」で再読み込み (ファイル保存でも自動反映)。
-# 構文エラー時は旧設定を維持し、ステータスバーに通知します。
-#   即時反映: font.*, theme.*, window.opacity (0<->1以外の変更), window.background_image
-#   新規タブ/ペインから反映: terminal.shell/args/working_directory/env/scrollback
-#   再起動が必要: window.columns/rows, window.opacity の 1.0<->未満 の切替, window.blur
-ui:
-  # Default width (px) of the group sidebar; valid range 140-400 (invalid => warning + 200).
-  # The sidebar's right edge can be dragged to resize it. A width changed by dragging is kept
-  # for the running session and takes precedence over this value, including on config reload
-  # (editing this value while no drag happened applies immediately). Dragged widths are not saved.
-  sidebar_width: 200
-font:
-  family: Menlo
-  fallback: [Symbols Nerd Font Mono]
-  size: 11.0
-  line_height: 1.2        # multiplier of size
-window:
-  columns: 129
-  rows: 31
-  opacity: 1.0            # 0.0-1.0; alpha of the background (text stays opaque). 1.0 = opaque
-  blur: false             # blur behind the window (macOS; only has an effect when opacity < 1.0)
-  # background_image:     # drawn behind everything; only visible when opacity < 1.0
-  #   path: ~/Pictures/bg.png   # png/jpeg/etc.; ~ is expanded; unreadable => warning, no image
-  #   fit: cover          # cover | contain | stretch | center
-  #   opacity: 1.0        # 0.0-1.0
-terminal:
-  # shell: /bin/zsh       # default: $SHELL
-  # args: ["-l"]
-  working_directory: "~"  # cwd of new tabs/panes; ~ is expanded; missing dir => warning + home directory
-  scrollback: 10000
-  env:
-    TERM: xterm-256color
-    COLORTERM: truecolor
-theme:
-  mode: dark              # dark | light | system
-  foreground: "#d4d4d4"
-  background: "#1e1e1e"
-  ansi:                   # partial lists allowed (unset keep defaults)
-    normal: ["#000000", "#cd3131", "#0dbc79", "#e5e510", "#2472c8", "#bc3fbc", "#11a8cd", "#e5e5e5"]
-    bright: ["#666666", "#f14c4c", "#23d18b", "#f5f543", "#3b8eea", "#d670d6", "#29b8db", "#ffffff"]
+# 設定は「テーマ = 設定プロファイル」です。優先順位:
+#   埋め込み既定 < テーマファイル < この config.yaml に明示したキー
+# つまりこのファイルは「テーマに対する上書き」です。キー単位でマージされます (マップは再帰、リストは置換)。
+# 注意: 既に完全な設定が書かれた config.yaml は、書かれた値がテーマより優先されます (テーマでは変わりません)。
+#       テーマの値を使いたい項目は、この config.yaml から削除してください。
+#
+# テーマの指定:
+#   theme: dark.yaml            # 名前のみ => このファイルと同じディレクトリの themes/ 配下 (拡張子は省略可)
+#   theme: ./mytheme.yaml       # ./ ../ はこのファイルのディレクトリ基準
+#   theme: ~/themes/x.yaml      # ~/ や / で始まるパスはそのまま
+# 例: 上書きの書き方 (テーマの設定より優先されます)
+#   font:
+#     size: 13.0
+#   window:
+#     opacity: 0.9
+#   theme:                      # マップ形式で書くと配色の一部だけ上書き
+#     foreground: "#ffffff"
+# 設定項目の一覧は themes/dark.yaml を参照してください。
+#
+# リロード: Cmd+Shift+R / メニュー「Reload Config」、またはファイル保存で自動反映 (テーマファイルも監視)。
+# 再起動が必要な項目 (window.columns/rows, opacity の 1.0 跨ぎ, window.blur) は旧値を維持しステータスバーに通知します。
+theme: dark.yaml

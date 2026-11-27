@@ -1,0 +1,48 @@
+# minimal-terminal theme: dark  (= built-in defaults; a theme is a settings profile)
+# This file accepts every setting that config.yaml accepts (ui / font / window / terminal / theme).
+# Precedence: built-in defaults < this theme file < keys explicitly written in config.yaml.
+# Omitted or invalid items fall back to the built-in (dark) values with a warning.
+# Edits are picked up automatically (mtime polling) or with Cmd+Shift+R.
+# --- ui ---
+ui:
+  # Default width (px) of the group sidebar; valid range 140-400 (invalid => warning + 200).
+  # The sidebar's right edge can be dragged; a dragged width is kept for the running session
+  # and wins over this value (not saved). Applied immediately on reload otherwise.
+  sidebar_width: 200
+
+# --- font --- (applied immediately on reload)
+font:
+  family: Menlo
+  fallback: [Symbols Nerd Font Mono]
+  size: 11.0
+  line_height: 1.2        # multiplier of size
+
+# --- window ---
+window:
+  columns: 129            # restart required
+  rows: 31                # restart required
+  opacity: 1.0            # 0.0-1.0; alpha of the background (text stays opaque). Changes are immediate, except crossing 1.0 (restart required)
+  blur: false             # blur behind the window (macOS; only when opacity < 1.0). Restart required
+  # background_image:     # drawn behind everything; only visible when opacity < 1.0 (immediate)
+  #   path: ./bg.png      # relative paths are resolved from THIS file's directory; ~ and absolute paths work too
+  #   fit: cover          # cover | contain | stretch | center
+  #   opacity: 1.0        # 0.0-1.0
+
+# --- terminal --- (applies to newly opened tabs/panes)
+terminal:
+  # shell: /bin/zsh       # default: $SHELL
+  # args: ["-l"]
+  working_directory: "~"  # cwd of new tabs/panes; ~ is expanded; missing dir => warning + home directory
+  scrollback: 10000
+  env:
+    TERM: xterm-256color
+    COLORTERM: truecolor
+
+# --- theme (colors) ---
+theme:
+  mode: dark              # dark | light | system
+  foreground: "#d4d4d4"
+  background: "#1e1e1e"
+  ansi:                   # partial lists allowed (unset entries keep defaults)
+    normal: ["#000000", "#cd3131", "#0dbc79", "#e5e510", "#2472c8", "#bc3fbc", "#11a8cd", "#e5e5e5"]
+    bright: ["#666666", "#f14c4c", "#23d18b", "#f5f543", "#3b8eea", "#d670d6", "#29b8db", "#ffffff"]

@@ -15,6 +15,9 @@
 - [x] タブバーを macOS Terminal.app 風に (全体を包む角丸ピル+選択タブのピル+右端の円形「+」、TAB_BAR_HEIGHT=48)
 - [x] Cmd+, / メニュー「Settings…」で設定YAMLを TextEdit で開く (`open -a TextEdit`、失敗時 `open -t`。既定パスが無ければ既定を生成、明示パスが無ければ生成せず通知。保存後は mtime 監視の自動リロードで反映)
 
+- [x] テーマ=設定プロファイル (テーマファイルは config.yaml と同スキーマ。優先順位: 埋め込み既定 < テーマ < config.yaml、キー単位マージ。旧形式テーマ・マップ直書き theme: は互換。相対パスは記述ファイル基準。初回は最小 config.yaml + 完全な themes/dark.yaml・light.yaml を生成。テーマファイルも自動リロード。仕様: `docs/theme-spec.md`)
+- 見送り: `mode: system` での OS light/dark 自動切替、テーマ選択UI/メニュー
+
 ## P1
 - [ ] キーバインド設定 (`keybindings:`。アクション名→型の対応表が必要。`workspace.rs:30-39`)
 - [ ] `terminal.cursor.style` (block/underline/beam) と `blinking` (描画側の実装も必要)
