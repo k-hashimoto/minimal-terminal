@@ -46,14 +46,17 @@ const GROUP_ICON_PX: f32 = 16.0;
 
 /// The icon slot of a group row (empty when no agent runs there). Single-colour SVGs take
 /// the row's text colour; image files are drawn as they are.
-fn group_icon_slot(rule: Option<&crate::agent_icons::IconRule>) -> gpui_kit::Div {
+///
+/// gpui's `svg()` paints nothing unless the element itself has a `text_color` (it does not
+/// inherit the parent's), so `color` is set on the svg explicitly.
+fn group_icon_slot(rule: Option<&crate::agent_icons::IconRule>, color: Hsla) -> gpui_kit::Div {
     use crate::agent_icons::Icon;
     let slot = div().flex_none().size(px(GROUP_ICON_PX));
     let Some(rule) = rule else { return slot };
     match &rule.icon {
-        Icon::Builtin(n) => slot.child(gpui_kit::svg().size_full().path(format!("icons/{n}.svg"))),
+        Icon::Builtin(n) => slot.child(gpui_kit::svg().size_full().text_color(color).path(format!("icons/{n}.svg"))),
         Icon::File(p) if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) => {
-            slot.child(gpui_kit::svg().size_full().path(p.display().to_string()))
+            slot.child(gpui_kit::svg().size_full().text_color(color).path(p.display().to_string()))
         }
         Icon::File(p) => slot.child(gpui_kit::img(p.clone()).size_full()),
     }
@@ -2662,7 +2665,7 @@ impl Workspace {
                 .on_mouse_down(MouseButton::Right, move |_, window, cx| {
                     ren.update(cx, |this, cx| this.start_rename(i, window, cx));
                 })
-                .when(any_icon, |d| d.child(group_icon_slot(agents[i])))
+                .when(any_icon, |d| d.child(group_icon_slot(agents[i], if selected { fg } else { fg_dim })))
                 .child(match editing {
                     Some(t) => div()
                         .flex_1()

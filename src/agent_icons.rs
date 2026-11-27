@@ -557,24 +557,17 @@ mod tests {
         assert!(parse_procargs2(&[1, 0]).is_none());
     }
 
+    /// Spawn `exe` (argv[0] = `argv0`, then `args`) as the foreground group of a fresh PTY and
+    /// return the first scan that matches a rule (name) plus the last scan seen.
     #[cfg(target_os = "macos")]
-    #[test]
-    fn detects_a_foreground_process_started_under_an_agent_name() {
+    fn scan_under_pty(exe: &std::path::Path, argv0: &str, args: &[&str]) -> (Option<String>, Vec<ProcInfo>) {
         use std::os::unix::process::CommandExt;
-        let dir = std::env::temp_dir().join(format!("mt-agent-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let link = dir.join("claude");
-        let _ = std::fs::remove_file(&link);
-        // `sleep` under the agent's name, like a `claude` symlink on PATH (argv[0] = .../claude)
-        std::os::unix::fs::symlink("/bin/sleep", &link).unwrap();
-
-        // a real PTY, so tcgetpgrp works exactly as for a terminal pane
         let (mut master, mut slave) = (0, 0);
         // SAFETY: openpty fills both descriptors.
         let rc = unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) };
         assert_eq!(rc, 0);
-        let mut cmd = std::process::Command::new(&link);
-        cmd.arg("5");
+        let mut cmd = std::process::Command::new(exe);
+        cmd.arg0(argv0).args(args);
         // SAFETY (pre_exec): setsid + TIOCSCTTY make the slave the controlling terminal; the child
         // is then the foreground process group of that PTY.
         unsafe {
@@ -589,10 +582,10 @@ mod tests {
         // SAFETY: close our copy of the slave end
         unsafe { libc::close(slave) };
         let probe = Probe::new(master).unwrap();
-        let mut found = None;
+        let (mut found, mut last) = (None, Vec::new());
         for _ in 0..50 {
-            let procs = probe.scan();
-            if let Some(r) = first_match(&rules(), &procs) {
+            last = probe.scan();
+            if let Some(r) = first_match(&rules(), &last) {
                 found = Some(r.name.clone());
                 break;
             }
@@ -602,7 +595,54 @@ mod tests {
         let _ = child.wait();
         // SAFETY: close the master
         unsafe { libc::close(master) };
-        std::fs::remove_dir_all(&dir).ok();
+        (found, last)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn detects_a_foreground_process_started_under_an_agent_name() {
+        let dir = std::env::temp_dir().join(format!("mt-agent-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // `sleep` under the agent's name, like a `claude` symlink on PATH (argv[0] = .../claude)
+        let link = dir.join("claude");
+        std::os::unix::fs::symlink("/bin/sleep", &link).unwrap();
+        let (found, _) = scan_under_pty(&link, &link.display().to_string(), &["5"]);
         assert_eq!(found.as_deref(), Some("claude"));
+
+        // the native installer's layout: `~/.local/bin/claude` -> `.../claude/versions/<ver>`,
+        // a version-number-named binary whose argv[0] is `claude` (or the bare version).
+        let vdir = dir.join(".local/share/claude/versions");
+        std::fs::create_dir_all(&vdir).unwrap();
+        let real = vdir.join("2.1.332");
+        std::fs::copy("/bin/sleep", &real).unwrap();
+        // a copied system binary has a broken signature, which arm64 macOS kills on exec
+        let signed = std::process::Command::new("codesign").args(["--force", "-s", "-"]).arg(&real).output().unwrap();
+        assert!(signed.status.success(), "{signed:?}");
+        for argv0 in ["claude", "2.1.332"] {
+            let (found, last) = scan_under_pty(&real, argv0, &["5"]);
+            assert_eq!(found.as_deref(), Some("claude"), "argv0 {argv0}: {last:?}");
+        }
+        // an unrelated program is not an agent
+        let (found, _) = scan_under_pty(Path::new("/bin/sleep"), "sleep", &["1"]);
+        assert_eq!(found, None);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The real Claude Code on this machine (skipped when `claude` is not on PATH): its
+    /// foreground group on a PTY must match the default `claude` rule.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn real_claude_cli_is_detected_when_installed() {
+        let Some(path) = std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join("claude")).find(|f| f.is_file())) else {
+            eprintln!("claude not installed; skipped");
+            return;
+        };
+        let (found, last) = scan_under_pty(&path, "claude", &["--version"]);
+        // `--version` may exit before the first scan; only a live process can be judged.
+        if last.is_empty() {
+            eprintln!("claude exited before it could be scanned; skipped");
+            return;
+        }
+        assert_eq!(found.as_deref(), Some("claude"), "{last:?}");
     }
 }
