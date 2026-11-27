@@ -12,6 +12,7 @@ minimal-terminal の設定方法をまとめたドキュメントです。
 | [startup.md](startup.md) | 起動時のグループ / タブ / ペイン分割 / 自動実行コマンド |
 | [keybindings.md](keybindings.md) | キーバインド一覧 |
 | [filetree.md](filetree.md) | サイドバーのファイルツリー (切り替え・ルート・表示・キー操作・エディタで開く・自動更新・設定) |
+| [claude-skill.md](claude-skill.md) | Claude Code スキル (設定を AI に変更させる。自動インストールの規則・オプトアウト・削除方法) |
 | [editor.md](editor.md) | 組み込みエディタ (ペインとして開く・シェルから `mt-edit`・`$EDITOR` 連携・編集・インデント・名前を付けて保存・外部変更の検知・起動時のセッション復元・設定) |
 
 ## 設定ファイルの場所

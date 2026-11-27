@@ -64,6 +64,9 @@ pub struct ConfigFile {
     /// Restore the previous layout at launch.
     #[schemars(extend("x-apply" = "immediate"))]
     pub session: Option<SessionSection>,
+    /// Integration with AI coding agents (Claude Code).
+    #[schemars(extend("x-apply" = "restart"))]
+    pub ai: Option<AiSection>,
     /// Sidebar file tree.
     #[schemars(extend("x-apply" = "immediate"))]
     pub filetree: Option<FiletreeSection>,
@@ -239,6 +242,37 @@ pub enum OpenSplit {
     Auto,
     Right,
     Down,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+pub struct AiSection {
+    /// The Claude Code skill that lets Claude change these settings for you.
+    pub claude_skill: Option<ClaudeSkillSection>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+#[schemars(inline)]
+pub enum InstallMode {
+    Ask,
+    Always,
+    Never,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+pub struct ClaudeSkillSection {
+    /// Whether the app installs the `minimal-terminal-config` Claude Code skill (lets Claude change
+    /// these settings) into ~/.claude/skills/ (or $CLAUDE_CONFIG_DIR/skills/). ask: at the first launch,
+    /// when that directory exists, a terminal tab asks once (yes / not now = ask again in 7 days / never).
+    /// always: install at launch without asking. never: neither ask nor install. A directory you made or
+    /// edited is never overwritten and a skill you deleted is not reinstalled. Manual install:
+    /// `minimal-terminal config skill install` or the menu. Read only at launch.
+    #[schemars(extend("x-apply" = "restart"))]
+    pub install: Option<InstallMode>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1003,6 +1037,7 @@ editor:
   syntax_max_bytes: 1000
   large_file_warn_bytes: 0
 session: {{ restore: false, restore_window: false, save_interval_secs: 10 }}
+ai: {{ claude_skill: {{ install: always }} }}
 filetree: {{ root: "~", show_hidden: true, respect_gitignore: false, max_entries: 10 }}
 window:
   columns: 100
@@ -1061,6 +1096,8 @@ startup:
         let cases = [
             ("ui: { sidebar_width: 50 }", "ui.sidebar_width"),
             ("ui: { show_group_icons: 1 }", "ui.show_group_icons"),
+            ("ai: { claude_skill: { install: maybe } }", "ai.claude_skill.install"),
+            ("ai: { claude_skill: { install: true } }", "ai.claude_skill.install"),
             ("ui: { group_icons: [ { name: x, match: [], icon: claude } ] }", "ui.group_icons[0]"),
             ("ui: { group_icons: [ { match: [x], icon: claude } ] }", "ui.group_icons[0]"),
             ("font: { size: 0 }", "font.size"),

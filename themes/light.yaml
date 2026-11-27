@@ -52,6 +52,11 @@ session:
   restore_window: true    # true: also restore the window size/position/maximized state and the sidebar (needs `restore`). false: open at window.columns/rows. Not restored while a `startup:` you wrote yourself is set
   save_interval_secs: 2   # 1-3600; while the state changes, it is written at most this often (also saved on quit)
 
+# --- ai --- (AI coding agent integration; read at launch only, so a change needs a restart)
+ai:
+  claude_skill:
+    install: ask          # ask: at the first launch (when ~/.claude exists) a terminal tab asks once whether to install the `minimal-terminal-config` Claude Code skill (yes / n = ask again in 7 days / never). always: install without asking. never: neither ask nor install. Never overwrites a directory you made or edited, never reinstalls one you deleted. Manual: `minimal-terminal config skill install` or the menu
+
 # --- filetree --- (sidebar file tree; applied immediately on reload. Colors: theme.filetree below)
 filetree:
   root: auto              # auto: the focused terminal pane's directory / or an absolute path (~ allowed)
@@ -91,6 +96,7 @@ keybindings:
   quit: "cmd-q"
   open_config: "cmd-,"
   reload_config: "cmd-shift-r"
+  install_claude_skill: []            # no default key (menu only): runs the Claude Code skill installer in a new tab
   show_shortcuts: "cmd-shift-/"       # opens the effective shortcut list in an editor pane
   hide_app: "cmd-h"
   minimize_window: "cmd-m"

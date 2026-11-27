@@ -16,6 +16,7 @@ const DOCS: &[(&str, &str)] = &[
     ("startup.md", include_str!("../docs/user/startup.md")),
     ("keybindings.md", include_str!("../docs/user/keybindings.md")),
     ("editor.md", include_str!("../docs/user/editor.md")),
+    ("claude-skill.md", include_str!("../docs/user/claude-skill.md")),
     ("filetree.md", include_str!("../docs/user/filetree.md")),
 ];
 
@@ -66,7 +67,7 @@ mod tests {
 
     #[test]
     fn embedded_docs_are_non_empty() {
-        assert_eq!(DOCS.len(), 7);
+        assert_eq!(DOCS.len(), 8);
         for (name, body) in DOCS {
             assert!(body.trim().len() > 100, "{name} is empty/too short");
             assert!(name.ends_with(".md"));

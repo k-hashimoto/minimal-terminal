@@ -202,6 +202,13 @@ pub struct SessionConfig {
     pub save_interval_secs: u64,
 }
 
+/// AI agent integration (`ai:`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AiConfig {
+    /// `ai.claude_skill.install`: ask | always | never (read at launch only).
+    pub claude_skill_install: crate::claude_skill::InstallMode,
+}
+
 pub const SESSION_INTERVAL_MAX: usize = 3600;
 
 /// Sidebar file tree (`filetree:`).
@@ -221,6 +228,7 @@ pub const FILETREE_MAX_ENTRIES_LIMIT: usize = 1_000_000;
 pub struct Config {
     pub ui: UiConfig,
     pub session: SessionConfig,
+    pub ai: AiConfig,
     pub filetree: FiletreeConfig,
     pub font: FontConfig,
     pub editor: EditorConfig,
@@ -259,6 +267,7 @@ fn blank() -> Config {
     Config {
         ui: UiConfig { sidebar_width: 0.0, show_group_icons: false, group_icons: Vec::new() },
         session: SessionConfig { restore: true, restore_window: true, save_interval_secs: 2 },
+        ai: AiConfig { claude_skill_install: crate::claude_skill::InstallMode::Ask },
         filetree: FiletreeConfig { root: None, show_hidden: false, respect_gitignore: true, max_entries: 5000 },
         font: FontConfig { family: String::new(), fallback: Vec::new(), size: 0.0, line_height: 0.0 },
         editor: EditorConfig {
@@ -638,7 +647,7 @@ pub(crate) fn parse_layered(
     };
 
     let mut cfg = base;
-    check_keys(&root, "", &["font", "window", "terminal", "theme", "theme_dirs", "ui", "editor", "startup", "session", "filetree", "keybindings"]);
+    check_keys(&root, "", &["font", "window", "terminal", "theme", "theme_dirs", "ui", "editor", "startup", "session", "ai", "filetree", "keybindings"]);
     cfg.theme_dirs = read_theme_dirs(root.get("theme_dirs"), dir);
 
     // Layer 1: the theme file (when `theme:` is a string).
@@ -683,6 +692,9 @@ pub(crate) fn parse_layered(
     }
     if let Some(m) = section(&merged, "session") {
         read_session(&m, &mut cfg.session);
+    }
+    if let Some(m) = section(&merged, "ai") {
+        read_ai(&m, &mut cfg.ai);
     }
     if let Some(m) = section(&merged, "filetree") {
         read_filetree(&m, &mut cfg.filetree);
@@ -937,6 +949,19 @@ fn read_session(m: &Mapping, out: &mut SessionConfig) {
     }
 }
 
+fn read_ai(m: &Mapping, out: &mut AiConfig) {
+    check_keys(m, "ai.", &["claude_skill"]);
+    if let Some(sub) = section(m, "claude_skill") {
+        check_keys(&sub, "ai.claude_skill.", &["install"]);
+        if let Some(v) = field::<String>(&sub, "ai.claude_skill", "install") {
+            match crate::claude_skill::InstallMode::parse(&v) {
+                Some(mode) => out.claude_skill_install = mode,
+                None => warn(format!("invalid `ai.claude_skill.install`: `{v}` (expected ask|always|never); using default")),
+            }
+        }
+    }
+}
+
 fn read_filetree(m: &Mapping, out: &mut FiletreeConfig) {
     check_keys(m, "filetree.", &["root", "show_hidden", "respect_gitignore", "max_entries"]);
     if let Some(v) = field::<String>(m, "filetree", "root") {
@@ -1187,7 +1212,7 @@ fn theme_file_layer(text: &str, label: &str, dir: Option<&std::path::Path>) -> R
     let mut section_colors = Mapping::new();
     for (k, v) in m {
         match k.as_str() {
-            Some("font" | "window" | "terminal" | "ui" | "editor" | "startup" | "session" | "filetree" | "keybindings") => {
+            Some("font" | "window" | "terminal" | "ui" | "editor" | "startup" | "session" | "ai" | "filetree" | "keybindings") => {
                 out.insert(k, v);
             }
             Some("mode" | "foreground" | "background" | "ansi") => {

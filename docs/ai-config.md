@@ -123,6 +123,16 @@ window:
 ```
 画像が存在しないと警告されて背景なしになる。
 
+## Claude Code スキル (`minimal-terminal-config`)
+
+この文書の要点を Claude Code 用スキルにしたものが `skills/minimal-terminal-config/` (`SKILL.md` + `reference.md`) にあり、バイナリに埋め込まれている。`ai.claude_skill.install` (`ask` | `always` | `never`、既定 `ask`、起動時のみ参照) に従い、`~/.claude/skills/` (または `$CLAUDE_CONFIG_DIR/skills/`) へ入る。
+
+- `ask`: `~/.claude` があり未インストールなら、初回起動時にターミナルのタブでインストーラ (`skills/install.sh` を `~/.config/minimal-terminal/scripts/` へ書き出して実行) が一度だけ確認する。`y` = インストール、`n` = 7 日間聞かない、`never` = 以後聞かず自動でも入れない。メニュー「Install Claude Code Skill…」で同じインストーラをいつでも実行できる。
+- `always`: 確認せず自動インストール・更新。`never`: 確認も自動インストールもしない。
+- 規則 (バイナリ側に実装。インストーラは薄いラッパー): `~/.claude` が無ければ何もしない (作らない) / 自作・編集済みのディレクトリは上書きしない / アプリが書いたままなら更新 / 削除したら復活させない / 失敗は警告のみ。印と回答は `~/.config/minimal-terminal/state/claude-skill.json`。
+- CLI: `config skill install [--force]` / `uninstall` / `path` / `status [--json]` / `decline [--never]` (明示操作なので確認なし)。
+- AI がこの設定を書き換えるときは、ユーザーの意図 (`always` にするとユーザーの `~/.claude` へ確認なしで書く) を確認する。
+
 ## してはいけないこと
 
 - **埋め込み既定を直接編集しない**: リポジトリの `themes/*.yaml` も、書き出された `themes/builtin/` のファイルも「自分の設定」として書き換えない (`builtin/` は起動のたびに元へ戻される)。個人の設定は config.yaml か、自作テーマファイル (`config theme-export dark > themes/mine.yaml` で作り、`theme: mine.yaml`) に書く。
@@ -204,6 +214,7 @@ window:
 | `session.restore` | boolean | - | `true` | immediate | true: save the layout (groups/tabs/splits, terminal cwd, editor files) to ~/.config/minimal-terminal/state/session.json and restore it at launch. Ignored while an explicit `startup` is set (the built-in default `startup` yields to a saved session). |
 | `session.restore_window` | boolean | - | `true` | immediate | true: also restore the window size/position/maximized state and the sidebar (needs `restore`). false: open at window.columns/rows. |
 | `session.save_interval_secs` | integer | 1..3600 | `2` | immediate | While the state changes it is written at most this often, in seconds (1-3600). |
+| `ai.claude_skill.install` | string | ask \| always \| never | `"ask"` | restart | Whether the app installs the `minimal-terminal-config` Claude Code skill (lets Claude change these settings) into ~/.claude/skills/ (or $CLAUDE_CONFIG_DIR/skills/). ask: at the first launch, when that directory exists, a terminal tab asks once (yes / not now = ask again in 7 days / never). always: install at launch without asking. never: neither ask nor install. A directory you made or edited is never overwritten and a skill you deleted is not reinstalled. Manual install: `minimal-terminal config skill install` or the menu. Read only at launch. |
 | `filetree.root` | string | pattern ^\s*([aA][uU][tT][oO]\|~.*\|/.*)\s*$ | `"auto"` | immediate | `auto` = the focused terminal pane's directory, or an absolute path (`~` allowed). |
 | `filetree.show_hidden` | boolean | - | `false` | immediate | Show dotfiles. |
 | `filetree.respect_gitignore` | boolean | - | `true` | immediate | Hide what .gitignore / .ignore / global ignore files exclude. |

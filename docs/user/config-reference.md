@@ -17,6 +17,7 @@
 | `window` | マップ | - | ウィンドウ設定 | 下記 |
 | `terminal` | マップ | - | シェル・環境設定 | 下記 |
 | `session` | マップ | - | 起動時のセッション復元 ([editor.md](editor.md#起動時の復元-セッション)) | 下記 |
+| `ai` | マップ | - | AI エージェント連携 ([claude-skill.md](claude-skill.md)) | 再起動 |
 | `filetree` | マップ | - | サイドバーのファイルツリー ([filetree.md](filetree.md)) | 下記 |
 | `startup` | マップ | グループ「標準」+「設定」 (テーマ既定。保存済みセッションが無いときだけ使用) | 起動時レイアウト。自分で書くと既定を置き換え、復元より優先。[startup.md](startup.md) 参照 | 再起動 |
 | `keybindings` | マップ | [keybindings.md](keybindings.md) の表 | ショートカットの上書き (アクション名 → キー) | 即時 |
@@ -69,6 +70,14 @@ ui:
 | `session.save_interval_secs` | 整数 (1–3600) | `2` | 状態が変わっているとき、最大この秒数ごとに保存する (終了時にも保存)。範囲外は警告して `2` | 即時 |
 
 保存先は `--config` を使っても常に既定の設定ディレクトリです。複数のインスタンスを同時に動かすと、最後に書いたものが勝ちます。
+
+## ai
+
+Claude Code に設定を変更させるスキルの自動インストール ([claude-skill.md](claude-skill.md))。アプリ起動時にだけ参照します。
+
+| キー | 型 | 既定値 | 説明 | 反映 |
+|---|---|---|---|---|
+| `ai.claude_skill.install` | `ask` \| `always` \| `never` | `ask` | `ask`: `~/.claude` (または `$CLAUDE_CONFIG_DIR`) があり未インストールのとき、初回起動時にターミナルのタブで一度だけ確認する (y / n=7 日後に再確認 / never)。`always`: 確認せず起動時に自動インストール。`never`: 確認も自動インストールもしない。自作・編集済みのディレクトリは上書きせず、削除したスキルは復活させない。手動は `config skill install` またはメニュー | 再起動 |
 
 ## filetree
 

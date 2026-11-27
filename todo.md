@@ -26,6 +26,11 @@
   - [ ] GUI 実機での見た目確認 (16px アイコンの位置・色・ライト/透過、複数ペイン)。ユーザー SVG/画像ファイルは再読込でキャッシュされない (差し替えはアプリ再起動)
   - [ ] Linux でのプロセス検出 (`/proc`)。現状 macOS のみ (他 OS はアイコンなし)
 
+- [x] Claude Code スキル `minimal-terminal-config` (`skills/`、バイナリに埋め込み) と初回起動時のターミナル内インストーラ (`skills/install.sh`、`src/claude_skill.rs`)。`ai.claude_skill.install: ask|always|never`。~/.claude が無ければ何もしない・自作/編集済みは上書きしない・削除を尊重・失敗は警告のみ。`config skill install|uninstall|path|status|decline`、メニュー「Install Claude Code Skill…」。仕様: `docs/user/claude-skill.md`。GUI 実機でのタブ表示の確認は未実施
+  - [ ] Linux/Windows の `~/.claude` 以外の場所 (Claude Code の設定場所) は未対応 (macOS 前提で `CLAUDE_CONFIG_DIR` / `~/.claude` のみ)
+  - [ ] インストーラのタブがセッション保存に含まれる (次回起動は素のシェルタブとして復元される)。保存対象から外す
+  - [ ] スキルの SKILL.md を `config` コマンドの出力 (`config skill show`) からも読めるようにする
+
 ## P1
 - [x] キーバインド設定 (`keybindings:`。アクション名→キー文字列/リスト、null/[]で無効化、項目単位の警告+既定に戻す、重複キー検出。`src/keymap.rs`、既定は `themes/*.yaml`、一覧は `docs/user/keybindings.md`)
 - [ ] `terminal.cursor.style` (block/underline/beam) と `blinking` (描画側の実装も必要)

@@ -159,6 +159,18 @@
       ],
       "x-apply": "immediate"
     },
+    "ai": {
+      "description": "Integration with AI coding agents (Claude Code).",
+      "anyOf": [
+        {
+          "$ref": "#/definitions/AiSection"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "x-apply": "restart"
+    },
     "filetree": {
       "description": "Sidebar file tree.",
       "anyOf": [
@@ -251,6 +263,24 @@
             }
           ],
           "default": "cmd-shift-r"
+        },
+        "install_claude_skill": {
+          "description": "Install Claude Code Skill… (global scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": []
         },
         "show_shortcuts": {
           "description": "Keyboard Shortcuts (global scope).",
@@ -1913,6 +1943,44 @@
           "minimum": 1,
           "maximum": 3600,
           "default": 2
+        }
+      },
+      "additionalProperties": false
+    },
+    "AiSection": {
+      "type": "object",
+      "properties": {
+        "claude_skill": {
+          "description": "The Claude Code skill that lets Claude change these settings for you.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ClaudeSkillSection"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "ClaudeSkillSection": {
+      "type": "object",
+      "properties": {
+        "install": {
+          "description": "Whether the app installs the `minimal-terminal-config` Claude Code skill (lets Claude change\nthese settings) into ~/.claude/skills/ (or $CLAUDE_CONFIG_DIR/skills/). ask: at the first launch,\nwhen that directory exists, a terminal tab asks once (yes / not now = ask again in 7 days / never).\nalways: install at launch without asking. never: neither ask nor install. A directory you made or\nedited is never overwritten and a skill you deleted is not reinstalled. Manual install:\n`minimal-terminal config skill install` or the menu. Read only at launch.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "ask",
+            "always",
+            "never",
+            null
+          ],
+          "x-apply": "restart",
+          "default": "ask"
         }
       },
       "additionalProperties": false

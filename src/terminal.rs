@@ -218,6 +218,29 @@ impl TerminalPane {
         cwd: Option<std::path::PathBuf>,
         command: Option<String>,
     ) -> Self {
+        Self::build(window, cx, cwd, command, None)
+    }
+
+    /// A pane that runs `program args` directly instead of the shell (the pane closes when it exits),
+    /// with `env` added to the usual pane environment. Nothing is typed into a shell, so the user's
+    /// shell history stays untouched.
+    pub fn new_program(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        program: String,
+        args: Vec<String>,
+        env: Vec<(String, String)>,
+    ) -> Self {
+        Self::build(window, cx, None, None, Some((tty::Shell::new(program, args), env)))
+    }
+
+    fn build(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        cwd: Option<std::path::PathBuf>,
+        command: Option<String>,
+        program: Option<(tty::Shell, Vec<(String, String)>)>,
+    ) -> Self {
         let (tx, rx) = smol::channel::unbounded();
         let listener = Listener(tx);
 
@@ -233,18 +256,20 @@ impl TerminalPane {
             listener.clone(),
         )));
 
+        let (program_shell, program_env) = match program {
+            Some((sh, env)) => (Some(sh), env),
+            None => (None, Vec::new()),
+        };
         let options = tty::Options {
-            shell: cfg
-                .terminal
-                .shell
-                .clone()
-                .map(|p| tty::Shell::new(p, cfg.terminal.args.clone())),
+            shell: program_shell.or_else(|| {
+                cfg.terminal.shell.clone().map(|p| tty::Shell::new(p, cfg.terminal.args.clone()))
+            }),
             working_directory: crate::session::effective_cwd(cwd.as_deref(), cfg.terminal.working_directory.as_deref()),
             env: {
                 // terminal.env + MINIMAL_TERMINAL_IPC/PANE, PATH with mt-edit's directory, EDITOR/VISUAL.
                 let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()));
                 let process_path = std::env::var("PATH").ok();
-                crate::ipc::shell_env(
+                let mut env = crate::ipc::shell_env(
                     &cfg.terminal.env,
                     &crate::ipc::ShellEnv {
                         ipc: crate::ipc::socket(),
@@ -253,7 +278,9 @@ impl TerminalPane {
                         process_path: process_path.as_deref(),
                         set_editor: cfg.editor.set_editor_env,
                     },
-                )
+                );
+                env.extend(program_env);
+                env
             },
             ..Default::default()
         };

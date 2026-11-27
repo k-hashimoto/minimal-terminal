@@ -94,7 +94,7 @@ const TAB_PLUS_FONT_SIZE: f32 = 15.0;
 actions!(
     terminal,
     [
-        Quit, ReloadConfig, OpenConfig, NewTab, ClosePane, SplitRight, SplitDown, NextTab, PrevTab,
+        Quit, ReloadConfig, InstallClaudeSkill, OpenConfig, NewTab, ClosePane, SplitRight, SplitDown, NextTab, PrevTab,
         NextPane, ToggleSidebar, NewGroup, NextGroup, PrevGroup, NewEditorTab, SplitEditorRight,
         SplitEditorDown, ToggleFileTree, RevealInTree, PrevPane, ShowShortcuts, HideApp,
         MinimizeWindow, ToggleFullscreen, SelectTab1, SelectTab2, SelectTab3, SelectTab4,
@@ -491,6 +491,12 @@ impl Workspace {
         this.watch_files(window, cx);
         this.watch_session(window, cx);
         this.watch_ipc(window, cx);
+        // Shortly after the window is up (the restored/startup layout exists by then).
+        cx.spawn_in(window, async move |this, cx| {
+            smol::Timer::after(std::time::Duration::from_millis(1200)).await;
+            let _ = this.update_in(cx, |this, window, cx| this.claude_skill_at_launch(window, cx));
+        })
+        .detach();
         // The red close button goes through the same unsaved-changes check as Cmd+Q.
         let me = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
@@ -574,6 +580,53 @@ impl Workspace {
                 eprintln!("minimal-terminal: open config failed: {e}");
                 self.set_notice(format!("Cannot open config: {e}"), cx);
             }
+        }
+    }
+
+    /// Open a new tab that runs the Claude Code skill installer script (interactive; see
+    /// skills/install.sh). The script is the pane's process, not typed into a shell, so it does not
+    /// show up in the shell history; the tab closes when the script ends.
+    fn run_skill_installer(&mut self, manual: bool, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::claude_skill as cs;
+        let Some(env) = cs::Env::from_process() else { return };
+        let script = match cs::write_script(&env) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("minimal-terminal: claude skill: {e}");
+                if manual {
+                    self.set_notice(format!("Cannot start the installer: {e}"), cx);
+                }
+                return;
+            }
+        };
+        let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "minimal-terminal".into());
+        let mut args = vec![script.display().to_string()];
+        if manual {
+            args.push("--manual".into());
+        }
+        let pane = cx.new(|cx| TerminalPane::new_program(window, cx, "/bin/sh".into(), args, vec![("MINIMAL_TERMINAL_BIN".into(), exe)]));
+        cx.subscribe_in(&pane, window, |this, p, ev, window, cx| this.on_pane_event(Pane::Term(p.clone()), ev, window, cx)).detach();
+        self.new_tab_with(Pane::Term(pane), window, cx);
+    }
+
+    /// At launch: install / update the Claude Code skill as `ai.claude_skill.install` and the recorded
+    /// state say (`claude_skill::decide`). Only `ask` shows anything (the installer tab).
+    fn claude_skill_at_launch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::claude_skill as cs;
+        let mode = config::get().ai.claude_skill_install;
+        if mode == cs::InstallMode::Never {
+            return;
+        }
+        let Some(env) = cs::Env::from_process() else { return };
+        let st = cs::load_state(&env);
+        let plan = cs::decide(mode, &cs::probe(&env, &st, cs::SKILL_FILES), &st, cs::now_secs());
+        match plan {
+            cs::Plan::Nothing => {}
+            cs::Plan::Installer => self.run_skill_installer(false, window, cx),
+            cs::Plan::Install | cs::Plan::Update => match cs::run_plan(plan, &env, cs::SKILL_FILES) {
+                Ok(_) => eprintln!("minimal-terminal: claude skill: {plan:?} done: {}", env.skill_dir().display()),
+                Err(e) => eprintln!("minimal-terminal: warning: claude skill: {e}; continuing"),
+            },
         }
     }
 
@@ -3119,6 +3172,7 @@ impl Render for Workspace {
                 .on_action(cx.listener(|this, _: &PrevGroup, w, cx| this.cycle_group(-1, w, cx)))
                 .on_action(cx.listener(|this, _: &NewTab, w, cx| this.new_tab(w, cx)))
                 .on_action(cx.listener(|this, _: &OpenConfig, _, cx| this.open_config(cx)))
+                .on_action(cx.listener(|this, _: &InstallClaudeSkill, w, cx| this.run_skill_installer(true, w, cx)))
                 .on_action(cx.listener(|this, _: &ReloadConfig, w, cx| this.reload_config(w, cx)))
                 .on_action(cx.listener(|this, _: &ClosePane, w, cx| {
                 if let Some(tab) = this.groups[this.cur].tabs.get(this.groups[this.cur].active_tab) {

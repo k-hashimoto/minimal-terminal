@@ -32,6 +32,16 @@
 # 再起動が必要な項目 (window.columns/rows, opacity の 1.0 跨ぎ, window.blur) は旧値を維持しステータスバーに通知します。
 theme: dark.yaml
 
+# --- ai --- (起動時にのみ参照。変更は再起動で反映。詳細: docs/claude-skill.md)
+# Claude Code に設定を変更させるスキル (minimal-terminal-config) を ~/.claude/skills/ へ入れるかどうか。
+#   ask    (既定) ~/.claude があり未インストールなら、初回起動時にターミナルのタブで一度だけ確認 (y / n=7 日後に再確認 / never)
+#   always 確認せず起動時に自動インストール
+#   never  確認も自動インストールもしない
+# 自作/編集済みのディレクトリは上書きせず、削除したスキルは復活させません。手動: minimal-terminal config skill install
+# ai:
+#   claude_skill:
+#     install: never
+
 # --- keybindings --- (全アクションと既定キーは themes/dark.yaml の keybindings: を参照。書いたものだけ上書き)
 # アクション名: "キー" または ["キー", "キー2"]。null / [] で無効化。修飾キーは cmd / ctrl / alt(opt) / shift を "-" で連結。
 # 例: "cmd-shift-]"  "alt-cmd-down"  "f5"。Cmd なしのキー (Ctrl+文字・Opt+キー・素のキー) はシェル入力と衝突するため不可

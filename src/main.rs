@@ -1,5 +1,6 @@
 mod agent_icons;
 mod buffer;
+mod claude_skill;
 mod cli;
 mod config;
 mod diskwatch;

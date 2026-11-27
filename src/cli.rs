@@ -30,6 +30,12 @@ commands:
                                 (dir = theme_dirs, user = themes/, builtin = themes/builtin/, embedded = in the binary)
   theme-export <name>           print the theme (as resolved by `theme: <name>`) to stdout
   schema                        print the JSON Schema of the settings file
+  skill install [--force]       install the Claude Code skill `minimal-terminal-config` into ~/.claude/skills/
+                                (or $CLAUDE_CONFIG_DIR/skills/); --force overwrites an existing directory
+  skill uninstall               remove it (only if it is exactly what this app wrote)
+  skill path                    where it is (or would be) installed
+  skill status [--json]         installed / outdated / removed / foreign / absent, and the recorded answer
+  skill decline [--never]       record a no-answer (asked again in 7 days); --never = never ask
 
 global option: --config PATH (or $MINIMAL_TERMINAL_CONFIG) selects the config file, as for the app.
 ";
@@ -62,6 +68,7 @@ pub fn run(args: &[String]) -> i32 {
         Some("path") => path_cmd(json),
         Some("themes") => themes_cmd(json),
         Some("theme-export") => theme_export_cmd(pos.first().copied()),
+        Some("skill") => skill_cmd(pos.first().copied(), args.iter().any(|a| a == "--force"), args.iter().any(|a| a == "--never"), json),
         Some("schema") => {
             print!("{}", schema::schema_text());
             0
@@ -73,6 +80,82 @@ pub fn run(args: &[String]) -> i32 {
         Some(other) => {
             eprintln!("minimal-terminal config: unknown command `{other}`\n");
             eprint!("{USAGE}");
+            2
+        }
+    }
+}
+
+/// `config skill ...`: explicit operations on the Claude Code skill (no confirmation; the user typed it).
+fn skill_cmd(sub: Option<&str>, force: bool, never: bool, json: bool) -> i32 {
+    use crate::claude_skill as cs;
+    let Some(env) = cs::Env::from_process() else {
+        eprintln!("minimal-terminal config skill: $HOME is not set");
+        return 2;
+    };
+    let files = cs::SKILL_FILES;
+    match sub {
+        Some("install") => match cs::install_manual(&env, files, force) {
+            Ok(done) => {
+                let what = match done {
+                    cs::Done::Installed => "installed",
+                    cs::Done::Updated => "updated",
+                    cs::Done::AlreadyCurrent => "already installed (up to date)",
+                };
+                println!("Claude Code skill {what}: {}", env.skill_dir().display());
+                0
+            }
+            Err(e) => {
+                eprintln!("minimal-terminal config skill: {e}");
+                1
+            }
+        },
+        Some("uninstall") => match cs::uninstall(&env, files) {
+            Ok(true) => {
+                println!("removed {}", env.skill_dir().display());
+                0
+            }
+            Ok(false) => {
+                println!("not installed: {}", env.skill_dir().display());
+                0
+            }
+            Err(e) => {
+                eprintln!("minimal-terminal config skill: {e}");
+                1
+            }
+        },
+        Some("path") => {
+            println!("{}", env.skill_dir().display());
+            0
+        }
+        Some("status") => {
+            let mode = config::get().ai.claude_skill_install;
+            let v = cs::status_json(&env, files, mode, cs::now_secs());
+            if json {
+                print_json(&v);
+            } else {
+                for k in ["state", "answer", "skill_dir", "install_setting", "on_launch"] {
+                    let val = match &v[k] {
+                        Value::String(s) => s.clone(),
+                        Value::Null => "-".to_string(),
+                        other => other.to_string(),
+                    };
+                    println!("{k}: {val}");
+                }
+            }
+            0
+        }
+        Some("decline") => {
+            let c = if never { cs::Choice::Never } else { cs::Choice::Later };
+            match cs::decline(&env, c, cs::now_secs()) {
+                Ok(()) => 0,
+                Err(e) => {
+                    eprintln!("minimal-terminal config skill: {e}");
+                    1
+                }
+            }
+        }
+        _ => {
+            eprintln!("usage: minimal-terminal config skill <install [--force] | uninstall | path | status [--json] | decline [--never]>");
             2
         }
     }
@@ -293,7 +376,7 @@ fn key_path_in(msg: &str) -> Option<String> {
     let tok = &msg[start..end];
     let ok = !tok.is_empty() && tok.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '[' | ']' | '-'));
     let top = tok.split(['.', '[']).next().unwrap_or("");
-    let known = ["font", "window", "terminal", "theme", "theme_dirs", "ui", "editor", "startup", "session", "filetree", "keybindings"];
+    let known = ["font", "window", "terminal", "theme", "theme_dirs", "ui", "editor", "startup", "session", "ai", "filetree", "keybindings"];
     (ok && known.contains(&top)).then(|| tok.to_string())
 }
 
@@ -525,6 +608,7 @@ pub fn effective_json(cfg: &Config, raw_startup: Option<&Value>) -> Value {
             "restore_window": cfg.session.restore_window,
             "save_interval_secs": cfg.session.save_interval_secs,
         },
+        "ai": { "claude_skill": { "install": cfg.ai.claude_skill_install.as_str() } },
         "filetree": {
             "root": cfg.filetree.root.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "auto".into()),
             "show_hidden": cfg.filetree.show_hidden,

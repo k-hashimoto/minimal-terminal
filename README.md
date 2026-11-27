@@ -14,3 +14,10 @@ or `NO_INSTALL=1 scripts/bundle.sh`.
 `bundle.sh` generates the app icon from `icon.png` at the repo root (macOS `sips` + `iconutil`,
 no extra tools), writes `Contents/Resources/AppIcon.icns` and sets `CFBundleIconFile` in
 `Info.plist`. If `icon.png` is missing it prints a warning and builds without an icon.
+
+## Claude Code skill
+
+On first launch (when `~/.claude` exists) a terminal tab offers to install the `minimal-terminal-config`
+skill, which lets Claude Code change this app's settings for you. It never overwrites a directory you
+made or edited and never reinstalls one you deleted. Opt out with `ai.claude_skill.install: never`;
+manual control: `minimal-terminal config skill install|uninstall|status`. See `docs/user/claude-skill.md`.
