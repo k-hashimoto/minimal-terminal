@@ -1,0 +1,87 @@
+# テーマ
+
+minimal-terminal のテーマは **設定プロファイル** です。テーマファイルは `config.yaml` と同じ書式で、配色だけでなくフォント・ウィンドウ・ターミナル設定・起動レイアウトもテーマごとに持てます。
+
+## 使い方
+
+`config.yaml` に、テーマファイルを文字列で指定します。
+
+```yaml
+theme: dark.yaml
+```
+
+初回起動 (既定パス) では `config.yaml` と、完全な内容の `themes/dark.yaml`・`themes/light.yaml` が生成されます。light は GitHub Light 風の配色 (背景 `#ffffff`、前景 `#1f2328`) で、他の項目は dark と同じです。既存ファイルは上書きされません。
+
+## 優先順位
+
+```
+埋め込み既定 (= themes/dark.yaml)  <  テーマファイル  <  config.yaml に明示したキー
+```
+
+- `config.yaml` は「テーマに対する上書き」です。キー単位でマージされ、マップは再帰マージ、リストは置換、`null` は下位の値を消しません。
+- **すでに完全な設定が書かれた config.yaml** では、書かれた値がテーマより優先されます。テーマを切り替えても、config.yaml に書いた項目は変わりません。テーマの値を使いたい項目は config.yaml から削除してください。
+
+```yaml
+# config.yaml: テーマを使いつつ一部だけ上書き
+theme: light.yaml
+font:
+  size: 13.0
+window:
+  opacity: 0.9
+```
+
+## テーマファイルの置き場所とパスの指定
+
+| 指定 | 解決先 |
+|---|---|
+| `dark.yaml` (名前のみ) | `<config.yaml のあるディレクトリ>/themes/dark.yaml` |
+| `~/…` / `/…` | そのパス |
+| `./…` / `../…` | config.yaml のあるディレクトリ基準 |
+
+- 既定では `~/.config/minimal-terminal/themes/` です。`--config` / `MINIMAL_TERMINAL_CONFIG` で config の場所を変えた場合は、その config と同じディレクトリの `themes/` を使います。
+- 拡張子は省略可能です (`theme: dark` → `dark.yaml` → `dark.yml` → `dark` の順に探します)。
+- 設定値の中の相対パス (`window.background_image.path: ./bg.png` など) は、**その値を書いたファイルのディレクトリ基準** です。
+
+## テーマファイルに書ける内容
+
+`ui` / `font` / `window` / `terminal` / `theme` / `startup` の各セクションを `config.yaml` と同じ書式で書けます (項目は [config-reference.md](config-reference.md) を参照)。省略した項目は下位 (埋め込み既定) の値になります。
+
+```yaml
+# ~/.config/minimal-terminal/themes/solarized.yaml
+font:
+  size: 12.0
+window:
+  opacity: 0.92
+theme:
+  mode: dark
+  foreground: "#839496"
+  background: "#002b36"
+  ansi:
+    normal: ["#073642", "#dc322f", "#859900", "#b58900", "#268bd2", "#d33682", "#2aa198", "#eee8d5"]
+    bright: ["#002b36", "#cb4b16", "#586e75", "#657b83", "#839496", "#6c71c4", "#93a1a1", "#fdf6e3"]
+```
+
+旧形式 (トップレベルに `mode` / `foreground` / `background` / `ansi` を直接書く) も使えます。新形式の `theme:` セクションがあればそちらが優先されます。
+
+> 注意: テーマファイルにも `startup` を書け、そこに書いたコマンドは起動時に自動実行されます。他人のテーマを使う前に中身を確認してください。
+
+## 反映のタイミング
+
+`config.yaml` と使用中のテーマファイルは約 0.5 秒間隔で監視され、保存すると自動で反映されます (`Cmd+Shift+R` でも手動リロード可)。`theme:` の指定を変えた場合も検知されます。
+
+| 項目 | 反映 |
+|---|---|
+| `font.*`、`theme.*` (配色 / mode)、`ui.sidebar_width`、`window.opacity` (1.0 をまたがない変更)、`window.background_image` | 即時 |
+| `terminal.shell` / `args` / `working_directory` / `env` / `scrollback` | 新しく開くタブ/ペインから |
+| `window.columns` / `rows`、`window.opacity` の 1.0 またぎ、`window.blur`、`startup` | 再起動が必要 (旧値を維持しステータスバーに通知) |
+
+## フォールバック
+
+- テーマファイルが無い、または構文エラーの場合: 警告して埋め込みの dark を使います。
+- 名前が `dark` / `light` で実ファイルが無い場合: 警告なしで埋め込みの同名テーマを使います。
+- 値が不正な項目は項目単位で既定値に戻り (警告あり)、未知のキーは警告のみで無視されます。
+
+## 補足
+
+- `mode: system` は起動時に OS の外観に合わせるだけで、OS の light/dark 切り替えへの自動追従はしません。
+- `Cmd+,` が開くのは常に `config.yaml` です (テーマファイルは直接編集してください)。

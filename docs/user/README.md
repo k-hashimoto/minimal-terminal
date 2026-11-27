@@ -1,0 +1,63 @@
+# minimal-terminal 設定ガイド
+
+minimal-terminal の設定方法をまとめたドキュメントです。
+
+## 目次
+
+| ファイル | 内容 |
+|---|---|
+| [README.md](README.md) | このファイル。設定の全体像 |
+| [config-reference.md](config-reference.md) | 全設定項目のリファレンス表 |
+| [theme.md](theme.md) | テーマ (設定プロファイル) の作り方・切り替え方 |
+| [startup.md](startup.md) | 起動時のグループ / タブ / ペイン分割 / 自動実行コマンド |
+| [keybindings.md](keybindings.md) | キーバインド一覧 |
+
+## 設定ファイルの場所
+
+設定ファイルは YAML 形式の `config.yaml` です。場所は次の優先順位で決まります (上ほど優先)。
+
+1. 起動引数 `--config <path>`
+2. 環境変数 `MINIMAL_TERMINAL_CONFIG`
+3. `~/.config/minimal-terminal/config.yaml` (既定)
+
+- 既定のパスで起動したとき `config.yaml` が無ければ、最小内容 (`theme: dark.yaml` とコメント) で自動生成されます。あわせて `themes/dark.yaml` と `themes/light.yaml` も生成されます。既存ファイルは上書きされません。
+- `--config` / 環境変数で明示したパスのファイルが存在しない場合は、自動生成されず既定値で起動します。
+- ファイルが無い場合は既定値、YAML の構文エラーの場合は全項目が既定値になり、いずれも stderr に警告が出ます。値が不正な項目だけは、その項目のみ既定値に戻ります。未知のキーは警告のみで無視されます。
+
+## テーマの置き場所
+
+テーマは **設定プロファイル** で、`config.yaml` と同じ書式のファイルです。`config.yaml` と同じディレクトリの `themes/` に置きます (既定では `~/.config/minimal-terminal/themes/`)。
+
+```yaml
+theme: dark.yaml    # themes/dark.yaml を使う
+```
+
+優先順位は `埋め込み既定 < テーマファイル < config.yaml に明示したキー` です。詳細は [theme.md](theme.md) を参照してください。
+
+## 設定の開き方・反映方法
+
+| 操作 | 内容 |
+|---|---|
+| `Cmd+,` (メニュー「Settings…」) | `config.yaml` を TextEdit で開く。既定パスで無ければ生成してから開く |
+| `Cmd+Shift+R` (メニュー「Reload Config」) | 設定を手動でリロード |
+| 自動リロード | `config.yaml` と使用中のテーマファイルを約 0.5 秒間隔で監視し、保存すると自動反映 |
+
+- リロードに成功するとステータスバーに「Config reloaded」と表示されます。警告があれば件数も表示され、詳細は stderr に出ます。
+- YAML の構文エラーなどでリロードに失敗した場合は、直前の設定が維持されます。
+
+## 再起動が必要な項目
+
+次の項目は変更しても実行中のウィンドウには反映されません (旧値を維持し、ステータスバーに通知されます)。
+
+- `window.columns` / `window.rows`
+- `window.opacity` を 1.0 をまたいで変更したとき (不透明 ⇔ 半透明)
+- `window.blur`
+- `startup` (起動時のみ適用)
+
+`terminal.*` (shell / args / working_directory / env / scrollback) は、**新しく開くタブ / ペインから** 反映されます (既存のものは変わりません)。
+
+全項目の反映タイミングは [config-reference.md](config-reference.md) を参照してください。
+
+## これらのドキュメントについて
+
+`~/.config/minimal-terminal/docs/` 以下のファイルは minimal-terminal の起動時に自動生成されます。内容が更新された場合のみ上書きされるため、**ここを編集しても保持されません**。メモなどは別の場所に置いてください (docs/ 内に置いた他のファイルは削除・変更されません)。

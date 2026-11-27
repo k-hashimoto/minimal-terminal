@@ -14,6 +14,7 @@ use gpui_kit::{
 use std::ops::Range;
 
 use crate::config;
+use crate::startup::{Layout, SplitDir};
 use crate::terminal::{bg_alpha, hsla, PaneEvent, TerminalPane};
 
 /// Height of the tab bar (shown only with 2+ tabs); the window height excludes it.
@@ -121,6 +122,8 @@ enum Node {
         axis: Axis,
         state: Entity<ResizableState>,
         children: Vec<Node>,
+        /// Initial panel sizes in px (from a startup `ratio`); empty = equal split.
+        init: Vec<f32>,
     },
 }
 
@@ -163,6 +166,7 @@ impl Node {
                     axis,
                     state: state.clone(),
                     children: vec![Node::Leaf(old), Node::Leaf(new.clone())],
+                    init: Vec::new(),
                 };
                 true
             }
@@ -181,6 +185,7 @@ impl Node {
                 axis,
                 state,
                 children,
+                init,
             } => {
                 let before = children.len();
                 let mut kids: Vec<Node> = children
@@ -192,6 +197,7 @@ impl Node {
                     1 => kids.pop(),
                     n => Some(Node::Split {
                         axis,
+                        init: if n == before { init } else { Vec::new() },
                         // The panel count changed, so the old sizes are stale.
                         state: if n == before {
                             state
@@ -207,6 +213,8 @@ impl Node {
 }
 
 struct TabState {
+    /// Fixed title from `startup` (never replaced by the shell's OSC title).
+    title: Option<String>,
     root: Node,
     active: Entity<TerminalPane>,
 }
@@ -239,6 +247,7 @@ pub struct Workspace {
 
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let startup = config::get().startup.clone();
         let mut this = Self {
             groups: vec![Group {
                 name: "Group 1".into(),
@@ -256,7 +265,10 @@ impl Workspace {
             notice: None,
             notice_gen: 0,
         };
-        this.new_tab(window, cx);
+        match startup {
+            Some(s) => this.build_startup(&s, window, cx),
+            None => this.new_tab(window, cx),
+        }
         this.watch_config(window, cx);
         this
     }
@@ -352,8 +364,78 @@ impl Workspace {
         .detach();
     }
 
-    fn new_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<TerminalPane> {
-        let pane = cx.new(|cx| TerminalPane::new(window, cx));
+    /// Instantiate the `startup:` layout (called once, at launch).
+    fn build_startup(&mut self, s: &crate::startup::StartupConfig, window: &mut Window, cx: &mut Context<Self>) {
+        let cfg = config::get();
+        let cell = (f32::from(crate::terminal::cell_width(window)), f32::from(crate::terminal::line_height()));
+        // Estimated pane area, used only to turn ratios into initial panel sizes.
+        let area = (cfg.window.columns as f32 * cell.0, cfg.window.rows as f32 * cell.1);
+        self.groups.clear();
+        for (gi, g) in s.groups.iter().enumerate() {
+            let mut tabs = Vec::new();
+            for t in &g.tabs {
+                let mut panes = Vec::new();
+                let root = self.build_layout(&t.layout, area, &mut panes, window, cx);
+                let active = panes.get(t.layout.focus_index()).or(panes.first()).cloned().expect("a tab has a pane");
+                tabs.push(TabState { title: t.title.clone(), root, active });
+            }
+            self.groups.push(Group {
+                name: g.name.clone().unwrap_or_else(|| format!("Group {}", gi + 1)),
+                tabs,
+                active_tab: g.active_tab,
+            });
+        }
+        self.group_seq = self.groups.len();
+        self.cur = s.active_group.min(self.groups.len() - 1);
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    fn build_layout(
+        &mut self,
+        l: &Layout,
+        area: (f32, f32),
+        panes: &mut Vec<Entity<TerminalPane>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Node {
+        match l {
+            Layout::Pane(p) => {
+                let pane = self.new_pane(window, cx, p.cwd.clone(), p.command.clone());
+                panes.push(pane.clone());
+                Node::Leaf(pane)
+            }
+            Layout::Split { dir, ratio, children } => {
+                let (axis, total) = match dir {
+                    SplitDir::Right => (Axis::Horizontal, area.0),
+                    SplitDir::Down => (Axis::Vertical, area.1),
+                };
+                let fr = Layout::fractions(*ratio, children.len());
+                let init = fr.iter().map(|f| f * total).collect();
+                let kids = children
+                    .iter()
+                    .zip(&fr)
+                    .map(|(c, f)| {
+                        let a = match dir {
+                            SplitDir::Right => (area.0 * f, area.1),
+                            SplitDir::Down => (area.0, area.1 * f),
+                        };
+                        self.build_layout(c, a, panes, window, cx)
+                    })
+                    .collect();
+                Node::Split { axis, state: cx.new(|_| ResizableState::default()), children: kids, init }
+            }
+        }
+    }
+
+    fn new_pane(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        cwd: Option<std::path::PathBuf>,
+        command: Option<String>,
+    ) -> Entity<TerminalPane> {
+        let pane = cx.new(|cx| TerminalPane::new(window, cx, cwd, command));
         cx.subscribe_in(&pane, window, Self::on_pane_event).detach();
         pane
     }
@@ -399,9 +481,10 @@ impl Workspace {
 
     fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_rename();
-        let pane = self.new_pane(window, cx);
+        let pane = self.new_pane(window, cx, None, None);
         let g = self.group_mut();
         g.tabs.push(TabState {
+            title: None,
             root: Node::Leaf(pane.clone()),
             active: pane,
         });
@@ -426,7 +509,7 @@ impl Workspace {
     }
 
     fn split(&mut self, axis: Axis, window: &mut Window, cx: &mut Context<Self>) {
-        let new = self.new_pane(window, cx);
+        let new = self.new_pane(window, cx, None, None);
         let state = cx.new(|_| ResizableState::default());
         let g = self.group_mut();
         let Some(tab) = g.tabs.get_mut(g.active_tab) else {
@@ -460,7 +543,7 @@ impl Workspace {
                 } else {
                     tab.active
                 };
-                g.tabs.insert(ti, TabState { root, active });
+                g.tabs.insert(ti, TabState { title: tab.title, root, active });
             }
             None => {
                 if g.tabs.is_empty() {
@@ -544,10 +627,11 @@ impl Workspace {
     fn new_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_rename();
         self.group_seq += 1;
-        let pane = self.new_pane(window, cx);
+        let pane = self.new_pane(window, cx, None, None);
         self.groups.push(Group {
             name: format!("Group {}", self.group_seq),
             tabs: vec![TabState {
+                title: None,
                 root: Node::Leaf(pane.clone()),
                 active: pane,
             }],
@@ -872,6 +956,7 @@ impl Workspace {
                 axis,
                 state,
                 children,
+                init,
             } => {
                 let id = format!("split-{}", state.entity_id().as_u64());
                 let group = match axis {
@@ -879,8 +964,12 @@ impl Workspace {
                     Axis::Vertical => v_resizable(id),
                 }
                 .with_state(state)
-                .children(children.iter().map(|c| {
-                    resizable_panel().child(self.render_node(c, active, multi))
+                .children(children.iter().enumerate().map(|(i, c)| {
+                    let panel = resizable_panel().child(self.render_node(c, active, multi));
+                    match init.get(i) {
+                        Some(px_size) => panel.size(px(*px_size)),
+                        None => panel,
+                    }
                 }));
                 div().size_full().child(group).into_any_element()
             }
@@ -912,7 +1001,7 @@ impl Render for Workspace {
             .iter()
             .enumerate()
             .map(|(i, t)| {
-                let title = t.active.read(cx).title.clone();
+                let title = t.title.clone().or_else(|| t.active.read(cx).title.clone());
                 let title = title.unwrap_or_else(|| format!("Terminal {}", i + 1));
                 title.chars().take(24).collect()
             })

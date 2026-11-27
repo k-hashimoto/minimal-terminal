@@ -102,6 +102,8 @@ pub struct Config {
     /// Theme file referenced by `theme: <string>` (watched for changes). It may
     /// not exist (a missing dark/light falls back to the embedded theme).
     pub theme_source: Option<PathBuf>,
+    /// Startup layout (`startup:`); `None` = one group, one tab, one pane. Applied at launch only.
+    pub startup: Option<crate::startup::StartupConfig>,
 }
 
 /// Embedded themes, written to `themes/` on first run and used as fallback.
@@ -140,6 +142,7 @@ fn blank() -> Config {
             ansi: [0; 16],
         },
         theme_source: None,
+        startup: None,
     }
 }
 
@@ -300,6 +303,11 @@ pub fn reload() -> Result<ReloadOutcome, String> {
         new.window.rows = old.window.rows;
         restart_required.push("window.columns/rows");
     }
+    // `startup` only applies at launch; keep the running value and tell the user.
+    if new.startup != old.startup {
+        new.startup = old.startup.clone();
+        restart_required.push("startup (applies at next launch)");
+    }
     install(new);
     Ok(ReloadOutcome {
         warnings: WARN_COUNT.load(Ordering::Relaxed) - before,
@@ -346,11 +354,11 @@ fn config_dir(config_path: &std::path::Path) -> PathBuf {
     }
 }
 
-fn home() -> Option<PathBuf> {
+pub(crate) fn home() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)
 }
 
-fn warn(msg: impl std::fmt::Display) {
+pub(crate) fn warn(msg: impl std::fmt::Display) {
     WARN_COUNT.fetch_add(1, Ordering::Relaxed);
     eprintln!("minimal-terminal: config: {msg}");
 }
@@ -404,7 +412,7 @@ fn parse_strict(
     };
 
     let mut cfg = base;
-    check_keys(&root, "", &["font", "window", "terminal", "theme", "ui"]);
+    check_keys(&root, "", &["font", "window", "terminal", "theme", "ui", "startup"]);
 
     // Layer 1: the theme file (when `theme:` is a string).
     let mut merged = Mapping::new();
@@ -445,6 +453,7 @@ fn parse_strict(
     if let Some(m) = section(&merged, "terminal") {
         read_terminal(&m, &mut cfg.terminal);
     }
+    cfg.startup = crate::startup::read_startup(merged.get("startup"));
     match merged.get("theme") {
         None | Some(Value::Null) => {}
         Some(Value::Mapping(m)) => read_theme(m, "theme", &mut cfg.theme),
@@ -480,7 +489,7 @@ fn absolutize_paths(root: &mut Mapping, dir: &std::path::Path) {
 
 // --- helpers ---------------------------------------------------------------
 
-fn check_keys(m: &Mapping, prefix: &str, known: &[&str]) {
+pub(crate) fn check_keys(m: &Mapping, prefix: &str, known: &[&str]) {
     for k in m.keys() {
         match k.as_str() {
             Some(s) if known.contains(&s) => {}
@@ -591,7 +600,7 @@ fn unit_f32(m: &Mapping, sec: &str, key: &str) -> Option<f32> {
     }
 }
 
-fn expand_tilde(v: &str) -> PathBuf {
+pub(crate) fn expand_tilde(v: &str) -> PathBuf {
     if v == "~" {
         home().unwrap_or_else(|| PathBuf::from(v))
     } else if let (Some(rest), Some(h)) = (v.strip_prefix("~/"), home()) {
@@ -782,7 +791,7 @@ fn theme_file_layer(text: &str, label: &str, dir: Option<&std::path::Path>) -> R
     let mut section_colors = Mapping::new();
     for (k, v) in m {
         match k.as_str() {
-            Some("font" | "window" | "terminal" | "ui") => {
+            Some("font" | "window" | "terminal" | "ui" | "startup") => {
                 out.insert(k, v);
             }
             Some("mode" | "foreground" | "background" | "ansi") => {
@@ -1219,5 +1228,29 @@ mod tests {
         assert_eq!(std::fs::read_to_string(d.join("themes/dark.yaml")).unwrap(), "# mine\n");
         assert_eq!(std::fs::read_to_string(d.join("themes/light.yaml")).unwrap(), LIGHT_THEME_YAML);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn startup_default_absent_and_theme_config_merge() {
+        // embedded default has no startup => legacy
+        assert!(Config::default().startup.is_none());
+        let dir = tmpdir("startup-merge");
+        std::fs::create_dir_all(dir.join("themes")).unwrap();
+        std::fs::write(
+            dir.join("themes/t.yaml"),
+            "startup:\n  groups:\n    - {name: FromTheme}\n    - {name: Second}\n",
+        )
+        .unwrap();
+        // theme only
+        let c = parse_in("theme: t.yaml\n", &dir);
+        assert_eq!(c.startup.as_ref().unwrap().groups.len(), 2);
+        // config.yaml wins; lists are replaced, not merged
+        let c = parse_in("theme: t.yaml\nstartup:\n  groups:\n    - {name: Mine}\n", &dir);
+        let s = c.startup.unwrap();
+        assert_eq!(s.groups.len(), 1);
+        assert_eq!(s.groups[0].name.as_deref(), Some("Mine"));
+        // invalid => legacy
+        let c = parse_in("startup:\n  groups: []\n", &dir);
+        assert!(c.startup.is_none());
     }
 }

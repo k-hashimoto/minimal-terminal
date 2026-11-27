@@ -149,7 +149,15 @@ impl Focusable for TerminalPane {
 }
 
 impl TerminalPane {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// `cwd` overrides `terminal.working_directory`; `command` is typed into the
+    /// interactive shell (plus a newline) right after the PTY starts, so the shell
+    /// stays alive after the command ends.
+    pub fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        cwd: Option<std::path::PathBuf>,
+        command: Option<String>,
+    ) -> Self {
         let (tx, rx) = smol::channel::unbounded();
         let listener = Listener(tx);
 
@@ -171,7 +179,7 @@ impl TerminalPane {
                 .shell
                 .clone()
                 .map(|p| tty::Shell::new(p, cfg.terminal.args.clone())),
-            working_directory: cfg.terminal.working_directory.clone(),
+            working_directory: cwd.or_else(|| cfg.terminal.working_directory.clone()),
             env: cfg.terminal.env.clone(),
             ..Default::default()
         };
@@ -186,6 +194,12 @@ impl TerminalPane {
             EventLoop::new(term.clone(), listener, pty, false, false).expect("event loop");
         let sender = event_loop.channel();
         event_loop.spawn();
+        if let Some(cmd) = command {
+            // Queued in the PTY input buffer; the shell reads it once its prompt is ready.
+            let mut line = cmd.trim_end_matches(['\r', '\n']).to_string();
+            line.push('\n');
+            let _ = sender.send(Msg::Input(Cow::Owned(line.into_bytes())));
+        }
 
         cx.spawn(async move |this, cx| {
             while let Ok(event) = rx.recv().await {

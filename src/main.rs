@@ -1,4 +1,6 @@
 mod config;
+mod docs;
+mod startup;
 mod terminal;
 mod workspace;
 
@@ -26,6 +28,8 @@ const FONTS: &[&[u8]] = &[
 fn main() {
     config::init();
     let cfg = config::get();
+    // Write the user docs in the background; never delays the window.
+    docs::spawn_write();
     gpui_kit::application().run(|cx: &mut App| {
         gpui_kit::init(cx);
         workspace::apply_theme_mode(cx);

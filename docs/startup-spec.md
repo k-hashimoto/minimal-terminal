@@ -1,0 +1,66 @@
+# 起動時レイアウト仕様 (`startup:`)
+
+起動時に開くグループ / タブ / ペイン分割 / 自動実行コマンドを YAML で指定する。`startup` を書かない場合は従来どおり「Group 1」に 1 タブ・1 ペイン。
+
+## スキーマ
+```yaml
+startup:
+  groups:                      # リスト順 = サイドバーの並び順
+    - name: Dev                # 省略時 "Group N" (N は 1 始まりの位置)
+      active: true             # 起動時に選択するグループ (省略時は先頭)
+      tabs:                    # 省略/空なら 1 タブ(通常ペイン)
+        - title: editor        # 指定すると固定表示 (OSC タイトルで上書きされない)
+          active: true         # グループ内で選択するタブ (省略時は先頭)
+          cwd: ~/proj          # 省略時 terminal.working_directory
+          command: nvim        # 単一ペインのタブ: そのペインで実行
+        - title: work
+          cwd: ~/proj          # layout 内で cwd 未指定のペインに継承
+          layout:
+            split: right       # right (左右) | down (上下)
+            ratio: 0.5         # 最初のペインの割合 (既定 0.5)
+            panes:             # ペイン or さらに split (入れ子可)
+              - { command: "git status" }
+              - split: down
+                panes:
+                  - { command: "cargo watch -x test" }
+                  - { cwd: ~/proj/docs, focus: true }
+```
+- **ペイン** = `{ cwd, command, focus }` (すべて任意)。`focus: true` のペインが起動時のフォーカス (複数なら最初。無ければ最初のペイン)。
+- **split** = `{ split, ratio, panes }`。`ratio` は最初の子が占める割合で、残りの子は残りを等分する (例: 3 ペイン ratio 0.4 → 40/30/30)。
+- tabs 直下の `command` / `cwd` は単一ペインのタブ用。`layout` と `command` を併記した場合は `command` を無視して警告 (コマンドはペイン側に書く)。
+- `title` / `name` は最大 40 文字に切り詰め。
+
+## 仕様の調整点 (推奨スキーマとの差)
+- `active` を groups/tabs の複数に書いた場合は最初のものを採用 (警告)。
+- 1 ペインだけの `split` はそのペインに畳む (警告なし)。`panes` が空/不正なら単一ペインで代替 (警告)。
+- ratio は画面サイズが未確定の起動時に決める必要があり、`window.columns/rows` から見積もった初期サイズ (px) で与える。起動後に実サイズへ比例追従し、ドラッグで変更できる。ウィンドウ幅/サイドバーによる誤差があり得る (厳密な比率ではない)。
+
+## 自動実行コマンド
+- シェルは通常どおり (対話) 起動し、**PTY 起動直後に `command` + 改行を書き込む**。`-c` で置換しないので、コマンド終了後も対話シェルが残る。
+- 書き込みは PTY の入力バッファに溜まり、シェルが入力可能になってから読まれる (プロンプト描画前でも取りこぼさない設計)。一部のシェル設定が起動時に入力を破棄する場合は動かない可能性がある。
+- **注意: 設定ファイルに書いたコマンドはそのまま実行される。** 信頼できない config.yaml / テーマファイルを読み込まないこと (テーマファイルにも `startup` を書けるため、他人のテーマを使う前に中身を確認する)。
+
+## タブ名
+- `title` 指定のタブは固定表示 (シェルの OSC タイトルで変わらない)。未指定は従来どおり動的タイトル (無ければ "Terminal N")。
+- グループ名は従来どおりサイドバーで名前変更できる (起動時の名前が初期値)。
+
+## 読み込みタイミング
+- **起動時のみ**。設定リロード (Cmd+Shift+R / ファイル監視) では既存のグループ/タブ/ペインを作り直さない。`startup` が変わっていた場合、実行中の値を維持してステータスバーに「restart required: startup (applies at next launch)」と通知する。
+
+## テーマとの関係
+`startup` は config.yaml でもテーマファイルでも書ける。合成は既存ルールどおり「埋め込み既定 (startup なし) < テーマ < config.yaml」で、キー単位マージ、**リストは置換**。つまり config.yaml に `startup.groups` があればテーマの `groups` は丸ごと置き換わる。
+
+## バリデーション (警告のみで継続)
+| 内容 | 挙動 |
+|---|---|
+| `startup` 不正 / `groups` が無い・空・リストでない・有効な要素なし | 警告して従来の 1 グループ 1 タブ |
+| group/tab/pane が mapping でない | その要素をスキップ |
+| 未知キー | 警告のみ (無視) |
+| `split` が right/down 以外 | 警告して `right` |
+| `ratio` が数値でない | 警告して 0.5 |
+| `ratio` が 0.1–0.9 の範囲外 | 警告してクランプ |
+| `cwd` が存在する絶対パス (`~` 展開可) でない | 警告して既定 (`terminal.working_directory`) |
+| 上限超過: グループ 20 / グループあたりタブ 20 / タブあたりペイン 16 | 警告して超過分を切り捨て |
+
+## 実装
+`src/startup.rs` (パース・検証・木、単体テスト付き) → `Config.startup` → `Workspace::build_startup` (起動時のみ)。`TerminalPane::new(cwd, command)`。

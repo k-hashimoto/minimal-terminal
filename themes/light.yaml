@@ -46,3 +46,27 @@ theme:
   ansi:
     normal: ["#24292f", "#cf222e", "#116329", "#4d2d00", "#0969da", "#8250df", "#1b7c83", "#6e7781"]
     bright: ["#57606a", "#a40e26", "#1a7f37", "#633c01", "#218bff", "#a475f9", "#3192aa", "#8c959f"]
+
+# --- startup --- (applied at launch only; changes need a restart. See docs/startup-spec.md)
+# Omitted = one group "Group 1" with one tab / one pane. Commands are typed into the
+# interactive shell, so ONLY write commands you trust: this file is executed at launch.
+# startup:
+#   groups:                       # list order = sidebar order (max 20)
+#     - name: Dev
+#       active: true              # group selected at launch (default: first)
+#       tabs:                     # max 20 per group
+#         - title: editor         # fixed tab title (default: dynamic shell title)
+#           active: true
+#           cwd: ~/proj           # default: terminal.working_directory
+#           command: nvim         # typed into the shell after it starts
+#         - title: work
+#           layout:               # split tree; max 16 panes per tab
+#             split: right        # right (side by side) | down (stacked)
+#             ratio: 0.5          # width/height share of the first pane, 0.1-0.9 (default 0.5)
+#             panes:
+#               - { command: "git status" }
+#               - split: down
+#                 panes:
+#                   - { command: "cargo watch -x test" }
+#                   - { cwd: ~/proj/docs, focus: true }
+#     - name: Ops
