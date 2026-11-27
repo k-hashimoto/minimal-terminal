@@ -1,7 +1,17 @@
 #!/bin/bash
-# Build a release binary and wrap it into MinimalTerminal.app
+# Build a release binary and wrap it into MinimalTerminal.app, then copy it to /Applications.
+# Usage: scripts/bundle.sh [--no-install]   (or NO_INSTALL=1) to skip the /Applications copy.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+INSTALL=1
+[ "${NO_INSTALL:-}" = "1" ] && INSTALL=0
+for arg in "$@"; do
+  case "$arg" in
+    --no-install) INSTALL=0 ;;
+    *) echo "error: unknown argument: $arg" >&2; exit 2 ;;
+  esac
+done
 
 NAME="MinimalTerminal"
 APP="dist/$NAME.app"
@@ -55,3 +65,18 @@ PLIST
 
 codesign --force --deep --sign - "$APP"
 echo "Built $APP"
+
+# Install into /Applications. Problems here only warn: the build above already succeeded.
+if [ "$INSTALL" = "1" ]; then
+  DEST="/Applications/$NAME.app"
+  if pgrep -f "$DEST/Contents/MacOS/" >/dev/null 2>&1; then
+    echo "warning: $DEST is running; skipping install (quit it and re-run)" >&2
+  elif [ ! -w /Applications ]; then
+    echo "warning: /Applications is not writable; skipping install" >&2
+  elif rm -rf "$DEST" && ditto "$APP" "$DEST"; then
+    xattr -dr com.apple.quarantine "$DEST" || true
+    echo "Installed $DEST"
+  else
+    echo "warning: failed to copy to $DEST; skipping install" >&2
+  fi
+fi
