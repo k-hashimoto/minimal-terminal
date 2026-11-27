@@ -67,6 +67,72 @@ terminal:
     TERM: xterm-256color
     COLORTERM: truecolor
 
+# --- keybindings --- (applied immediately on reload; see docs/user/keybindings.md)
+# action_name: "key"  or  ["key", "key2"]   (null / [] = disabled).  Key syntax: modifiers cmd / ctrl / alt (opt) / shift
+# joined with "-" and the key, e.g. "cmd-shift-]", "alt-cmd-down", "ctrl-tab", "f5". Quote values that contain [ ] , .
+# Keys need Cmd (Ctrl+letter, Opt+key and plain keys belong to the shell); only function keys and Ctrl+Tab/PageUp/PageDown
+# work without it. An invalid key or action name is skipped with a warning (the default stays). Tab / Shift+Tab and
+# Ctrl+letter are fixed. The same key cannot be bound twice in overlapping scopes (yours wins over a default).
+keybindings:
+  # -- app --
+  quit: "cmd-q"
+  open_config: "cmd-,"
+  reload_config: "cmd-shift-r"
+  show_shortcuts: "cmd-shift-/"       # opens the effective shortcut list in an editor pane
+  hide_app: "cmd-h"
+  minimize_window: "cmd-m"
+  toggle_fullscreen: "ctrl-cmd-f"
+  # -- tabs / panes --
+  new_tab: "cmd-t"
+  close_pane: "cmd-w"                 # last pane closes the tab, last tab closes the group
+  next_tab: ["cmd-shift-]", "ctrl-tab"]
+  prev_tab: ["cmd-shift-[", "ctrl-shift-tab"]
+  select_tab_1: "cmd-1"
+  select_tab_2: "cmd-2"
+  select_tab_3: "cmd-3"
+  select_tab_4: "cmd-4"
+  select_tab_5: "cmd-5"
+  select_tab_6: "cmd-6"
+  select_tab_7: "cmd-7"
+  select_tab_8: "cmd-8"
+  select_tab_9: "cmd-9"
+  split_right: "cmd-d"
+  split_down: "cmd-shift-d"
+  next_pane: "cmd-]"
+  prev_pane: "cmd-["
+  # -- sidebar / groups --
+  toggle_sidebar: "ctrl-cmd-s"
+  toggle_file_tree: "cmd-shift-b"
+  reveal_in_tree: []                  # no default key (menu only)
+  new_group: "cmd-shift-n"
+  next_group: "alt-cmd-down"
+  prev_group: "alt-cmd-up"
+  # -- open an editor --
+  new_editor_tab: "cmd-shift-e"
+  split_editor_right: "alt-cmd-e"
+  split_editor_down: "alt-cmd-shift-e"
+  # -- terminal pane (only while a terminal has focus) --
+  terminal_copy: "cmd-c"
+  terminal_paste: "cmd-v"
+  terminal_clear: "cmd-k"             # clear scrollback + redraw the prompt (sends Ctrl-L)
+  # -- editor pane (only while an editor has focus) --
+  editor_copy: "cmd-c"
+  editor_cut: "cmd-x"
+  editor_paste: "cmd-v"
+  editor_select_all: "cmd-a"
+  editor_undo: "cmd-z"
+  editor_redo: "cmd-shift-z"
+  editor_save: "cmd-s"
+  editor_save_as: "cmd-shift-s"
+  editor_find: "cmd-f"
+  editor_find_replace: "alt-cmd-f"
+  editor_find_next: "cmd-g"
+  editor_find_prev: "cmd-shift-g"
+  editor_toggle_case: "alt-cmd-c"
+  editor_toggle_regex: "alt-cmd-r"
+  editor_toggle_word: "alt-cmd-w"
+  editor_replace_all: "alt-cmd-enter"
+
 # --- theme (colors) ---
 theme:
   mode: dark              # dark | light | system

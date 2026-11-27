@@ -16,23 +16,15 @@ use alacritty_terminal::{
 use crate::config;
 use gpui_kit::{
     actions, canvas, div, font, point, prelude::*, px, rgb, size, App, Bounds, ClipboardItem,
-    Context, ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, UTF16Selection, Focusable, FontFallbacks, FontWeight, Hsla, KeyBinding, KeyDownEvent,
+    Context, ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, UTF16Selection, Focusable, FontFallbacks, FontWeight, Hsla, KeyDownEvent,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Rgba, SharedString, Size, Window,
 };
 
-actions!(terminal_pane, [SendTab, SendBackTab, CopySelection, PasteClipboard]);
+actions!(terminal_pane, [SendTab, SendBackTab, CopySelection, PasteClipboard, ClearTerminal]);
 
-/// gpui-base's `Root` binds `tab`/`shift-tab` to focus movement and `cmd-c` to
-/// its own Copy, which swallow the keys before the pane sees them. Bindings in
-/// the deeper "Terminal" context win, so we rebind them here.
-pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("tab", SendTab, Some("Terminal")),
-        KeyBinding::new("shift-tab", SendBackTab, Some("Terminal")),
-        KeyBinding::new("cmd-c", CopySelection, Some("Terminal")),
-        KeyBinding::new("cmd-v", PasteClipboard, Some("Terminal")),
-    ]);
-}
+// Key bindings for these actions are installed by `keymap` (Tab/Shift-Tab are fixed there:
+// gpui-base's `Root` binds them to focus movement, so the deeper "Terminal" context
+// rebinds them to the pane).
 
 const SELECTION_BG: u32 = 0x264f78;
 
@@ -410,6 +402,18 @@ impl TerminalPane {
         }
     }
 
+    /// Cmd+K: drop the scrollback and ask the shell to redraw its prompt (Ctrl-L).
+    fn clear_terminal(&mut self, cx: &mut Context<Self>) {
+        {
+            let mut t = self.term.lock();
+            t.selection = None;
+            t.scroll_display(alacritty_terminal::grid::Scroll::Bottom);
+            t.grid_mut().clear_history();
+        }
+        self.write(&b"\x0c"[..]);
+        cx.notify();
+    }
+
     fn paste(&mut self, cx: &mut Context<Self>) {
         let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else {
             return;
@@ -435,6 +439,24 @@ impl TerminalPane {
         }
         let ks = &event.keystroke;
         let m = &ks.modifiers;
+
+        // macOS line-editing conventions (Terminal.app / iTerm2): Opt+arrows move by word,
+        // Opt+Backspace deletes a word, Cmd+Left/Right/Backspace go to line start/end / kill the line.
+        let line_edit: Option<&'static [u8]> = match (ks.key.as_str(), m.platform, m.alt) {
+            _ if m.control || m.shift => None,
+            ("left", false, true) => Some(b"\x1bb"),
+            ("right", false, true) => Some(b"\x1bf"),
+            ("backspace", false, true) => Some(b"\x1b\x7f"),
+            ("left", true, false) => Some(b"\x01"),
+            ("right", true, false) => Some(b"\x05"),
+            ("backspace", true, false) => Some(b"\x15"),
+            _ => None,
+        };
+        if let Some(seq) = line_edit {
+            self.write(seq);
+            cx.stop_propagation();
+            return;
+        }
 
         let special: Option<&'static [u8]> = match ks.key.as_str() {
             "enter" => Some(b"\r"),
@@ -767,6 +789,7 @@ impl Render for TerminalPane {
             .on_action(cx.listener(|this, _: &SendBackTab, _, _| this.write(&b"\x1b[Z"[..])))
             .on_action(cx.listener(|this, _: &CopySelection, _, cx| this.copy_selection(cx)))
             .on_action(cx.listener(|this, _: &PasteClipboard, _, cx| this.paste(cx)))
+            .on_action(cx.listener(|this, _: &ClearTerminal, _, cx| this.clear_terminal(cx)))
             .on_mouse_down(gpui_kit::MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(gpui_kit::MouseButton::Left, cx.listener(Self::on_mouse_up))

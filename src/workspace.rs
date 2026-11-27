@@ -7,7 +7,7 @@ use gpui_kit::{
         status_bar::StatusBar,
     },
     div, prelude::*, px, AnyElement, ElementId, MouseButton, App, Axis, Context, Entity, EntityId, FocusHandle, Focusable,
-    KeyBinding, KeyDownEvent, Menu, MenuItem, Window, uniform_list, ScrollStrategy, UniformListScrollHandle,
+    KeyDownEvent, Window, uniform_list, ScrollStrategy, UniformListScrollHandle,
     Bounds, WindowBounds, ElementInputHandler, EntityInputHandler, Hsla, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
     UTF16Selection,
 };
@@ -75,7 +75,9 @@ actions!(
     [
         Quit, ReloadConfig, OpenConfig, NewTab, ClosePane, SplitRight, SplitDown, NextTab, PrevTab,
         NextPane, ToggleSidebar, NewGroup, NextGroup, PrevGroup, NewEditorTab, SplitEditorRight,
-        SplitEditorDown, ToggleFileTree, RevealInTree
+        SplitEditorDown, ToggleFileTree, RevealInTree, PrevPane, ShowShortcuts, HideApp,
+        MinimizeWindow, ToggleFullscreen, SelectTab1, SelectTab2, SelectTab3, SelectTab4,
+        SelectTab5, SelectTab6, SelectTab7, SelectTab8, SelectTab9
     ]
 );
 
@@ -89,64 +91,9 @@ pub fn apply_theme_mode(cx: &mut App) {
     }
 }
 
+/// Install the key bindings and menus (see `keymap`); called again after a config reload.
 pub fn bind_keys(cx: &mut App) {
-    crate::terminal::bind_keys(cx);
-    editor::bind_keys(cx);
-    // Quit is handled by the Workspace (unsaved editors are confirmed first).
-    cx.set_menus(vec![
-        Menu {
-            name: "Terminal".into(),
-            disabled: false,
-            items: vec![
-                MenuItem::action("Settings…", OpenConfig),
-                MenuItem::action("Reload Config", ReloadConfig),
-                MenuItem::action("Toggle Sidebar", ToggleSidebar),
-                MenuItem::action("Toggle File Tree", ToggleFileTree),
-                MenuItem::action("Reveal Active File in Tree", RevealInTree),
-                MenuItem::action("New Group", NewGroup),
-                MenuItem::action("Next Group", NextGroup),
-                MenuItem::action("Previous Group", PrevGroup),
-                MenuItem::action("Quit", Quit),
-            ],
-        },
-        Menu {
-            name: "Editor".into(),
-            disabled: false,
-            items: vec![
-                MenuItem::action("New Editor Tab", NewEditorTab),
-                MenuItem::action("Split Editor Right", SplitEditorRight),
-                MenuItem::action("Split Editor Down", SplitEditorDown),
-                MenuItem::action("Save", editor::Save),
-                MenuItem::action("Save As…", editor::SaveAs),
-                MenuItem::action("Find…", editor::Find),
-                MenuItem::action("Find and Replace…", editor::FindReplace),
-                MenuItem::action("Find Next", editor::FindNext),
-                MenuItem::action("Find Previous", editor::FindPrev),
-            ],
-        },
-    ]);
-    cx.bind_keys([
-        KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("cmd-t", NewTab, None),
-        KeyBinding::new("cmd-,", OpenConfig, None),
-        KeyBinding::new("cmd-shift-r", ReloadConfig, None),
-        KeyBinding::new("cmd-w", ClosePane, None),
-        KeyBinding::new("cmd-d", SplitRight, None),
-        KeyBinding::new("cmd-shift-d", SplitDown, None),
-        KeyBinding::new("cmd-shift-]", NextTab, None),
-        KeyBinding::new("cmd-shift-[", PrevTab, None),
-        KeyBinding::new("ctrl-tab", NextTab, None),
-        KeyBinding::new("ctrl-shift-tab", PrevTab, None),
-        KeyBinding::new("cmd-]", NextPane, None),
-        KeyBinding::new("cmd-ctrl-s", ToggleSidebar, None),
-        KeyBinding::new("cmd-shift-b", ToggleFileTree, None),
-        KeyBinding::new("cmd-shift-n", NewGroup, None),
-        KeyBinding::new("cmd-alt-down", NextGroup, None),
-        KeyBinding::new("cmd-alt-up", PrevGroup, None),
-        KeyBinding::new("cmd-shift-e", NewEditorTab, None),
-        KeyBinding::new("cmd-alt-e", SplitEditorRight, None),
-        KeyBinding::new("cmd-alt-shift-e", SplitEditorDown, None),
-    ]);
+    crate::keymap::apply(cx);
 }
 
 /// What a pane shows: a terminal or an editor. Tabs, splits, focus and closing
@@ -546,6 +493,8 @@ impl Workspace {
         match config::reload() {
             Ok(o) => {
                 apply_theme_mode(cx);
+                // Drops the old bindings and installs the new ones (+ menu hints).
+                crate::keymap::apply(cx);
                 self.apply_filetree_config();
                 let mut panes = Vec::new();
                 for t in self.groups.iter().flat_map(|g| &g.tabs) {
@@ -569,6 +518,20 @@ impl Workspace {
                 eprintln!("minimal-terminal: config reload failed: {e}; keeping previous config");
                 self.set_notice(format!("Config reload failed (kept previous): {e}"), cx);
             }
+        }
+    }
+
+    /// Write the effective shortcut list next to the generated docs and open it in an editor pane.
+    fn show_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dir) = config::home().map(|h| h.join(".config/minimal-terminal/docs")) else {
+            return self.set_notice("Cannot show shortcuts: no home directory".into(), cx);
+        };
+        let path = dir.join("shortcuts.md");
+        let text = crate::keymap::cheat_sheet(&config::get().keybindings);
+        let res = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, text));
+        match res {
+            Ok(()) => self.tree_open(path, window, cx),
+            Err(e) => self.set_notice(format!("Cannot write {}: {e}", path.display()), cx),
         }
     }
 
@@ -1208,6 +1171,10 @@ impl Workspace {
     }
 
     fn next_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.step_pane(1, window, cx);
+    }
+
+    fn step_pane(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
         let g = self.group_mut();
         let Some(tab) = g.tabs.get_mut(g.active_tab) else {
             return;
@@ -1218,7 +1185,7 @@ impl Workspace {
             .iter()
             .position(|p| p.id() == tab.active.id())
             .unwrap_or(0);
-        tab.active = leaves[(ix + 1) % leaves.len()].clone();
+        tab.active = leaves[(ix as isize + delta).rem_euclid(leaves.len() as isize) as usize].clone();
         self.focus_active(window, cx);
         cx.notify();
     }
@@ -2461,12 +2428,6 @@ impl Workspace {
             cx.notify();
             return;
         }
-        // Cmd+1..9 jump to a tab.
-        if ks.modifiers.platform && !ks.modifiers.shift {
-            if let Some(n) = ks.key.parse::<usize>().ok().filter(|n| (1..=9).contains(n)) {
-                self.select_tab(n - 1, window, cx);
-            }
-        }
     }
 
     /// Top row (under the transparent title bar) and the group sidebar.
@@ -3076,6 +3037,20 @@ impl Render for Workspace {
                 .on_action(cx.listener(|this, _: &NextTab, w, cx| this.cycle_tab(1, w, cx)))
                 .on_action(cx.listener(|this, _: &PrevTab, w, cx| this.cycle_tab(-1, w, cx)))
                 .on_action(cx.listener(|this, _: &NextPane, w, cx| this.next_pane(w, cx)))
+                .on_action(cx.listener(|this, _: &PrevPane, w, cx| this.step_pane(-1, w, cx)))
+                .on_action(cx.listener(|this, _: &ShowShortcuts, w, cx| this.show_shortcuts(w, cx)))
+                .on_action(cx.listener(|_, _: &HideApp, _, cx| cx.hide()))
+                .on_action(cx.listener(|_, _: &MinimizeWindow, w, _| w.minimize_window()))
+                .on_action(cx.listener(|_, _: &ToggleFullscreen, w, _| w.toggle_fullscreen()))
+                .on_action(cx.listener(|this, _: &SelectTab1, w, cx| this.select_tab(0, w, cx)))
+                .on_action(cx.listener(|this, _: &SelectTab2, w, cx| this.select_tab(1, w, cx)))
+                .on_action(cx.listener(|this, _: &SelectTab3, w, cx| this.select_tab(2, w, cx)))
+                .on_action(cx.listener(|this, _: &SelectTab4, w, cx| this.select_tab(3, w, cx)))
+                .on_action(cx.listener(|this, _: &SelectTab5, w, cx| this.select_tab(4, w, cx)))
+                .on_action(cx.listener(|this, _: &SelectTab6, w, cx| this.select_tab(5, w, cx)))
+                .on_action(cx.listener(|this, _: &SelectTab7, w, cx| this.select_tab(6, w, cx)))
+                .on_action(cx.listener(|this, _: &SelectTab8, w, cx| this.select_tab(7, w, cx)))
+                .on_action(cx.listener(|this, _: &SelectTab9, w, cx| this.select_tab(8, w, cx)))
             )
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
                 if this.resizing_sidebar {

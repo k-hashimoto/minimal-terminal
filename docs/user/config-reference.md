@@ -18,6 +18,7 @@
 | `session` | マップ | - | 起動時のセッション復元 ([editor.md](editor.md#起動時の復元-セッション)) | 下記 |
 | `filetree` | マップ | - | サイドバーのファイルツリー ([filetree.md](filetree.md)) | 下記 |
 | `startup` | マップ | なし (1 グループ・1 タブ・1 ペイン) | 起動時レイアウト。[startup.md](startup.md) 参照 | 再起動 |
+| `keybindings` | マップ | [keybindings.md](keybindings.md) の表 | ショートカットの上書き (アクション名 → キー) | 即時 |
 
 ## ui
 

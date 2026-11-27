@@ -9,7 +9,7 @@ use std::{
 use gpui_kit::{
     actions, canvas, div, font, point, prelude::*, px, size, App, Bounds, ClipboardItem, Context,
     ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, Focusable, FontFallbacks,
-    KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
     ScrollEvent, SharedString, Size, UTF16Selection, Window,
 };
 
@@ -45,31 +45,6 @@ actions!(
         ReplaceAll
     ]
 );
-
-/// Bindings in the deeper "Editor" context win over the root ones (`tab`, `cmd-c`).
-pub fn bind_keys(cx: &mut App) {
-    let c = Some("Editor");
-    cx.bind_keys([
-        KeyBinding::new("cmd-c", EditCopy, c),
-        KeyBinding::new("cmd-x", EditCut, c),
-        KeyBinding::new("cmd-v", EditPaste, c),
-        KeyBinding::new("cmd-a", EditSelectAll, c),
-        KeyBinding::new("cmd-z", EditUndo, c),
-        KeyBinding::new("cmd-shift-z", EditRedo, c),
-        KeyBinding::new("cmd-s", Save, c),
-        KeyBinding::new("cmd-shift-s", SaveAs, c),
-        KeyBinding::new("tab", EditTab, c),
-        KeyBinding::new("shift-tab", EditBackTab, c),
-        KeyBinding::new("cmd-f", Find, c),
-        KeyBinding::new("cmd-alt-f", FindReplace, c),
-        KeyBinding::new("cmd-g", FindNext, c),
-        KeyBinding::new("cmd-shift-g", FindPrev, c),
-        KeyBinding::new("cmd-alt-c", ToggleCase, c),
-        KeyBinding::new("cmd-alt-r", ToggleRegex, c),
-        KeyBinding::new("cmd-alt-w", ToggleWord, c),
-        KeyBinding::new("cmd-alt-enter", ReplaceAll, c),
-    ]);
-}
 
 /// Read a file into a buffer. A missing file is a new, empty buffer; a directory
 /// or non-UTF-8 content is an error (nothing is opened).

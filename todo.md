@@ -21,7 +21,7 @@
 - 見送り: `mode: system` での OS light/dark 自動切替、テーマ選択UI/メニュー
 
 ## P1
-- [ ] キーバインド設定 (`keybindings:`。アクション名→型の対応表が必要。`workspace.rs:30-39`)
+- [x] キーバインド設定 (`keybindings:`。アクション名→キー文字列/リスト、null/[]で無効化、項目単位の警告+既定に戻す、重複キー検出。`src/keymap.rs`、既定は `themes/*.yaml`、一覧は `docs/user/keybindings.md`)
 - [ ] `terminal.cursor.style` (block/underline/beam) と `blinking` (描画側の実装も必要)
 - [ ] `terminal.osc52` (disabled / copy_only / paste_only / copy_paste)
 - [ ] `theme.active_pane_border` (アクティブペイン枠色、現状 `3b8eea` 直書き)
@@ -33,7 +33,7 @@
 - [ ] 特殊キーの送信エスケープ列の設定化
 - [x] ウィンドウ透過 (`window.opacity` / `window.blur` / `window.background_image`)
 - [ ] 埋め込みフォントの差し替え
-- [ ] Cmd+1..9 のキー設定
+- [x] Cmd+1..9 のキー設定 (`select_tab_1`..`select_tab_9`)
 - [ ] 256色パレットの上書き
 - [ ] `kitty_keyboard`
 
@@ -48,7 +48,7 @@
 - **再起動が必要**: window.columns/rows (起動時ウィンドウサイズ), window.opacity の 1.0 <-> 未満 の切替 (ウィンドウ背景モード/タイトルバー/Root背景), window.blur。リロード時は旧値を維持し、ステータスバーで通知
 - [ ] 必要なら `notify` + `notify-debouncer-mini` に置き換え (ポーリングで足りているので優先度低)
 - [ ] 既存ペインの scrollback 変更反映
-- [ ] キーバインド(`keybindings:`)のリロード (P1 のキーバインド設定が前提)
+- [x] キーバインド(`keybindings:`)のリロード (`keymap::apply`: 自前のバインドだけ外して再登録、メニューのショートカット表示も更新)
 
 ## 作業ディレクトリ
 - [x] `terminal.working_directory` の既定を `~` (ホーム) に。Finder 起動 (cwd=/) 対策。`~` 展開対応、存在しないパスは警告してホームにフォールバック
@@ -131,3 +131,13 @@
 - [ ] ファイルドロップ
 - [ ] 複数カーソル (`Cmd+クリック` / `Cmd+D`)
 - [ ] LSP (診断・補完・定義ジャンプ)
+
+## ショートカット整備 (今回見送り・要検討)
+- [x] 追加: Cmd+K クリア / Cmd+[ 前のペイン / Cmd+Shift+/ ショートカット一覧 / Cmd+H 隠す / Cmd+M 最小化 / Ctrl+Cmd+F フルスクリーン / Opt+←→・Opt+Backspace・Cmd+←→・Cmd+Backspace をシェルの行編集へ
+- [ ] ターミナルのフォントズーム (Cmd+= / Cmd+- / Cmd+0)。font.size の一時上書きの仕組みが必要
+- [ ] ターミナル内検索 (Cmd+F)、Cmd+A 全選択、Cmd+↑/↓ でスクロール・プロンプト間ジャンプ
+- [ ] Ctrl/Shift+矢印・Home/End 等の xterm 修飾キー付きエスケープ列 (現状は修飾なしと同じ列を送る)
+- [ ] キーのコード (複数ストローク `cmd-k cmd-c`) と `keybindings:` のコンテキスト指定 (ターミナル/エディタ別の任意条件)
+- [ ] エディタの移動・削除系キー (Cmd+←/→, Opt+Backspace 等) の設定化
+- [ ] Cmd+Ctrl+S 等、ほかのアプリと被りやすいキーの再検討、Cmd+N (新規ウィンドウ) は単一ウィンドウのため未対応
+- [ ] IME 変換中のアプリ操作ショートカット (Cmd+W 等) の挙動は実機未確認

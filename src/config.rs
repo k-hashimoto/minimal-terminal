@@ -228,6 +228,8 @@ pub struct Config {
     pub theme_source: Option<PathBuf>,
     /// Startup layout (`startup:`); `None` = one group, one tab, one pane. Applied at launch only.
     pub startup: Option<crate::startup::StartupConfig>,
+    /// Keyboard shortcuts (`keybindings:`), applied by `keymap::apply` (also on reload).
+    pub keybindings: crate::keymap::Keybindings,
 }
 
 /// Embedded themes, written to `themes/` on first run and used as fallback.
@@ -283,6 +285,7 @@ fn blank() -> Config {
         },
         theme_source: None,
         startup: None,
+        keybindings: crate::keymap::Keybindings::default(),
     }
 }
 
@@ -552,7 +555,7 @@ fn parse_strict(
     };
 
     let mut cfg = base;
-    check_keys(&root, "", &["font", "window", "terminal", "theme", "ui", "editor", "startup", "session", "filetree"]);
+    check_keys(&root, "", &["font", "window", "terminal", "theme", "ui", "editor", "startup", "session", "filetree", "keybindings"]);
 
     // Layer 1: the theme file (when `theme:` is a string).
     let mut merged = Mapping::new();
@@ -568,6 +571,7 @@ fn parse_strict(
                 Value::String(spec) => {
                     let (layer, src) = load_theme_layer(spec, dir);
                     merged = layer;
+                    crate::keymap::nulls_to_disabled(&mut merged);
                     cfg.theme_source = src;
                 }
                 _ => warn("invalid `theme`: must be a theme file name/path or a mapping; using default"),
@@ -579,6 +583,8 @@ fn parse_strict(
     if let Some(d) = dir {
         absolutize_paths(&mut overlay, d);
     }
+    // A null in `keybindings` means "disabled" and must beat the lower layer.
+    crate::keymap::nulls_to_disabled(&mut overlay);
     merge_maps(&mut merged, overlay);
 
     if let Some(m) = section(&merged, "font") {
@@ -603,6 +609,8 @@ fn parse_strict(
         read_terminal(&m, &mut cfg.terminal);
     }
     cfg.startup = crate::startup::read_startup(merged.get("startup"));
+    let explicit = crate::keymap::read(merged.get("keybindings"), &mut cfg.keybindings);
+    crate::keymap::resolve_conflicts(&mut cfg.keybindings, &explicit);
     match merged.get("theme") {
         None | Some(Value::Null) => {}
         Some(Value::Mapping(m)) => read_theme(m, "theme", &mut cfg.theme),
@@ -1054,7 +1062,7 @@ fn theme_file_layer(text: &str, label: &str, dir: Option<&std::path::Path>) -> R
     let mut section_colors = Mapping::new();
     for (k, v) in m {
         match k.as_str() {
-            Some("font" | "window" | "terminal" | "ui" | "editor" | "startup" | "session" | "filetree") => {
+            Some("font" | "window" | "terminal" | "ui" | "editor" | "startup" | "session" | "filetree" | "keybindings") => {
                 out.insert(k, v);
             }
             Some("mode" | "foreground" | "background" | "ansi") => {
@@ -1340,6 +1348,39 @@ mod tests {
         assert_eq!(c.terminal.working_directory, d);
         let c = parse("terminal:\n  working_directory: /tmp\n", "t");
         assert_eq!(c.terminal.working_directory, Some(PathBuf::from("/tmp")));
+    }
+
+    #[test]
+    fn keybindings_defaults_overrides_disable_and_fallback() {
+        use crate::keymap::{resolve_conflicts, ACTIONS};
+        let d = Config::default().keybindings;
+        for a in ACTIONS {
+            assert!(d.map.contains_key(a.name), "default for {} missing", a.name);
+        }
+        // the shipped defaults have no duplicate keys
+        let mut again = d.clone();
+        resolve_conflicts(&mut again, &ACTIONS.iter().map(|a| a.name).collect());
+        assert_eq!(d, again);
+        // the light theme ships the same keys
+        assert_eq!(parse(LIGHT_THEME_YAML, "light").keybindings, d);
+        assert_eq!(d.keys("new_tab"), ["cmd-t"]);
+        assert_eq!(d.keys("next_tab"), ["shift-cmd-]", "ctrl-tab"]);
+        assert!(d.keys("reveal_in_tree").is_empty());
+
+        let c = parse(
+            "keybindings:\n  new_tab: cmd-n\n  terminal_clear: ~\n  close_pane: bogus-key\n  nope: cmd-x\n  quit: [cmd-q, cmd-alt-q]\n",
+            "t",
+        )
+        .keybindings;
+        assert_eq!(c.keys("new_tab"), ["cmd-n"]);
+        assert!(c.keys("terminal_clear").is_empty(), "null disables");
+        assert_eq!(c.keys("close_pane"), ["cmd-w"], "invalid => default");
+        assert_eq!(c.keys("quit"), ["cmd-q", "alt-cmd-q"]);
+        assert_eq!(c.keys("split_right"), ["cmd-d"], "untouched stay default");
+        // a key taken by the user is removed from the default holder
+        let c = parse("keybindings:\n  new_group: cmd-t\n", "t").keybindings;
+        assert_eq!(c.keys("new_group"), ["cmd-t"]);
+        assert!(c.keys("new_tab").is_empty());
     }
 
     #[test]
