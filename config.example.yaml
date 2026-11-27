@@ -1,0 +1,48 @@
+# minimal-terminal 設定ファイル (既定値)
+# このファイルはバイナリに埋め込まれており、初回起動時に
+# ~/.config/minimal-terminal/config.yaml へ書き出されます (既存ファイルは上書きしません)。
+# パスは --config <path> または $MINIMAL_TERMINAL_CONFIG で変更できます
+# (明示パスが存在しない場合、自動生成はされず既定値で起動します)。
+# 省略した項目は、ここに書かれた既定値になります。
+#
+# 編集: Cmd+, / メニュー「Settings…」でこのファイルを TextEdit で開きます (保存すると自動で反映されます)。
+# リロード: Cmd+Shift+R / メニュー「Reload Config」で再読み込み (ファイル保存でも自動反映)。
+# 構文エラー時は旧設定を維持し、ステータスバーに通知します。
+#   即時反映: font.*, theme.*, window.opacity (0<->1以外の変更), window.background_image
+#   新規タブ/ペインから反映: terminal.shell/args/working_directory/env/scrollback
+#   再起動が必要: window.columns/rows, window.opacity の 1.0<->未満 の切替, window.blur
+ui:
+  # Default width (px) of the group sidebar; valid range 140-400 (invalid => warning + 200).
+  # The sidebar's right edge can be dragged to resize it. A width changed by dragging is kept
+  # for the running session and takes precedence over this value, including on config reload
+  # (editing this value while no drag happened applies immediately). Dragged widths are not saved.
+  sidebar_width: 200
+font:
+  family: Menlo
+  fallback: [Symbols Nerd Font Mono]
+  size: 11.0
+  line_height: 1.2        # multiplier of size
+window:
+  columns: 129
+  rows: 31
+  opacity: 1.0            # 0.0-1.0; alpha of the background (text stays opaque). 1.0 = opaque
+  blur: false             # blur behind the window (macOS; only has an effect when opacity < 1.0)
+  # background_image:     # drawn behind everything; only visible when opacity < 1.0
+  #   path: ~/Pictures/bg.png   # png/jpeg/etc.; ~ is expanded; unreadable => warning, no image
+  #   fit: cover          # cover | contain | stretch | center
+  #   opacity: 1.0        # 0.0-1.0
+terminal:
+  # shell: /bin/zsh       # default: $SHELL
+  # args: ["-l"]
+  working_directory: "~"  # cwd of new tabs/panes; ~ is expanded; missing dir => warning + home directory
+  scrollback: 10000
+  env:
+    TERM: xterm-256color
+    COLORTERM: truecolor
+theme:
+  mode: dark              # dark | light | system
+  foreground: "#d4d4d4"
+  background: "#1e1e1e"
+  ansi:                   # partial lists allowed (unset keep defaults)
+    normal: ["#000000", "#cd3131", "#0dbc79", "#e5e510", "#2472c8", "#bc3fbc", "#11a8cd", "#e5e5e5"]
+    bright: ["#666666", "#f14c4c", "#23d18b", "#f5f543", "#3b8eea", "#d670d6", "#29b8db", "#ffffff"]

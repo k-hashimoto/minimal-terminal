@@ -1,0 +1,69 @@
+# TODO
+
+今後のtodoはここに集約する。設計の元: YAML設定の提案書 (P0 = 実装済み)。
+
+## 完了
+- [x] P0: `config.rs` 新設、YAML読み込み (font / window / terminal / theme)
+- [x] 設定パス解決 (`--config` > `MINIMAL_TERMINAL_CONFIG` > `~/.config/minimal-terminal/config.yaml`)
+- [x] フォールバック方針 (ファイル無し/構文エラー/項目単位の不正値/未知キー警告)
+
+- [x] 既定値を `config.example.yaml` に一本化し `include_str!` で埋め込み (`Config::default()` はその解釈結果)
+- [x] 初回起動時、既定パスに config が無ければ埋め込み既定を書き出す (既存は上書きしない / 失敗は警告のみ / `--config`・環境変数の明示パスは書き出さない)
+- [x] Tab/Shift-Tab をPTYへ送信 (gpui-base `Root` のフォーカス移動バインドを Terminal コンテキストで上書き、`terminal.rs::bind_keys`)
+- [x] マウスドラッグ選択 (ダブルクリック=単語/トリプル=行)・選択ハイライト・Cmd+C コピー・Cmd+V ペースト (bracketed paste 対応)
+
+- [x] タブバーを macOS Terminal.app 風に (全体を包む角丸ピル+選択タブのピル+右端の円形「+」、TAB_BAR_HEIGHT=48)
+- [x] Cmd+, / メニュー「Settings…」で設定YAMLを TextEdit で開く (`open -a TextEdit`、失敗時 `open -t`。既定パスが無ければ既定を生成、明示パスが無ければ生成せず通知。保存後は mtime 監視の自動リロードで反映)
+
+## P1
+- [ ] キーバインド設定 (`keybindings:`。アクション名→型の対応表が必要。`workspace.rs:30-39`)
+- [ ] `terminal.cursor.style` (block/underline/beam) と `blinking` (描画側の実装も必要)
+- [ ] `terminal.osc52` (disabled / copy_only / paste_only / copy_paste)
+- [ ] `theme.active_pane_border` (アクティブペイン枠色、現状 `3b8eea` 直書き)
+- [ ] `XDG_CONFIG_HOME` 対応
+- [ ] 等幅でないフォント指定の検証 (`'m'` と `'i'` の advance 比較など)
+
+## P2
+- [ ] ステータスバー・タブ表示の書式 (`ui.tab_title_max_chars`、`ui.show_status_bar`)
+- [ ] 特殊キーの送信エスケープ列の設定化
+- [x] ウィンドウ透過 (`window.opacity` / `window.blur` / `window.background_image`)
+- [ ] 埋め込みフォントの差し替え
+- [ ] Cmd+1..9 のキー設定
+- [ ] 256色パレットの上書き
+- [ ] `kitty_keyboard`
+
+## フェーズ2: 設定リロード
+- [x] 手動リロード: Cmd+Shift+R / メニュー「Reload Config」(`ReloadConfig`)。既存の読み込みロジックを再利用 (`config::reload`)
+- [x] 再読み込み失敗(読込/YAML構文エラー)時は旧設定を維持し、ステータスバー+stderrで通知。不正な項目は項目単位フォールバック+警告件数を表示
+- [x] フォント/行高変更時のセル幅・グリッド再計算 (`TerminalPane::refresh_metrics`)
+- [x] `config::get()` は `RwLock` + leak した `&'static Config` に変更 (API 互換)
+- [x] 設定ファイルの自動リロード: mtime ポーリング(500ms)+安定確認のデバウンス。保存途中の壊れた内容は旧設定を維持 (`notify` は未使用)
+- 即時反映: font.*, theme.* (色/ANSI/mode), window.opacity (0<->1 を跨がない変更), window.background_image
+- 新規タブ/ペインから反映: terminal.shell/args/working_directory/env/scrollback (既存ペインはそのまま)
+- **再起動が必要**: window.columns/rows (起動時ウィンドウサイズ), window.opacity の 1.0 <-> 未満 の切替 (ウィンドウ背景モード/タイトルバー/Root背景), window.blur。リロード時は旧値を維持し、ステータスバーで通知
+- [ ] 必要なら `notify` + `notify-debouncer-mini` に置き換え (ポーリングで足りているので優先度低)
+- [ ] 既存ペインの scrollback 変更反映
+- [ ] キーバインド(`keybindings:`)のリロード (P1 のキーバインド設定が前提)
+
+## 作業ディレクトリ
+- [x] `terminal.working_directory` の既定を `~` (ホーム) に。Finder 起動 (cwd=/) 対策。`~` 展開対応、存在しないパスは警告してホームにフォールバック
+- 分割ペイン(Cmd+D 等)も現状同じ設定値を使う (アクティブペインの cwd は引き継がない)。必要なら別途対応
+
+## その他
+- [x] タブバーは2タブ以上のときのみ表示、macOS風カスタム描画 (ホバーで×)。ウィンドウ高さはタブバー無し基準 (129x31)
+- [x] タブグループ: 左サイドバー(200px、既定非表示)にグループ一覧・クリック切替・ダブル/右クリックで名前変更(Enter確定/Esc取消)・「+」で新規・ホバー×で削除(最後の1つは不可、削除時PTY終了)。タブバーは現在グループのタブ数(2以上)で表示。初期は「Group 1」1つ
+- [x] サイドバー開閉ボタン(タイトルバー行、自前描画アイコン)。常に透明タイトルバー+上部28px行(背景 theme.background×opacity)。ウィンドウ高さに28pxを常に加算
+- [x] キー: Cmd+Ctrl+S サイドバー開閉 / Cmd+Shift+N 新規グループ / Cmd+Option+↑↓ グループ切替 / Cmd+T は現在グループに新規タブ(メニューにも追加)
+- 見送り: グループの永続化(再起動後の復元)、グループのキーバインド設定化、グループ/タブの並べ替え・タブのグループ間移動、名前変更のカーソル移動、グループ内最後のペイン終了時はそのグループを自動削除(最後の1つなら終了)
+- [ ] `CHROME_HEIGHT` (`main.rs`、現状 ステータスバー24 の推定値) を実測化
+- [ ] 設定項目ごとの単体テスト (`config::parse`)
+
+## IME / サイドバー幅 (実装済み、実機未検証)
+- [x] 日本語IME: `TerminalPane` に `EntityInputHandler` 実装 (`window.handle_input`)。未確定文字列はカーソル位置にインライン下線表示、確定は UTF-8 で通常入力としてPTYへ(bracketed pasteではない)、候補ウィンドウは `bounds_for_range` でカーソル位置に。特殊キー/Ctrl/Alt/Cmd は従来どおり `on_key_down` で処理 (`stop_propagation`)、通常文字は入力ハンドラ経由
+- [x] ワイド文字: WIDE_CHAR は単独ランに分離し各文字をセル境界に固定 (フォールバックフォントの advance 差で崩れない)。カーソルが全角文字の2セルを覆う
+- [x] サイドバーのグループ名変更でも IME 対応 (候補ウィンドウ位置は行位置からの概算)
+- [x] サイドバー幅: 右端ドラッグ (col-resize, 140-400px クランプ)、既定は `ui.sidebar_width` (200)。ドラッグ後はその幅を実行中優先(リロードでも維持)、永続化なし
+- [ ] IME: 未確定文字列の個別セグメント装飾(変換中の文節の太線など)、`text_for_range` による再変換/文脈取得は未対応
+- [ ] IME: 未確定文字列が行末を超える場合の折返し表示 (現状は右端でクリップ)
+- [ ] 幅判定 `char_cols` は簡易テーブル (絵文字の一部・結合文字は未対応。`unicode-width` 導入で置換可)
+- [ ] 名前変更フィールドのカーソル移動(←→)・選択
