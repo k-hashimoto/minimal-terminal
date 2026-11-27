@@ -1623,9 +1623,81 @@
           "minimum": 140,
           "maximum": 400,
           "default": 200
+        },
+        "show_group_icons": {
+          "description": "Show the AI agent CLI running in a group (Claude Code, Antigravity, ...) as a square icon in front\nof the group name in the sidebar's group list. The foreground process of each terminal pane is\npolled about once a second; nothing is polled while this is false or the group list is hidden.",
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "x-apply": "immediate",
+          "default": true
+        },
+        "group_icons": {
+          "description": "Agent detection rules; the first rule that matches wins. A group shows the icon of the first of its\nterminal panes (active pane first) that runs a matching process. An empty list disables the icons.\nAn entry that only has a built-in `name` (claude, antigravity) uses that built-in's `match`/`icon`.\nInvalid entries are warned about and skipped one by one.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/definitions/GroupIconRule"
+          },
+          "x-apply": "immediate",
+          "default": [
+            {
+              "name": "claude",
+              "match": [
+                "claude",
+                "args:claude-code",
+                "re:/claude/versions/"
+              ],
+              "icon": "claude"
+            },
+            {
+              "name": "antigravity",
+              "match": [
+                "agy",
+                "antigravity"
+              ],
+              "icon": "antigravity"
+            }
+          ]
         }
       },
       "additionalProperties": false
+    },
+    "GroupIconRule": {
+      "description": "One `ui.group_icons` entry.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Rule name (a built-in name such as `claude` or `antigravity` fills in what is left out).",
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "match": {
+          "description": "What identifies the agent; any entry matching any process of the pane's foreground group is enough.\nPlain text: case-insensitive part of the executable name (argv[0] or the real file name).\n`args:text`: case-insensitive part of the arguments (for `node .../claude-code/cli.js`).\n`re:pattern`: a regex searched in the full command line (executable path + arguments).",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        },
+        "icon": {
+          "description": "Built-in icon name (`claude`, `antigravity`) or an image file path (.svg/.png/.jpg/.jpeg/.webp/.gif;\nrelative = to the file that contains it, `~` allowed). Single-colour SVGs are tinted with the\nsidebar's text colour; image files are drawn as they are.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ]
     },
     "FontSection": {
       "type": "object",

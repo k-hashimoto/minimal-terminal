@@ -135,6 +135,37 @@ pub struct UiSection {
     /// sidebar edge keeps a width for the running session that wins over this (not saved).
     #[schemars(extend("minimum" = 140, "maximum" = 400))]
     pub sidebar_width: Option<f32>,
+    /// Show the AI agent CLI running in a group (Claude Code, Antigravity, ...) as a square icon in front
+    /// of the group name in the sidebar's group list. The foreground process of each terminal pane is
+    /// polled about once a second; nothing is polled while this is false or the group list is hidden.
+    #[schemars(extend("x-apply" = "immediate"))]
+    pub show_group_icons: Option<bool>,
+    /// Agent detection rules; the first rule that matches wins. A group shows the icon of the first of its
+    /// terminal panes (active pane first) that runs a matching process. An empty list disables the icons.
+    /// An entry that only has a built-in `name` (claude, antigravity) uses that built-in's `match`/`icon`.
+    /// Invalid entries are warned about and skipped one by one.
+    #[schemars(extend("x-apply" = "immediate"))]
+    pub group_icons: Option<Vec<GroupIconRule>>,
+}
+
+/// One `ui.group_icons` entry.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+pub struct GroupIconRule {
+    /// Rule name (a built-in name such as `claude` or `antigravity` fills in what is left out).
+    #[schemars(extend("pattern" = "\\S"))]
+    pub name: String,
+    /// What identifies the agent; any entry matching any process of the pane's foreground group is enough.
+    /// Plain text: case-insensitive part of the executable name (argv[0] or the real file name).
+    /// `args:text`: case-insensitive part of the arguments (for `node .../claude-code/cli.js`).
+    /// `re:pattern`: a regex searched in the full command line (executable path + arguments).
+    #[schemars(extend("minItems" = 1))]
+    pub r#match: Option<Vec<String>>,
+    /// Built-in icon name (`claude`, `antigravity`) or an image file path (.svg/.png/.jpg/.jpeg/.webp/.gif;
+    /// relative = to the file that contains it, `~` allowed). Single-colour SVGs are tinted with the
+    /// sidebar's text colour; image files are drawn as they are.
+    pub icon: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -953,7 +984,12 @@ theme:
   ansi: {{ normal: ["#000000", null, "#00ff00"] }}
   editor: {{ cursor: "#ffffff", syntax: {{ keyword: "#ff0000", type: "#00ff00" }} }}
   filetree: {{ muted: "#999999" }}
-ui: {{ sidebar_width: 250 }}
+ui:
+  sidebar_width: 250
+  show_group_icons: false
+  group_icons:
+    - name: claude
+    - {{ name: mine, match: ["my-agent", "args:my-agent", "re:^agent[0-9]$"], icon: antigravity }}
 font: {{ family: Menlo, fallback: [A, B], size: 12, line_height: 1.3 }}
 editor:
   tab_width: 2
@@ -1024,6 +1060,9 @@ startup:
         // (yaml, the key path the loader must complain about)
         let cases = [
             ("ui: { sidebar_width: 50 }", "ui.sidebar_width"),
+            ("ui: { show_group_icons: 1 }", "ui.show_group_icons"),
+            ("ui: { group_icons: [ { name: x, match: [], icon: claude } ] }", "ui.group_icons[0]"),
+            ("ui: { group_icons: [ { match: [x], icon: claude } ] }", "ui.group_icons[0]"),
             ("font: { size: 0 }", "font.size"),
             ("font: { family: \"  \" }", "font.family"),
             ("editor: { tab_width: 17 }", "editor.tab_width"),

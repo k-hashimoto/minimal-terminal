@@ -185,6 +185,10 @@ pub const SIDEBAR_WIDTH_MAX: f32 = 400.0;
 pub struct UiConfig {
     /// Default width of the group sidebar in px (SIDEBAR_WIDTH_MIN..=SIDEBAR_WIDTH_MAX).
     pub sidebar_width: f32,
+    /// Show the running AI agent CLI's icon in front of a group's name.
+    pub show_group_icons: bool,
+    /// Agent detection rules (first match wins); `[]` = no icons.
+    pub group_icons: Vec<crate::agent_icons::IconRule>,
 }
 
 /// Session restore (`session:`): the layout is saved to `~/.config/minimal-terminal/state/session.json`.
@@ -253,7 +257,7 @@ const DEFAULT_CONFIG_YAML: &str = DARK_THEME_YAML;
 /// Empty starting point that the embedded YAML is applied onto.
 fn blank() -> Config {
     Config {
-        ui: UiConfig { sidebar_width: 0.0 },
+        ui: UiConfig { sidebar_width: 0.0, show_group_icons: false, group_icons: Vec::new() },
         session: SessionConfig { restore: true, restore_window: true, save_interval_secs: 2 },
         filetree: FiletreeConfig { root: None, show_hidden: false, respect_gitignore: true, max_entries: 5000 },
         font: FontConfig { family: String::new(), fallback: Vec::new(), size: 0.0, line_height: 0.0 },
@@ -721,9 +725,12 @@ fn merge_maps(base: &mut Mapping, over: Mapping) {
     }
 }
 
-/// Resolve a relative `window.background_image.path` against `dir` (the
+/// Resolve relative `window.background_image.path` / `ui.group_icons[].icon` against `dir` (the
 /// directory of the file the value was written in). `~` and absolute stay.
 fn absolutize_paths(root: &mut Mapping, dir: &std::path::Path) {
+    if let Some(Value::Mapping(ui)) = root.get_mut("ui") {
+        crate::agent_icons::absolutize(ui, dir);
+    }
     let Some(Value::Mapping(w)) = root.get_mut("window") else { return };
     let Some(Value::Mapping(b)) = w.get_mut("background_image") else { return };
     let Some(Value::String(p)) = b.get_mut("path") else { return };
@@ -899,7 +906,13 @@ pub(crate) fn expand_tilde(v: &str) -> PathBuf {
 }
 
 fn read_ui(m: &Mapping, out: &mut UiConfig) {
-    check_keys(m, "ui.", &["sidebar_width"]);
+    check_keys(m, "ui.", &["sidebar_width", "show_group_icons", "group_icons"]);
+    if let Some(v) = field::<bool>(m, "ui", "show_group_icons") {
+        out.show_group_icons = v;
+    }
+    if let Some(v) = m.get("group_icons").filter(|v| !v.is_null()) {
+        out.group_icons = crate::agent_icons::parse_rules(v);
+    }
     if let Some(v) = field::<f32>(m, "ui", "sidebar_width") {
         if v.is_finite() && (SIDEBAR_WIDTH_MIN..=SIDEBAR_WIDTH_MAX).contains(&v) {
             out.sidebar_width = v;
@@ -1552,7 +1565,7 @@ mod tests {
             let v: Value = serde_yaml_ng::from_str(y).unwrap();
             let m = v.as_mapping().unwrap();
             for (sec, keys) in [
-                ("ui", &["sidebar_width"][..]),
+                ("ui", &["sidebar_width", "show_group_icons", "group_icons"][..]),
                 (
                     "editor",
                     &["tab_width", "insert_spaces", "line_numbers", "wrap", "open_split", "set_editor_env", "syntax_highlight", "syntax_max_bytes", "large_file_warn_bytes"],

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+  <!-- Simple "lift off" mark: ring with an upward arrow. Single colour: tinted with the text colour. -->
+  <circle cx="12" cy="12" r="9.5"/>
+  <path d="M12 17V8M7.8 12.2 12 8l4.2 4.2"/>
+</svg>

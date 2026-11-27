@@ -20,6 +20,12 @@
 - [x] 設定ドキュメントの自動生成 (docs/user/*.md を include_str! で埋め込み、起動時にバックグラウンドで `~/.config/minimal-terminal/docs/` へ書き出し。差分がある時のみ上書き、先頭に自動生成の注記、他ファイルは触らない。--config/環境変数に関わらず既定ディレクトリ。`src/docs.rs`。GUI起動での実機確認は未実施)
 - 見送り: `mode: system` での OS light/dark 自動切替、テーマ選択UI/メニュー
 
+- [x] サイドバーのグループ名の左に AI エージェント CLI のアイコン (`src/agent_icons.rs`)。PTY のフォアグラウンドプロセスグループ (`tcgetpgrp` → `proc_listpids(PROC_PGRP_ONLY)` → `proc_pidpath` + `sysctl KERN_PROCARGS2`) を約 1 秒ごとにバックグラウンドで取得し、`ui.group_icons` のルール (素の文字列=実行ファイル名 / `args:` / `re:`) で判定。アクティブペイン優先。既定は claude (`claude` / `args:claude-code` / `/claude/versions/`) と antigravity (`agy` / `antigravity`)。`ui.show_group_icons` で ON/OFF。単色 SVG は文字色で着色、他の画像はそのまま。アイコンは `assets/icons/{claude,antigravity}.svg` (自作の簡易マーク。本物に差し替える場合は同名ファイルを置き換える)
+  - [ ] 実際の名前の確認: Antigravity CLI はこの環境では `agy` (`~/.local/bin/agy`, v1.5.18) で確認済み。`antigravity` はコマンドとして見つからず (推測の別名として既定ルールに残している)。node 経由・他の配布形態の引数は未確認
+  - [ ] `assets/icons/` に本物のアイコン (オーナー提供待ち)。PNG 等のカラー画像を組み込みにする場合は `BUILTIN_ICONS` を拡張 (現状は組み込み = SVG のみ。カラー画像は `icon: パス` で指定できる)
+  - [ ] GUI 実機での見た目確認 (16px アイコンの位置・色・ライト/透過、複数ペイン)。ユーザー SVG/画像ファイルは再読込でキャッシュされない (差し替えはアプリ再起動)
+  - [ ] Linux でのプロセス検出 (`/proc`)。現状 macOS のみ (他 OS はアイコンなし)
+
 ## P1
 - [x] キーバインド設定 (`keybindings:`。アクション名→キー文字列/リスト、null/[]で無効化、項目単位の警告+既定に戻す、重複キー検出。`src/keymap.rs`、既定は `themes/*.yaml`、一覧は `docs/user/keybindings.md`)
 - [ ] `terminal.cursor.style` (block/underline/beam) と `blinking` (描画側の実装も必要)

@@ -1,3 +1,4 @@
+mod agent_icons;
 mod buffer;
 mod cli;
 mod config;
@@ -57,7 +58,7 @@ fn main() {
     docs::spawn_write();
     // config.schema.json next to config.yaml (editor completion / AI tooling); background too.
     let _ = std::thread::Builder::new().name("write-schema".into()).spawn(config::write_schema_file);
-    gpui_kit::application().run(|cx: &mut App| {
+    gpui_kit::application().with_assets(agent_icons::IconAssets).run(|cx: &mut App| {
         gpui_kit::init(cx);
         workspace::apply_theme_mode(cx);
         cx.text_system()

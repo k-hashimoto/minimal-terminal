@@ -495,7 +495,15 @@ pub fn effective_json(cfg: &Config, raw_startup: Option<&Value>) -> Value {
             },
         },
         "theme_dirs": cfg.theme_dirs.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
-        "ui": { "sidebar_width": num(cfg.ui.sidebar_width) },
+        "ui": {
+            "sidebar_width": num(cfg.ui.sidebar_width),
+            "show_group_icons": cfg.ui.show_group_icons,
+            "group_icons": cfg.ui.group_icons.iter().map(|r| json!({
+                "name": r.name,
+                "match": r.matchers.iter().map(|m| m.to_text()).collect::<Vec<_>>(),
+                "icon": match &r.icon { crate::agent_icons::Icon::Builtin(n) => n.clone(), crate::agent_icons::Icon::File(p) => p.display().to_string() },
+            })).collect::<Vec<_>>(),
+        },
         "font": {
             "family": cfg.font.family, "fallback": cfg.font.fallback,
             "size": num(cfg.font.size), "line_height": num(cfg.font.line_height),

@@ -1,0 +1,608 @@
+//! Sidebar group icons: which AI agent CLI (Claude Code, Antigravity, ...) runs in a group.
+//!
+//! Detection: the foreground process group of each terminal pane's PTY (`tcgetpgrp`) is
+//! listed and every member's executable / command line is read (macOS: `proc_pidpath` +
+//! `sysctl KERN_PROCARGS2`). Rules (`ui.group_icons`) are matched against that. Probing
+//! runs on a background executor about once a second; rendering only reads the cache.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use regex::Regex;
+use serde_yaml_ng::{Mapping, Value};
+
+use crate::config::{expand_tilde, warn};
+
+/// One process of a foreground group: real executable path and `argv`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProcInfo {
+    pub exe: String,
+    pub argv: Vec<String>,
+}
+
+fn basename(s: &str) -> &str {
+    s.rsplit('/').next().unwrap_or(s)
+}
+
+impl ProcInfo {
+    /// Names the process goes by: basename of `argv[0]` and of the real executable.
+    fn names(&self) -> impl Iterator<Item = &str> {
+        self.argv.first().map(|a| basename(a)).into_iter().chain((!self.exe.is_empty()).then(|| basename(&self.exe)))
+    }
+}
+
+/// One entry of `match:`.
+#[derive(Clone, Debug)]
+pub enum Matcher {
+    /// Plain text: case-insensitive substring of an executable name.
+    Exe(String),
+    /// `args:text`: case-insensitive substring of the arguments (everything after `argv[0]`).
+    Args(String),
+    /// `re:pattern`: regex searched in the full command line (real executable path + argv).
+    Regex(Regex),
+}
+
+impl Matcher {
+    pub fn parse(s: &str) -> Result<Matcher, String> {
+        if let Some(p) = s.strip_prefix("re:") {
+            return Regex::new(p).map(Matcher::Regex).map_err(|e| format!("invalid regex `{p}`: {e}"));
+        }
+        let (kind_args, text) = match s.strip_prefix("args:") {
+            Some(t) => (true, t),
+            None => (false, s),
+        };
+        if text.is_empty() {
+            return Err(format!("empty match `{s}`"));
+        }
+        let t = text.to_lowercase();
+        Ok(if kind_args { Matcher::Args(t) } else { Matcher::Exe(t) })
+    }
+
+    /// The `match:` text this was parsed from (lower-cased for plain / `args:`).
+    pub fn to_text(&self) -> String {
+        match self {
+            Matcher::Exe(t) => t.clone(),
+            Matcher::Args(t) => format!("args:{t}"),
+            Matcher::Regex(r) => format!("re:{}", r.as_str()),
+        }
+    }
+
+    pub fn is_match(&self, p: &ProcInfo) -> bool {
+        match self {
+            Matcher::Exe(t) => p.names().any(|n| n.to_lowercase().contains(t.as_str())),
+            Matcher::Args(t) => p.argv.iter().skip(1).any(|a| a.to_lowercase().contains(t.as_str())),
+            Matcher::Regex(r) => {
+                let mut full = p.exe.clone();
+                for a in &p.argv {
+                    full.push(' ');
+                    full.push_str(a);
+                }
+                r.is_match(&full)
+            }
+        }
+    }
+}
+
+/// Where an icon comes from.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Icon {
+    /// Embedded mark (`assets/icons/<name>.svg`).
+    Builtin(String),
+    /// Image / SVG file (absolute).
+    File(PathBuf),
+}
+
+#[derive(Clone, Debug)]
+pub struct IconRule {
+    pub name: String,
+    pub matchers: Vec<Matcher>,
+    pub icon: Icon,
+}
+
+impl IconRule {
+    pub fn matches(&self, p: &ProcInfo) -> bool {
+        self.matchers.iter().any(|m| m.is_match(p))
+    }
+}
+
+/// Embedded marks: (name, svg). Replace the files in `assets/icons/` to change them.
+pub const BUILTIN_ICONS: &[(&str, &[u8])] = &[
+    ("claude", include_bytes!("../assets/icons/claude.svg")),
+    ("antigravity", include_bytes!("../assets/icons/antigravity.svg")),
+];
+
+/// Built-in rule of this name (what `{ name: claude }` alone means, and what the themes list).
+pub fn builtin_rule(name: &str) -> Option<IconRule> {
+    let (matches, icon): (&[&str], &str) = match name {
+        // `claude`: native binary / symlink name; `claude-code` in the arguments (node cli.js);
+        // the native installer's versioned path `.../claude/versions/<ver>`.
+        "claude" => (&["claude", "args:claude-code", "re:/claude/versions/"], "claude"),
+        // Antigravity CLI is installed as `agy`.
+        "antigravity" => (&["agy", "antigravity"], "antigravity"),
+        _ => return None,
+    };
+    Some(IconRule {
+        name: name.into(),
+        matchers: matches.iter().map(|m| Matcher::parse(m).expect("built-in matcher")).collect(),
+        icon: Icon::Builtin(icon.into()),
+    })
+}
+
+fn looks_like_path(s: &str) -> bool {
+    s.contains('/') || s.contains('.') || s.starts_with('~')
+}
+
+const IMAGE_EXTS: &[&str] = &["svg", "png", "jpg", "jpeg", "webp", "gif"];
+
+/// Parse `ui.group_icons`. Invalid items are warned about and skipped. Fields left out of an
+/// item whose `name` is a built-in rule come from that rule (`- name: claude` = the built-in).
+pub fn parse_rules(v: &Value) -> Vec<IconRule> {
+    let Value::Sequence(seq) = v else {
+        warn("invalid `ui.group_icons`: must be a list; using default");
+        return default_rules();
+    };
+    seq.iter().enumerate().filter_map(|(i, item)| parse_rule(i, item)).collect()
+}
+
+fn default_rules() -> Vec<IconRule> {
+    ["claude", "antigravity"].iter().filter_map(|n| builtin_rule(n)).collect()
+}
+
+fn parse_rule(i: usize, item: &Value) -> Option<IconRule> {
+    let key = format!("ui.group_icons[{i}]");
+    let bad = |msg: String| {
+        warn(format!("invalid `{key}`: {msg}; ignored"));
+        None::<IconRule>
+    };
+    let Value::Mapping(m) = item else { return bad("must be a mapping".into()) };
+    for k in m.keys() {
+        match k.as_str() {
+            Some("name" | "match" | "icon") => {}
+            Some(s) => warn(format!("unknown key `{key}.{s}` (ignored)")),
+            None => warn(format!("non-string key under `{key}` (ignored)")),
+        }
+    }
+    let name = match m.get("name") {
+        Some(Value::String(s)) if !s.trim().is_empty() => s.trim().to_string(),
+        _ => return bad("`name` must be a non-empty string".into()),
+    };
+    let base = builtin_rule(&name);
+
+    let matchers = match m.get("match") {
+        None | Some(Value::Null) => match &base {
+            Some(b) => b.matchers.clone(),
+            None => return bad("`match` is required".into()),
+        },
+        Some(v) => {
+            let items: Vec<&Value> = match v {
+                Value::Sequence(s) => s.iter().collect(),
+                other => vec![other],
+            };
+            if items.is_empty() {
+                return bad("`match` is empty".into());
+            }
+            let mut out = Vec::new();
+            for it in items {
+                let Value::String(s) = it else { return bad("`match` entries must be strings".into()) };
+                match Matcher::parse(s) {
+                    Ok(mt) => out.push(mt),
+                    Err(e) => return bad(format!("`match`: {e}")),
+                }
+            }
+            out
+        }
+    };
+
+    let icon = match m.get("icon") {
+        None | Some(Value::Null) => match &base {
+            Some(b) => b.icon.clone(),
+            None => return bad("`icon` is required".into()),
+        },
+        Some(Value::String(s)) if !s.trim().is_empty() => {
+            let s = s.trim();
+            if !looks_like_path(s) {
+                if BUILTIN_ICONS.iter().any(|(n, _)| *n == s) {
+                    Icon::Builtin(s.into())
+                } else {
+                    let known: Vec<&str> = BUILTIN_ICONS.iter().map(|(n, _)| *n).collect();
+                    return bad(format!("`icon` `{s}` is not a built-in name ({}) nor a file path", known.join("|")));
+                }
+            } else {
+                let p = expand_tilde(s);
+                let ext_ok = p.extension().and_then(|e| e.to_str()).is_some_and(|e| IMAGE_EXTS.contains(&e.to_lowercase().as_str()));
+                if !p.is_absolute() {
+                    return bad(format!("`icon` {s}: relative path cannot be resolved here"));
+                }
+                if !ext_ok {
+                    return bad(format!("`icon` {}: expected an {} file", p.display(), IMAGE_EXTS.join("/")));
+                }
+                if !p.is_file() {
+                    return bad(format!("`icon` {} is not a readable file", p.display()));
+                }
+                Icon::File(p)
+            }
+        }
+        Some(_) => return bad("`icon` must be a string".into()),
+    };
+    Some(IconRule { name, matchers, icon })
+}
+
+/// Resolve relative `icon` paths of `ui.group_icons` against `dir` (the file they were written in).
+pub fn absolutize(ui: &mut Mapping, dir: &Path) {
+    let Some(Value::Sequence(seq)) = ui.get_mut("group_icons") else { return };
+    for item in seq {
+        let Value::Mapping(m) = item else { continue };
+        let Some(Value::String(p)) = m.get_mut("icon") else { continue };
+        if looks_like_path(p) && !p.starts_with('/') && !p.starts_with('~') {
+            *p = dir.join(&*p).display().to_string();
+        }
+    }
+}
+
+/// First rule matching any process of `procs`.
+pub fn first_match<'a>(rules: &'a [IconRule], procs: &[ProcInfo]) -> Option<&'a IconRule> {
+    rules.iter().find(|r| procs.iter().any(|p| r.matches(p)))
+}
+
+/// Rule for a group: `panes` are the foreground processes of its terminal panes in priority
+/// order (active pane first); the first pane with a matching rule decides.
+pub fn pick<'a>(rules: &'a [IconRule], panes: &[Vec<ProcInfo>]) -> Option<&'a IconRule> {
+    panes.iter().find_map(|procs| first_match(rules, procs))
+}
+
+// --- process probing ------------------------------------------------------
+
+/// A terminal pane's PTY, probed for its foreground process group. Shared with the
+/// background poller; the latest result is cached in `procs`.
+pub struct Probe {
+    fd: std::os::fd::OwnedFd,
+    procs: Mutex<Vec<ProcInfo>>,
+}
+
+impl Probe {
+    /// Duplicate `fd` (so the PTY closing never leaves a stale number behind).
+    pub fn new(fd: std::os::fd::RawFd) -> Option<Probe> {
+        // SAFETY: dup of a descriptor that is open right now.
+        let d = unsafe { libc::dup(fd) };
+        if d < 0 {
+            return None;
+        }
+        // SAFETY: `d` is a fresh descriptor owned by nobody else.
+        let fd = unsafe { std::os::fd::FromRawFd::from_raw_fd(d) };
+        Some(Probe { fd, procs: Mutex::new(Vec::new()) })
+    }
+
+    /// Query the OS (blocking syscalls; call off the UI thread).
+    pub fn scan(&self) -> Vec<ProcInfo> {
+        use std::os::fd::AsRawFd;
+        // SAFETY: plain query on an owned descriptor.
+        let pgid = unsafe { libc::tcgetpgrp(self.fd.as_raw_fd()) };
+        if pgid <= 0 {
+            return Vec::new();
+        }
+        group_procs(pgid)
+    }
+
+    /// Store a scan result; true when it changed.
+    pub fn store(&self, procs: Vec<ProcInfo>) -> bool {
+        let mut cur = self.procs.lock().unwrap_or_else(|e| e.into_inner());
+        if *cur == procs {
+            return false;
+        }
+        *cur = procs;
+        true
+    }
+
+    pub fn procs(&self) -> Vec<ProcInfo> {
+        self.procs.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+/// `PROC_PGRP_ONLY` of libproc.h (`proc_listpids` returns the byte length of the pid list).
+#[cfg(target_os = "macos")]
+const PROC_PGRP_ONLY: u32 = 2;
+
+#[cfg(target_os = "macos")]
+fn group_procs(pgid: libc::pid_t) -> Vec<ProcInfo> {
+    let mut pids = [0 as libc::pid_t; 64];
+    // SAFETY: the buffer is valid for the stated size.
+    let n = unsafe { libc::proc_listpids(PROC_PGRP_ONLY, pgid as u32, pids.as_mut_ptr() as *mut libc::c_void, std::mem::size_of_val(&pids) as libc::c_int) };
+    if n <= 0 {
+        return Vec::new();
+    }
+    let count = (n as usize / std::mem::size_of::<libc::pid_t>()).min(pids.len());
+    pids[..count].iter().filter(|p| **p > 0).filter_map(|p| proc_info(*p)).collect()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn group_procs(_pgid: i32) -> Vec<ProcInfo> {
+    Vec::new()
+}
+
+/// Executable path and arguments of `pid` (None when it vanished or is not readable).
+#[cfg(target_os = "macos")]
+pub fn proc_info(pid: libc::pid_t) -> Option<ProcInfo> {
+    let mut path = vec![0u8; 4096];
+    // SAFETY: buffer valid for its length.
+    let n = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr() as *mut libc::c_void, path.len() as u32) };
+    let exe = if n > 0 { String::from_utf8_lossy(&path[..n as usize]).into_owned() } else { String::new() };
+
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    let mut size: libc::size_t = 0;
+    // SAFETY: size query, then a read into a buffer of that size.
+    let ok = unsafe { libc::sysctl(mib.as_mut_ptr(), 3, std::ptr::null_mut(), &mut size, std::ptr::null_mut(), 0) };
+    if ok != 0 || size == 0 {
+        return (!exe.is_empty()).then(|| ProcInfo { exe, argv: Vec::new() });
+    }
+    let mut buf = vec![0u8; size];
+    // SAFETY: as above.
+    let ok = unsafe { libc::sysctl(mib.as_mut_ptr(), 3, buf.as_mut_ptr() as *mut libc::c_void, &mut size, std::ptr::null_mut(), 0) };
+    if ok != 0 {
+        return (!exe.is_empty()).then(|| ProcInfo { exe, argv: Vec::new() });
+    }
+    buf.truncate(size);
+    let argv = parse_procargs2(&buf).unwrap_or_default();
+    Some(ProcInfo { exe, argv })
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn proc_info(_pid: i32) -> Option<ProcInfo> {
+    None
+}
+
+/// Parse a `KERN_PROCARGS2` buffer: `argc: i32`, exec path, NUL padding, `argv[0..argc]`, env.
+pub fn parse_procargs2(buf: &[u8]) -> Option<Vec<String>> {
+    let argc = i32::from_ne_bytes(buf.get(..4)?.try_into().ok()?) as usize;
+    let mut rest = &buf[4..];
+    // exec path, then the NUL padding up to argv[0]
+    let end = rest.iter().position(|b| *b == 0)?;
+    rest = &rest[end..];
+    let start = rest.iter().position(|b| *b != 0).unwrap_or(rest.len());
+    rest = &rest[start..];
+    let mut argv = Vec::new();
+    for part in rest.split(|b| *b == 0).take(argc) {
+        argv.push(String::from_utf8_lossy(part).into_owned());
+    }
+    Some(argv)
+}
+
+// --- asset source (icons for `svg().path(..)`) ------------------------------
+
+/// Serves the embedded icons as `icons/<name>.svg` and user SVG files by absolute path.
+pub struct IconAssets;
+
+impl gpui_kit::AssetSource for IconAssets {
+    fn load(&self, path: &str) -> gpui_kit::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        if let Some(name) = path.strip_prefix("icons/").and_then(|p| p.strip_suffix(".svg")) {
+            return Ok(BUILTIN_ICONS.iter().find(|(n, _)| *n == name).map(|(_, b)| std::borrow::Cow::Borrowed(*b)));
+        }
+        if path.starts_with('/') {
+            return Ok(std::fs::read(path).ok().map(std::borrow::Cow::Owned));
+        }
+        Ok(None)
+    }
+
+    fn list(&self, _path: &str) -> gpui_kit::Result<Vec<gpui_kit::SharedString>> {
+        Ok(Vec::new())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::AssetSource as _;
+
+    fn p(exe: &str, argv: &[&str]) -> ProcInfo {
+        ProcInfo { exe: exe.into(), argv: argv.iter().map(|s| s.to_string()).collect() }
+    }
+
+    fn yaml(s: &str) -> Value {
+        serde_yaml_ng::from_str(s).unwrap()
+    }
+
+    fn rules() -> Vec<IconRule> {
+        default_rules()
+    }
+
+    fn name_of(procs: &[ProcInfo]) -> Option<String> {
+        first_match(&rules(), procs).map(|r| r.name.clone())
+    }
+
+    #[test]
+    fn matches_by_executable_name_and_args() {
+        assert_eq!(name_of(&[p("/x/versions/2.1.3", &["claude", "--resume"])]).as_deref(), Some("claude"));
+        assert_eq!(name_of(&[p("/Users/u/.local/bin/agy", &["agy"])]).as_deref(), Some("antigravity"));
+        // via node: only the arguments say claude-code
+        let node = p("/opt/homebrew/bin/node", &["node", "/lib/node_modules/@anthropic-ai/claude-code/cli.js"]);
+        assert_eq!(name_of(&[node]).as_deref(), Some("claude"));
+        // the native installer's versioned path, with an unrelated argv[0]
+        assert_eq!(name_of(&[p("/home/u/.local/share/claude/versions/2.1.332", &["2.1.332"])]).as_deref(), Some("claude"));
+        // an editor merely opening a file with such a name is not an agent
+        assert_eq!(name_of(&[p("/usr/bin/vim", &["vim", "claude.md"])]), None);
+        assert_eq!(name_of(&[p("/bin/zsh", &["-zsh"])]), None);
+        assert_eq!(name_of(&[]), None);
+    }
+
+    #[test]
+    fn matchers_args_regex_and_case() {
+        let m = Matcher::parse("args:Foo").unwrap();
+        assert!(m.is_match(&p("/bin/node", &["node", "/x/foo/cli.js"])));
+        assert!(!m.is_match(&p("/bin/foo", &["foo"])), "args: never looks at argv[0]");
+        let r = Matcher::parse(r"re:\bcodex(-cli)?$").unwrap();
+        assert!(r.is_match(&p("/bin/codex-cli", &["codex-cli"])));
+        assert!(!r.is_match(&p("/bin/codexx", &["codexx"])));
+        assert!(Matcher::parse("re:(").is_err());
+        assert!(Matcher::parse("").is_err());
+        assert!(Matcher::parse("args:").is_err());
+        assert!(Matcher::Exe("claude".into()).is_match(&p("/bin/CLAUDE", &["CLAUDE"])));
+    }
+
+    #[test]
+    fn group_prefers_the_first_pane_with_a_match() {
+        let r = rules();
+        let claude = vec![p("/x", &["claude"])];
+        let agy = vec![p("/x", &["agy"])];
+        let sh = vec![p("/bin/zsh", &["zsh"])];
+        // active pane first
+        assert_eq!(pick(&r, &[agy.clone(), claude.clone()]).unwrap().name, "antigravity");
+        assert_eq!(pick(&r, &[claude.clone(), agy.clone()]).unwrap().name, "claude");
+        // the active pane runs nothing: the next pane that does decides
+        assert_eq!(pick(&r, &[sh.clone(), agy]).unwrap().name, "antigravity");
+        assert!(pick(&r, &[sh, vec![]]).is_none());
+        assert!(pick(&r, &[]).is_none());
+    }
+
+    #[test]
+    fn rule_order_decides_within_a_pane() {
+        let r = parse_rules(&yaml("[{name: a, match: [foo], icon: claude}, {name: b, match: [foo], icon: antigravity}]"));
+        assert_eq!(first_match(&r, &[p("/x/foo", &["foo"])]).unwrap().name, "a");
+    }
+
+    #[test]
+    fn parses_custom_and_builtin_shorthand_rules() {
+        let (r, warns) = crate::config::capture_warnings(|| {
+            parse_rules(&yaml(
+                r#"
+- name: claude
+- { name: mine, match: "my-agent", icon: antigravity }
+- { name: both, match: [one, "re:two$", "args:three"], icon: claude }
+"#,
+            ))
+        });
+        assert!(warns.is_empty(), "{warns:?}");
+        assert_eq!(r.len(), 3);
+        assert_eq!(r[0].icon, Icon::Builtin("claude".into()));
+        assert_eq!(r[0].matchers.len(), builtin_rule("claude").unwrap().matchers.len());
+        assert_eq!(r[1].matchers.len(), 1);
+        assert_eq!(r[2].matchers.len(), 3);
+    }
+
+    #[test]
+    fn invalid_items_are_warned_and_skipped_individually() {
+        let (r, warns) = crate::config::capture_warnings(|| {
+            parse_rules(&yaml(
+                r#"
+- name: ok
+  match: x
+  icon: claude
+- 5
+- { match: x, icon: claude }
+- { name: nomatch, icon: claude }
+- { name: noicon, match: x }
+- { name: badre, match: ["re:("], icon: claude }
+- { name: emptymatch, match: [], icon: claude }
+- { name: badicon, match: x, icon: nosuchbuiltin }
+- { name: relative, match: x, icon: some/dir/a.svg }
+- { name: ext, match: x, icon: /etc/hosts.txt }
+- { name: missing, match: x, icon: /no/such/file.svg }
+- { name: typo, match: x, icon: claude, nmae: y }
+"#,
+            ))
+        });
+        assert_eq!(r.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["ok", "typo"]);
+        assert!(warns.len() >= 10, "{warns:?}");
+        assert!(warns.iter().any(|w| w.contains("ui.group_icons[1]")));
+        let (r, w) = crate::config::capture_warnings(|| parse_rules(&yaml("not-a-list")));
+        assert_eq!(r.len(), 2, "falls back to the defaults");
+        assert_eq!(w.len(), 1);
+        let (r, w) = crate::config::capture_warnings(|| parse_rules(&yaml("[]")));
+        assert!(r.is_empty() && w.is_empty(), "[] disables every rule");
+    }
+
+    #[test]
+    fn icon_file_paths_are_checked_and_resolved() {
+        let dir = std::env::temp_dir().join(format!("mt-icons-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.svg"), "<svg/>").unwrap();
+        let mut ui: Mapping = serde_yaml_ng::from_str("group_icons: [{name: a, match: x, icon: a.svg}, {name: b, match: x, icon: claude}]").unwrap();
+        absolutize(&mut ui, &dir);
+        let (r, w) = crate::config::capture_warnings(|| parse_rules(ui.get("group_icons").unwrap()));
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(r[0].icon, Icon::File(dir.join("a.svg")));
+        assert_eq!(r[1].icon, Icon::Builtin("claude".into()));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn builtin_icons_are_svg_and_themes_list_the_builtin_rules() {
+        for (name, bytes) in BUILTIN_ICONS {
+            let s = std::str::from_utf8(bytes).unwrap();
+            assert!(s.contains("<svg"), "{name}");
+        }
+        assert!(IconAssets.load("icons/claude.svg").unwrap().is_some());
+        assert!(IconAssets.load("icons/none.svg").unwrap().is_none());
+        assert!(IconAssets.load("../etc").unwrap().is_none());
+    }
+
+    #[test]
+    fn default_config_lists_the_builtin_rules() {
+        let c = crate::config::Config::default();
+        assert!(c.ui.show_group_icons);
+        let names: Vec<&str> = c.ui.group_icons.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["claude", "antigravity"]);
+        for r in &c.ui.group_icons {
+            let b = builtin_rule(&r.name).unwrap();
+            assert_eq!(r.icon, b.icon);
+            let t = |r: &IconRule| r.matchers.iter().map(|m| m.to_text()).collect::<Vec<_>>();
+            assert_eq!(t(r), t(&b), "themes/*.yaml and builtin_rule drifted for {}", r.name);
+        }
+    }
+
+    #[test]
+    fn procargs2_layout() {
+        let mut b = 3i32.to_ne_bytes().to_vec();
+        b.extend(b"/usr/bin/node\0\0\0");
+        b.extend(b"node\0/x/claude-code/cli.js\0--flag\0ENV=1\0");
+        assert_eq!(parse_procargs2(&b).unwrap(), ["node", "/x/claude-code/cli.js", "--flag"]);
+        assert!(parse_procargs2(&[1, 0]).is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn detects_a_foreground_process_started_under_an_agent_name() {
+        use std::os::unix::process::CommandExt;
+        let dir = std::env::temp_dir().join(format!("mt-agent-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let link = dir.join("claude");
+        let _ = std::fs::remove_file(&link);
+        // `sleep` under the agent's name, like a `claude` symlink on PATH (argv[0] = .../claude)
+        std::os::unix::fs::symlink("/bin/sleep", &link).unwrap();
+
+        // a real PTY, so tcgetpgrp works exactly as for a terminal pane
+        let (mut master, mut slave) = (0, 0);
+        // SAFETY: openpty fills both descriptors.
+        let rc = unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) };
+        assert_eq!(rc, 0);
+        let mut cmd = std::process::Command::new(&link);
+        cmd.arg("5");
+        // SAFETY (pre_exec): setsid + TIOCSCTTY make the slave the controlling terminal; the child
+        // is then the foreground process group of that PTY.
+        unsafe {
+            cmd.pre_exec(move || {
+                libc::setsid();
+                libc::ioctl(slave, libc::TIOCSCTTY as _, 0);
+                libc::dup2(slave, 0);
+                Ok(())
+            });
+        }
+        let mut child = cmd.spawn().unwrap();
+        // SAFETY: close our copy of the slave end
+        unsafe { libc::close(slave) };
+        let probe = Probe::new(master).unwrap();
+        let mut found = None;
+        for _ in 0..50 {
+            let procs = probe.scan();
+            if let Some(r) = first_match(&rules(), &procs) {
+                found = Some(r.name.clone());
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        // SAFETY: close the master
+        unsafe { libc::close(master) };
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(found.as_deref(), Some("claude"));
+    }
+}

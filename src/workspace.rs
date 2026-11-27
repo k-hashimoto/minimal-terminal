@@ -41,6 +41,24 @@ fn luminance(c: u32) -> f32 {
     (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32) / 255.0
 }
 
+/// Side of the square agent icon in a group row: the 12px label's line (4/3 * 12).
+const GROUP_ICON_PX: f32 = 16.0;
+
+/// The icon slot of a group row (empty when no agent runs there). Single-colour SVGs take
+/// the row's text colour; image files are drawn as they are.
+fn group_icon_slot(rule: Option<&crate::agent_icons::IconRule>) -> gpui_kit::Div {
+    use crate::agent_icons::Icon;
+    let slot = div().flex_none().size(px(GROUP_ICON_PX));
+    let Some(rule) = rule else { return slot };
+    match &rule.icon {
+        Icon::Builtin(n) => slot.child(gpui_kit::svg().size_full().path(format!("icons/{n}.svg"))),
+        Icon::File(p) if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) => {
+            slot.child(gpui_kit::svg().size_full().path(p.display().to_string()))
+        }
+        Icon::File(p) => slot.child(gpui_kit::img(p.clone()).size_full()),
+    }
+}
+
 /// Fixed status bar height (py_1 + text_xs line, no border).
 pub const STATUS_BAR_HEIGHT: f32 = 24.0;
 /// Border width around each pane (per side).
@@ -466,6 +484,7 @@ impl Workspace {
         this.tree.set_root(root);
         this.watch_tree(window, cx);
         this.watch_config(window, cx);
+        this.watch_agents(window, cx);
         this.watch_files(window, cx);
         this.watch_session(window, cx);
         this.watch_ipc(window, cx);
@@ -583,6 +602,70 @@ impl Workspace {
             }
         })
         .detach();
+    }
+
+    /// Poll the foreground process of every terminal pane (about once a second, off the UI
+    /// thread) so the sidebar can show which agent CLI runs in a group. Only while the group
+    /// list is visible and `ui.show_group_icons` is on.
+    fn watch_agents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                smol::Timer::after(std::time::Duration::from_secs(1)).await;
+                let probes = match this.update(cx, |this, cx| {
+                    if !this.sidebar || this.sidebar_mode != session::SidebarMode::Groups || !config::get().ui.show_group_icons {
+                        return Vec::new();
+                    }
+                    let mut v = Vec::new();
+                    for t in this.groups.iter().flat_map(|g| &g.tabs) {
+                        let mut leaves = Vec::new();
+                        t.root.leaves(&mut leaves);
+                        for l in leaves {
+                            if let Pane::Term(p) = l {
+                                v.extend(p.read(cx).probe.clone());
+                            }
+                        }
+                    }
+                    v
+                }) {
+                    Ok(v) => v,
+                    Err(_) => break,
+                };
+                if probes.is_empty() {
+                    continue;
+                }
+                let scanned = cx
+                    .background_executor()
+                    .spawn(async move { probes.into_iter().map(|p| { let r = p.scan(); (p, r) }).collect::<Vec<_>>() })
+                    .await;
+                let changed = scanned.into_iter().fold(false, |c, (p, r)| p.store(r) | c);
+                if changed && this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// The agent rule running in group `g`: terminal panes in priority order (the active
+    /// tab's active pane first), the first one with a match decides.
+    fn group_agent(&self, g: &Group, cx: &App) -> Option<&'static crate::agent_icons::IconRule> {
+        let mut panes = Vec::new();
+        let order = std::iter::once(g.active_tab).chain((0..g.tabs.len()).filter(|i| *i != g.active_tab));
+        for ti in order {
+            let Some(t) = g.tabs.get(ti) else { continue };
+            let mut leaves = Vec::new();
+            t.root.leaves(&mut leaves);
+            let active = t.active.id();
+            leaves.sort_by_key(|l| l.id() != active);
+            for l in leaves {
+                if let Pane::Term(p) = l {
+                    if let Some(pr) = &p.read(cx).probe {
+                        panes.push(pr.procs());
+                    }
+                }
+            }
+        }
+        crate::agent_icons::pick(&config::get().ui.group_icons, &panes)
     }
 
     /// Estimated pane area, used only to turn ratios into initial panel sizes.
@@ -2536,6 +2619,11 @@ impl Workspace {
             .child(seg_btn("Groups", session::SidebarMode::Groups))
             .child(seg_btn("Files", session::SidebarMode::Files));
         let can_delete = self.groups.len() > 1;
+        let icons_on = config::get().ui.show_group_icons;
+        let agents: Vec<Option<&'static crate::agent_icons::IconRule>> =
+            self.groups.iter().map(|g| if icons_on { self.group_agent(g, cx) } else { None }).collect();
+        // Reserve the icon slot in every row once any group shows one, so the names line up.
+        let any_icon = agents.iter().any(|a| a.is_some());
         let new_g = this.clone();
         let grab = this.clone();
         let items = self.groups.iter().enumerate().map(|(i, g)| {
@@ -2574,6 +2662,7 @@ impl Workspace {
                 .on_mouse_down(MouseButton::Right, move |_, window, cx| {
                     ren.update(cx, |this, cx| this.start_rename(i, window, cx));
                 })
+                .when(any_icon, |d| d.child(group_icon_slot(agents[i])))
                 .child(match editing {
                     Some(t) => div()
                         .flex_1()

@@ -102,7 +102,7 @@ theme:
 
 | 項目 | 反映 |
 |---|---|
-| `font.*`、`theme.*` (配色 / mode)、`ui.sidebar_width`、`window.opacity` (1.0 をまたがない変更)、`window.background_image` | 即時 |
+| `font.*`、`theme.*` (配色 / mode)、`ui.*` (サイドバー幅・グループアイコン)、`window.opacity` (1.0 をまたがない変更)、`window.background_image` | 即時 |
 | `terminal.shell` / `args` / `working_directory` / `env` / `scrollback` | 新しく開くタブ/ペインから |
 | `window.columns` / `rows`、`window.opacity` の 1.0 またぎ、`window.blur`、`startup` | 再起動が必要 (旧値を維持しステータスバーに通知) |
 

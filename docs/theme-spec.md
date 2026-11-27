@@ -19,7 +19,7 @@ font:
 初回起動 (既定パス) では config.yaml は `theme: dark.yaml` とコメントのみの最小内容で生成される (内容は `config.example.yaml`)。
 
 ## テーマファイル
-受け付けるセクション: `startup`(起動時レイアウト。docs/startup-spec.md) / `ui`(sidebar_width) / `font` / `window`(columns, rows, opacity, blur, background_image) / `terminal`(shell, args, working_directory, scrollback, env) / `theme`(mode, foreground, background, ansi.normal/bright)。省略した項目は下位の値になる。
+受け付けるセクション: `startup`(起動時レイアウト。docs/startup-spec.md) / `ui`(sidebar_width, show_group_icons, group_icons) / `font` / `window`(columns, rows, opacity, blur, background_image) / `terminal`(shell, args, working_directory, scrollback, env) / `theme`(mode, foreground, background, ansi.normal/bright)。省略した項目は下位の値になる。
 
 旧形式 (トップレベルに `mode` / `foreground` / `background` / `ansi` を直接書く) も引き続き使える。新形式の `theme:` セクションがあればそちらが優先。
 
