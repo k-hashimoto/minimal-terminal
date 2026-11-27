@@ -11,6 +11,9 @@ cargo build --release
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp target/release/minimal-terminal "$APP/Contents/MacOS/$NAME"
+# mt-edit must sit next to the app executable: the app puts that directory first in the
+# PATH of its shells so `mt-edit` / $EDITOR work.
+cp target/release/mt-edit "$APP/Contents/MacOS/mt-edit"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

@@ -78,9 +78,18 @@ Enter / Tab / Esc / Backspace / 矢印 / Home / End / Delete / PageUp / PageDown
 | `Tab` | タブ幅の空白 (または `\t`) を入力 (`editor.insert_spaces`) |
 | `Cmd+S` | 保存 |
 | マウスのドラッグ / ダブル / トリプルクリック | 範囲選択 / 単語 / 行 |
+| `Cmd+F` | 検索バーを開く (選択範囲が初期クエリ) |
+| `Cmd+Opt+F` | 置換欄つきで検索バーを開く |
+| `Cmd+G` / `Cmd+Shift+G` | 次 / 前の一致 |
+| `Enter` / `Shift+Enter` (検索欄) | 次 / 前の一致 |
+| `Enter` (置換欄) | 現在の一致を置換して次へ |
+| `Cmd+Opt+Enter` | すべて置換 (1 回の `Cmd+Z` で戻る) |
+| `Cmd+Opt+C` / `Cmd+Opt+R` / `Cmd+Opt+W` | 大文字小文字 / 正規表現 / 単語単位 の切り替え |
+| `Tab` (検索バー内) | 検索欄 ↔ 置換欄 |
+| `Esc` (検索バーが開いているとき) | 検索バーを閉じる |
 
 パス入力欄・確認ダイアログでは `Enter` (決定) / `Esc` (中止)。確認ダイアログの「保存せず閉じる」は `D` です。
 
-メニュー「Editor」から New Editor Tab / Split Editor Right / Split Editor Down / Save も実行できます。
+メニュー「Editor」から New Editor Tab / Split Editor Right / Split Editor Down / Save / Find… / Find and Replace… / Find Next / Find Previous も実行できます。
 
 メニュー「Terminal」からも Settings… / Reload Config / Toggle Sidebar / New Group / Next Group / Previous Group / Quit を実行できます。

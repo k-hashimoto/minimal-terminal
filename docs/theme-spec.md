@@ -65,4 +65,5 @@ mtime ポーリング (500ms) / Reload Config (Cmd+Shift+R) が config.yaml と�
 
 - `theme.editor.{line_number,current_line,selection,cursor}` (`#rrggbb`) を追加。dark/light の themes/*.yaml に値を持つ。`editor:` セクション (tab_width / insert_spaces / line_numbers / wrap / font) も設定プロファイルの一部として同じ合成ルール (埋め込み既定 < テーマ < config.yaml、キー単位マージ) に従う。
 - 旧形式テーマ (`theme.editor` なし) で、そのレイヤーが foreground/background を指定している場合、editor 色は前景/背景から導出する (`config::derive_editor_colors`)。指定が無ければ埋め込み既定を維持。
+- 段階2-b: `theme.editor.search_match` / `search_current` (検索の一致 / 現在の一致の背景) と `theme.editor.syntax.<カテゴリ>` (16 カテゴリ: keyword string escape comment function type number constant variable property operator punctuation tag attribute heading link) を追加。`editor.syntax_highlight` / `editor.syntax_max_bytes` も設定プロファイルの一部。合成は同じ (埋め込み既定 < テーマ < config.yaml、カテゴリ単位)。旧形式テーマ (そのレイヤーが foreground/background を指定し editor 色が無い) は search 色を前景/背景から導出し、syntax は背景の明るさで dark/light の組み込みパレット (`config::derive_syntax_colors`) を使う。
 - 仕様全体は `docs/editor-spec.md`。

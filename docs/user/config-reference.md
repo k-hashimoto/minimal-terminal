@@ -46,6 +46,13 @@
 | `editor.font.size` | 数値 (> 0) | 未指定 (`font.size`) | エディタのフォントサイズ | 即時 |
 | `editor.font.line_height` | 数値 (> 0) | 未指定 (`font.line_height`) | 行の高さ (倍率) | 即時 |
 
+| `editor.open_split` | `right` / `down` | `right` | `mt-edit` が呼び出し元ペインのどちらに分割してエディタを開くか。不正な値は警告して `right` | 即時 |
+| `editor.syntax_highlight` | 真偽値 | `true` | シンタックスハイライト (拡張子から言語を判定。対応言語は [editor.md](editor.md)) | 即時 |
+| `editor.syntax_max_bytes` | 整数 (> 0) | `1048576` | これ (バイト) を超えるバッファはハイライトしない。ステータスバーに通知 | 即時 |
+| `editor.set_editor_env` | 真偽値 | `false` | `true`: ターミナルペインのシェルに `EDITOR` / `VISUAL` = `mt-edit --wait` を設定 (`terminal.env` の明示値が優先) | 新規 |
+
+`mt-edit` 用に、ターミナルペインのシェルには常に `MINIMAL_TERMINAL_IPC` / `MINIMAL_TERMINAL_PANE` が設定され、`PATH` の先頭にアプリ実行ファイルのディレクトリが足されます (`terminal.env` の同名キーより優先)。詳しくは [editor.md](editor.md)。
+
 `editor.font.*` は項目ごとに、未指定ならターミナルの `font` と同じ値を使います。フォールバックフォント (`font.fallback`) は共通です。
 
 ## window
@@ -87,8 +94,11 @@
 | `theme.editor.current_line` | `"#rrggbb"` | `"#2a2d2e"` | エディタの現在行の背景色 | 即時 |
 | `theme.editor.selection` | `"#rrggbb"` | `"#264f78"` | エディタの選択範囲の背景色 | 即時 |
 | `theme.editor.cursor` | `"#rrggbb"` | `"#aeafad"` | エディタのカーソル色 | 即時 |
+| `theme.editor.search_match` | `"#rrggbb"` | `"#613214"` | 検索の一致の背景色 | 即時 |
+| `theme.editor.search_current` | `"#rrggbb"` | `"#9e6a03"` | 現在の一致の背景色 | 即時 |
+| `theme.editor.syntax.<カテゴリ>` | `"#rrggbb"` | カテゴリごと ([theme.md](theme.md)) | シンタックスハイライトの色。カテゴリ: `keyword` `string` `escape` `comment` `function` `type` `number` `constant` `variable` `property` `operator` `punctuation` `tag` `attribute` `heading` `link`。他のレイヤーにも色が無いカテゴリは前景色 | 即時 |
 
-`theme.editor.*` が未指定で、同じレイヤーで `foreground` / `background` だけを指定している場合 (旧形式のテーマなど) は、前景/背景から自動で導出されます。light テーマの既定は `#8c959f` / `#f6f8fa` / `#add6ff` / `#1f2328` です。
+`theme.editor.*` が未指定で、同じレイヤーで `foreground` / `background` だけを指定している場合 (旧形式のテーマなど) は、前景/背景から自動で導出されます。light テーマの既定は `#8c959f` / `#f6f8fa` / `#add6ff` / `#1f2328` (検索は `#fff0a8` / `#ffd04d`) です。`syntax` も同様で、旧形式のテーマでは背景の明るさに応じて組み込みの dark / light パレットが使われます。
 
 色は `#` + 16 進 6 桁で、YAML では引用符で囲んでください (`"#ffffff"`)。
 
@@ -106,11 +116,13 @@
 | `tabs[].active` | 真偽値 | 先頭 | グループ内で選択するタブ |
 | `tabs[].cwd` | 文字列 | `terminal.working_directory` | 作業ディレクトリ (存在する絶対パス。`~` 可) |
 | `tabs[].command` | 文字列 | なし | 単一ペインのタブで自動実行するコマンド |
+| `tabs[].editor` | 文字列 (パス) | なし | 単一ペインのタブをエディタペインにして、そのファイルを開く (`command` とは排他。`editor` が優先) |
 | `tabs[].layout` | マップ | 単一ペイン | 分割レイアウト (最大 16 ペイン) |
 | `layout.split` | `right` / `down` | `right` | `right` = 左右、`down` = 上下 |
 | `layout.ratio` | 数値 (0.1–0.9) | `0.5` | 最初の子の割合 (残りは等分) |
 | `layout.panes` | リスト | - | ペインまたは入れ子の split |
 | `pane.cwd` / `pane.command` / `pane.focus` | 文字列 / 文字列 / 真偽値 | - | ペインごとの作業ディレクトリ / 自動実行コマンド / 起動時フォーカス |
+| `pane.editor` | 文字列 (パス) | なし | このペインをエディタにして、そのファイルを開く (`command` とは排他。`editor` が優先) |
 
 ## 設定の合成ルール
 

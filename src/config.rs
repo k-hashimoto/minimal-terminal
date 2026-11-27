@@ -11,6 +11,7 @@
 //! warning with line/column; invalid single value => that item only falls back
 //! to its default + a warning; unknown keys => warning only.
 
+use crate::syntax::{Cat, CATS};
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -90,7 +91,32 @@ pub struct EditorColors {
     pub current_line: u32,
     pub selection: u32,
     pub cursor: u32,
+    /// Background of every search match / of the current one.
+    pub search_match: u32,
+    pub search_current: u32,
+    pub syntax: SyntaxColors,
 }
+
+/// `theme.editor.syntax.<category>`; `None` = draw in the foreground color.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SyntaxColors(pub [Option<u32>; CATS.len()]);
+
+impl SyntaxColors {
+    pub fn get(&self, c: Cat) -> Option<u32> {
+        self.0[c.index()]
+    }
+}
+
+/// Built-in palettes (same values as themes/dark.yaml and light.yaml, in `CATS` order):
+/// used to derive syntax colors for legacy themes that set only foreground/background.
+const DARK_SYNTAX: [u32; CATS.len()] = [
+    0x569cd6, 0xce9178, 0xd7ba7d, 0x6a9955, 0xdcdcaa, 0x4ec9b0, 0xb5cea8, 0x4fc1ff, 0x9cdcfe, 0x9cdcfe, 0xd4d4d4, 0x9b9b9b,
+    0x569cd6, 0x9cdcfe, 0x569cd6, 0x3794ff,
+];
+const LIGHT_SYNTAX: [u32; CATS.len()] = [
+    0xcf222e, 0x0a3069, 0x0550ae, 0x6e7781, 0x8250df, 0x953800, 0x0550ae, 0x0550ae, 0x24292f, 0x0550ae, 0xcf222e, 0x57606a,
+    0x116329, 0x0550ae, 0x0550ae, 0x0969da,
+];
 
 /// Font overrides of the editor; unset fields use the terminal's `font`.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -110,9 +136,26 @@ pub struct EditorConfig {
     /// Soft-wrap long lines.
     pub wrap: bool,
     pub font: EditorFont,
+    /// Where `mt-edit` puts a new editor relative to the calling pane.
+    pub open_split: OpenSplit,
+    /// Give pane shells `EDITOR` / `VISUAL` = `mt-edit --wait` (unless set in `terminal.env`).
+    pub set_editor_env: bool,
+    /// Syntax highlighting (tree-sitter) for files whose extension names a supported language.
+    pub syntax_highlight: bool,
+    /// Buffers larger than this many bytes are not highlighted.
+    pub syntax_max_bytes: usize,
+}
+
+/// `editor.open_split`: direction of the split `mt-edit` makes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenSplit {
+    Right,
+    Down,
 }
 
 pub const TAB_WIDTH_MAX: usize = 16;
+/// Upper bound accepted for `editor.syntax_max_bytes` (1 GiB).
+pub const SYNTAX_MAX_BYTES_LIMIT: usize = 1 << 30;
 
 /// Allowed sidebar width range (px); also used to clamp dragging.
 pub const SIDEBAR_WIDTH_MIN: f32 = 140.0;
@@ -160,6 +203,10 @@ fn blank() -> Config {
             line_numbers: true,
             wrap: false,
             font: EditorFont::default(),
+            open_split: OpenSplit::Right,
+            set_editor_env: false,
+            syntax_highlight: true,
+            syntax_max_bytes: 1_048_576,
         },
         window: WindowConfig {
             columns: 0,
@@ -180,7 +227,7 @@ fn blank() -> Config {
             foreground: 0,
             background: 0,
             ansi: [0; 16],
-            editor: EditorColors { line_number: 0, current_line: 0, selection: 0, cursor: 0 },
+            editor: derive_editor_colors(0, 0),
         },
         theme_source: None,
         startup: None,
@@ -668,7 +715,17 @@ fn read_ui(m: &Mapping, out: &mut UiConfig) {
 }
 
 fn read_editor(m: &Mapping, out: &mut EditorConfig) {
-    check_keys(m, "editor.", &["tab_width", "insert_spaces", "line_numbers", "wrap", "font"]);
+    check_keys(
+        m,
+        "editor.",
+        &["tab_width", "insert_spaces", "line_numbers", "wrap", "font", "open_split", "set_editor_env", "syntax_highlight", "syntax_max_bytes"],
+    );
+    if let Some(v) = field::<bool>(m, "editor", "syntax_highlight") {
+        out.syntax_highlight = v;
+    }
+    if let Some(v) = positive_usize(m, "editor", "syntax_max_bytes", SYNTAX_MAX_BYTES_LIMIT) {
+        out.syntax_max_bytes = v;
+    }
     if let Some(v) = positive_usize(m, "editor", "tab_width", TAB_WIDTH_MAX) {
         out.tab_width = v;
     }
@@ -680,6 +737,16 @@ fn read_editor(m: &Mapping, out: &mut EditorConfig) {
     }
     if let Some(v) = field::<bool>(m, "editor", "wrap") {
         out.wrap = v;
+    }
+    if let Some(v) = field::<bool>(m, "editor", "set_editor_env") {
+        out.set_editor_env = v;
+    }
+    if let Some(v) = field::<String>(m, "editor", "open_split") {
+        match v.as_str() {
+            "right" => out.open_split = OpenSplit::Right,
+            "down" => out.open_split = OpenSplit::Down,
+            other => warn(format!("invalid `editor.open_split`: `{other}` (expected right|down); using default")),
+        }
     }
     match m.get("font") {
         None | Some(Value::Null) => {}
@@ -1000,7 +1067,11 @@ fn read_editor_colors(m: &Mapping, sec: &str, out: &mut ThemeConfig) {
     let em = match m.get("editor") {
         None | Some(Value::Null) => None,
         Some(Value::Mapping(em)) => {
-            check_keys(em, &format!("{sec}.editor."), &["line_number", "current_line", "selection", "cursor"]);
+            check_keys(
+                em,
+                &format!("{sec}.editor."),
+                &["line_number", "current_line", "selection", "cursor", "search_match", "search_current", "syntax"],
+            );
             Some(em)
         }
         Some(_) => {
@@ -1022,6 +1093,30 @@ fn read_editor_colors(m: &Mapping, sec: &str, out: &mut ThemeConfig) {
     pick("current_line", &mut out.editor.current_line, d.current_line);
     pick("selection", &mut out.editor.selection, d.selection);
     pick("cursor", &mut out.editor.cursor, d.cursor);
+    pick("search_match", &mut out.editor.search_match, d.search_match);
+    pick("search_current", &mut out.editor.search_current, d.search_current);
+
+    // syntax: per category; a legacy layer that sets fg/bg gets the matching built-in palette.
+    let sm = match em.and_then(|em| em.get("syntax")) {
+        None | Some(Value::Null) => None,
+        Some(Value::Mapping(sm)) => {
+            let keys: Vec<&str> = CATS.iter().map(|c| c.key()).collect();
+            check_keys(sm, &format!("{sec}.syntax."), &keys);
+            Some(sm)
+        }
+        Some(_) => {
+            warn(format!("invalid `{sec}.syntax`: must be a mapping; using default"));
+            None
+        }
+    };
+    for c in CATS {
+        let i = c.index();
+        match sm.and_then(|sm| color_field(sm, &format!("{sec}.syntax"), c.key())) {
+            Some(v) => out.editor.syntax.0[i] = Some(v),
+            None if colors_changed => out.editor.syntax.0[i] = d.syntax.0[i],
+            None => {}
+        }
+    }
 }
 
 fn mix_rgb(a: u32, b: u32, t: f32) -> u32 {
@@ -1039,7 +1134,17 @@ pub fn derive_editor_colors(fg: u32, bg: u32) -> EditorColors {
         current_line: mix_rgb(bg, fg, 0.07),
         selection: mix_rgb(bg, 0x3b8eea, 0.4),
         cursor: fg,
+        search_match: mix_rgb(bg, 0xe5a50a, 0.3),
+        search_current: mix_rgb(bg, 0xe5a50a, 0.6),
+        syntax: derive_syntax_colors(bg),
     }
+}
+
+/// Built-in palette matching the background's lightness.
+pub fn derive_syntax_colors(bg: u32) -> SyntaxColors {
+    let lum = ((bg >> 16) & 0xff) * 299 + ((bg >> 8) & 0xff) * 587 + (bg & 0xff) * 114; // x1000, 0..255000
+    let p = if lum > 128_000 { &LIGHT_SYNTAX } else { &DARK_SYNTAX };
+    SyntaxColors(p.map(Some))
 }
 
 #[cfg(test)]
@@ -1121,7 +1226,10 @@ mod tests {
             let m = v.as_mapping().unwrap();
             for (sec, keys) in [
                 ("ui", &["sidebar_width"][..]),
-                ("editor", &["tab_width", "insert_spaces", "line_numbers", "wrap"]),
+                (
+                    "editor",
+                    &["tab_width", "insert_spaces", "line_numbers", "wrap", "open_split", "set_editor_env", "syntax_highlight", "syntax_max_bytes"],
+                ),
                 ("font", &["family", "fallback", "size", "line_height"]),
                 ("window", &["columns", "rows", "opacity", "blur"]),
                 ("terminal", &["working_directory", "scrollback", "env"]),
@@ -1133,8 +1241,12 @@ mod tests {
                 }
             }
             let ed = m["theme"]["editor"].as_mapping().unwrap_or_else(|| panic!("{name}: theme.editor"));
-            for k in ["line_number", "current_line", "selection", "cursor"] {
+            for k in ["line_number", "current_line", "selection", "cursor", "search_match", "search_current"] {
                 assert!(ed.contains_key(k), "{name}: theme.editor.{k}");
+            }
+            let sy = ed["syntax"].as_mapping().unwrap_or_else(|| panic!("{name}: theme.editor.syntax"));
+            for c in CATS {
+                assert!(sy.contains_key(c.key()), "{name}: theme.editor.syntax.{}", c.key());
             }
         }
         // light = dark except the colors
@@ -1380,10 +1492,9 @@ mod tests {
         assert_eq!(c.editor.font, EditorFont::default());
         // font unset => the terminal font
         assert_eq!(c.editor.resolved_font(&c.font), ("Menlo".to_string(), 11.0, 1.2));
-        assert_eq!(
-            c.theme.editor,
-            EditorColors { line_number: 0x858585, current_line: 0x2a2d2e, selection: 0x264f78, cursor: 0xaeafad }
-        );
+        let e = c.theme.editor;
+        assert_eq!((e.line_number, e.current_line, e.selection, e.cursor), (0x858585, 0x2a2d2e, 0x264f78, 0xaeafad));
+        assert_eq!((e.search_match, e.search_current), (0x613214, 0x9e6a03));
         let l = parse("theme: light\n", "t");
         assert_eq!(l.theme.editor.current_line, 0xf6f8fa);
         assert_eq!(l.theme.editor.cursor, 0x1f2328);
@@ -1415,6 +1526,30 @@ mod tests {
         // wrong container types
         assert_eq!(parse("editor: 5\n", "t").editor.tab_width, 4);
         assert_eq!(parse("editor:\n  font: 5\n", "t").editor.font, EditorFont::default());
+    }
+
+    #[test]
+    fn mt_edit_settings_default_parse_and_fall_back() {
+        let c = Config::default();
+        assert_eq!((c.editor.open_split, c.editor.set_editor_env), (OpenSplit::Right, false));
+        let c = parse("editor:\n  open_split: down\n  set_editor_env: true\n", "t");
+        assert_eq!((c.editor.open_split, c.editor.set_editor_env), (OpenSplit::Down, true));
+        // invalid values fall back per item
+        let c = parse("editor:\n  open_split: left\n  set_editor_env: maybe\n  wrap: true\n", "t");
+        assert_eq!((c.editor.open_split, c.editor.set_editor_env, c.editor.wrap), (OpenSplit::Right, false, true));
+        assert_eq!(parse("editor:\n  open_split: 3\n", "t").editor.open_split, OpenSplit::Right);
+    }
+
+    #[test]
+    fn mt_edit_settings_precedence_defaults_theme_config() {
+        let d = tmpdir("mtedit-prec");
+        std::fs::write(d.join("themes/t.yaml"), "editor:\n  open_split: down\n  set_editor_env: true\n").unwrap();
+        let c = parse_in("theme: t.yaml\n", &d);
+        assert_eq!((c.editor.open_split, c.editor.set_editor_env), (OpenSplit::Down, true));
+        // config.yaml wins key by key; the other key still comes from the theme
+        let c = parse_in("theme: t.yaml\neditor:\n  open_split: right\n", &d);
+        assert_eq!((c.editor.open_split, c.editor.set_editor_env), (OpenSplit::Right, true));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -1480,5 +1615,82 @@ mod tests {
         // invalid => legacy
         let c = parse_in("startup:\n  groups: []\n", &dir);
         assert!(c.startup.is_none());
+    }
+    // --- syntax / search colors and editor.syntax_* ---
+
+    fn yaml_syntax(name: &str, y: &str) -> Vec<(String, u32)> {
+        let v: Value = serde_yaml_ng::from_str(y).unwrap();
+        let sy = v["theme"]["editor"]["syntax"].as_mapping().unwrap_or_else(|| panic!("{name}: syntax"));
+        CATS.iter().map(|c| (c.key().to_string(), parse_color(sy[c.key()].as_str().unwrap()).unwrap())).collect()
+    }
+
+    #[test]
+    fn syntax_defaults_and_palettes_match_the_theme_files() {
+        let c = Config::default();
+        assert_eq!((c.editor.syntax_highlight, c.editor.syntax_max_bytes), (true, 1_048_576));
+        let dark: Vec<Option<u32>> = yaml_syntax("dark", DARK_THEME_YAML).into_iter().map(|(_, v)| Some(v)).collect();
+        let light: Vec<Option<u32>> = yaml_syntax("light", LIGHT_THEME_YAML).into_iter().map(|(_, v)| Some(v)).collect();
+        assert_eq!(c.theme.editor.syntax.0.to_vec(), dark);
+        assert_eq!(parse("theme: light\n", "t").theme.editor.syntax.0.to_vec(), light);
+        // the code palettes (used for legacy themes) never drift from the files
+        assert_eq!(derive_syntax_colors(0x1e1e1e).0.to_vec(), dark);
+        assert_eq!(derive_syntax_colors(0xffffff).0.to_vec(), light);
+        assert_eq!(c.theme.editor.syntax.get(Cat::Keyword), Some(0x569cd6));
+        assert_eq!(parse("theme: light\n", "t").theme.editor.search_current, 0xffd04d);
+    }
+
+    #[test]
+    fn syntax_section_overrides_per_category_and_falls_back() {
+        let c = parse(
+            "theme:\n  editor:\n    search_match: \"#010203\"\n    syntax:\n      keyword: \"#ff0000\"\n      string: red\n      bogus: \"#00ff00\"\n",
+            "t",
+        );
+        let e = c.theme.editor;
+        assert_eq!(e.syntax.get(Cat::Keyword), Some(0xff0000));
+        assert_eq!(e.syntax.get(Cat::String), Some(0xce9178)); // invalid => default
+        assert_eq!(e.syntax.get(Cat::Comment), Some(0x6a9955)); // unset => default
+        assert_eq!((e.search_match, e.search_current), (0x010203, 0x9e6a03));
+        // a non-mapping syntax is ignored
+        assert_eq!(parse("theme:\n  editor:\n    syntax: 5\n", "t").theme.editor.syntax.get(Cat::Keyword), Some(0x569cd6));
+    }
+
+    #[test]
+    fn legacy_themes_get_a_palette_matching_their_background() {
+        let d = tmpdir("syntax-legacy");
+        std::fs::write(d.join("themes/oldlight.yaml"), "mode: light\nforeground: \"#111111\"\nbackground: \"#f0f0f0\"\n").unwrap();
+        let c = parse_in("theme: oldlight.yaml\n", &d);
+        assert_eq!(c.theme.editor.syntax, derive_syntax_colors(0xf0f0f0));
+        assert_eq!(c.theme.editor.syntax.get(Cat::Keyword), Some(0xcf222e)); // light palette, not dark
+        std::fs::write(d.join("themes/olddark.yaml"), "foreground: \"#eeeeee\"\nbackground: \"#101010\"\n").unwrap();
+        let c = parse_in("theme: olddark.yaml\n", &d);
+        assert_eq!(c.theme.editor.syntax.get(Cat::Keyword), Some(0x569cd6));
+        // an explicit category wins over the derived palette
+        let c = parse_in("theme:\n  background: \"#ffffff\"\n  editor:\n    syntax:\n      keyword: \"#123456\"\n", &d);
+        assert_eq!(c.theme.editor.syntax.get(Cat::Keyword), Some(0x123456));
+        assert_eq!(c.theme.editor.syntax.get(Cat::String), Some(0x0a3069));
+        // theme file syntax is kept when config.yaml only overrides one category
+        std::fs::write(d.join("themes/t.yaml"), "theme:\n  editor:\n    syntax:\n      keyword: \"#aa0000\"\n      type: \"#00aa00\"\n").unwrap();
+        let c = parse_in("theme: t.yaml\n", &d);
+        assert_eq!((c.theme.editor.syntax.get(Cat::Keyword), c.theme.editor.syntax.get(Cat::Type)), (Some(0xaa0000), Some(0x00aa00)));
+        assert_eq!(c.theme.editor.syntax.get(Cat::String), Some(0xce9178)); // unset in the theme => embedded default
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn editor_syntax_settings_parse_and_fall_back() {
+        let c = parse("editor:\n  syntax_highlight: false\n  syntax_max_bytes: 2048\n", "t");
+        assert_eq!((c.editor.syntax_highlight, c.editor.syntax_max_bytes), (false, 2048));
+        let c = parse("editor:\n  syntax_highlight: maybe\n  syntax_max_bytes: 0\n", "t");
+        assert_eq!((c.editor.syntax_highlight, c.editor.syntax_max_bytes), (true, 1_048_576));
+        assert_eq!(parse("editor:\n  syntax_max_bytes: -5\n", "t").editor.syntax_max_bytes, 1_048_576);
+        assert_eq!(parse("editor:\n  syntax_max_bytes: \"big\"\n", "t").editor.syntax_max_bytes, 1_048_576);
+        // theme file < config.yaml
+        let d = tmpdir("syntax-prec");
+        std::fs::write(d.join("themes/t.yaml"), "editor:\n  syntax_highlight: false\n  syntax_max_bytes: 5000\n").unwrap();
+        let c = parse_in("theme: t.yaml\n", &d);
+        assert_eq!((c.editor.syntax_highlight, c.editor.syntax_max_bytes), (false, 5000));
+        let c = parse_in("theme: t.yaml\neditor:\n  syntax_highlight: true\n", &d);
+        assert_eq!((c.editor.syntax_highlight, c.editor.syntax_max_bytes), (true, 5000));
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

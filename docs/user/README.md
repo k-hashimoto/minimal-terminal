@@ -11,7 +11,7 @@ minimal-terminal の設定方法をまとめたドキュメントです。
 | [theme.md](theme.md) | テーマ (設定プロファイル) の作り方・切り替え方 |
 | [startup.md](startup.md) | 起動時のグループ / タブ / ペイン分割 / 自動実行コマンド |
 | [keybindings.md](keybindings.md) | キーバインド一覧 |
-| [editor.md](editor.md) | 組み込みエディタ (ペインとして開く・編集・保存・設定) |
+| [editor.md](editor.md) | 組み込みエディタ (ペインとして開く・シェルから `mt-edit`・`$EDITOR` 連携・編集・保存・設定) |
 
 ## 設定ファイルの場所
 
@@ -55,7 +55,7 @@ theme: dark.yaml    # themes/dark.yaml を使う
 - `window.blur`
 - `startup` (起動時のみ適用)
 
-`terminal.*` (shell / args / working_directory / env / scrollback) は、**新しく開くタブ / ペインから** 反映されます (既存のものは変わりません)。
+`terminal.*` (shell / args / working_directory / env / scrollback) と `editor.set_editor_env` は、**新しく開くタブ / ペインから** 反映されます (既存のものは変わりません)。
 
 全項目の反映タイミングは [config-reference.md](config-reference.md) を参照してください。
 

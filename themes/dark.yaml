@@ -23,6 +23,10 @@ editor:
   insert_spaces: true     # true: Tab key inserts spaces / false: inserts a tab character
   line_numbers: true      # show the line number gutter
   wrap: false             # true: soft-wrap long lines / false: horizontal scrolling
+  open_split: right       # right | down; where `mt-edit` (and $EDITOR) opens the editor next to the calling pane
+  set_editor_env: false   # true: shells in terminal panes get EDITOR/VISUAL="mt-edit --wait" (terminal.env wins)
+  syntax_highlight: true  # tree-sitter syntax highlighting (by file extension; see docs/user/editor.md for languages)
+  syntax_max_bytes: 1048576  # buffers larger than this are not highlighted (bytes)
   # font:                 # unset = same as the terminal font
   #   family: Menlo
   #   size: 11.0
@@ -62,6 +66,25 @@ theme:
     current_line: "#2a2d2e"
     selection: "#264f78"
     cursor: "#aeafad"
+    search_match: "#613214"     # background of every search match
+    search_current: "#9e6a03"   # background of the current search match
+    syntax:               # unset category => foreground color
+      keyword: "#569cd6"
+      string: "#ce9178"
+      escape: "#d7ba7d"
+      comment: "#6a9955"
+      function: "#dcdcaa"
+      type: "#4ec9b0"
+      number: "#b5cea8"
+      constant: "#4fc1ff"
+      variable: "#9cdcfe"
+      property: "#9cdcfe"
+      operator: "#d4d4d4"
+      punctuation: "#9b9b9b"
+      tag: "#569cd6"
+      attribute: "#9cdcfe"
+      heading: "#569cd6"
+      link: "#3794ff"
 
 # --- startup --- (applied at launch only; changes need a restart. See docs/startup-spec.md)
 # Omitted = one group "Group 1" with one tab / one pane. Commands are typed into the

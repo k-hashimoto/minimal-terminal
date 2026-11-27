@@ -51,6 +51,10 @@ pub enum SplitDir {
 pub struct PaneSpec {
     pub cwd: Option<PathBuf>,
     pub command: Option<String>,
+    /// Open this file in an editor pane instead of a terminal (`~` expanded; a
+    /// relative path is resolved against `terminal.working_directory` when the
+    /// pane is built). Exclusive with `command`.
+    pub editor: Option<PathBuf>,
     pub focus: bool,
 }
 
@@ -106,7 +110,7 @@ impl Layout {
 fn default_tab() -> TabSpec {
     TabSpec {
         title: None,
-        layout: Layout::Pane(PaneSpec { cwd: None, command: None, focus: false }),
+        layout: Layout::Pane(PaneSpec { cwd: None, command: None, editor: None, focus: false }),
     }
 }
 
@@ -230,29 +234,43 @@ fn read_group(m: &Mapping, i: usize) -> Option<GroupSpec> {
 }
 
 fn read_tab(m: &Mapping, path: &str) -> TabSpec {
-    check_keys(m, &format!("{path}."), &["title", "active", "cwd", "command", "layout"]);
+    check_keys(m, &format!("{path}."), &["title", "active", "cwd", "command", "editor", "layout"]);
     let title = name(m, path, "title");
     let tab_cwd = read_cwd(m, path);
     let mut budget = MAX_PANES_PER_TAB;
+    let single = |cwd: Option<PathBuf>| {
+        let (command, editor) = command_or_editor(m, path);
+        Layout::Pane(PaneSpec { cwd, command, editor, focus: false })
+    };
     let layout = match m.get("layout") {
-        None | Some(Value::Null) => Layout::Pane(PaneSpec {
-            cwd: tab_cwd,
-            command: text(m, path, "command"),
-            focus: false,
-        }),
+        None | Some(Value::Null) => single(tab_cwd),
         Some(Value::Mapping(lm)) => {
-            if m.get("command").is_some_and(|v| !v.is_null()) {
-                warn(format!("`{path}.command` is ignored when `layout` is given (put `command` on a pane)"));
+            for k in ["command", "editor"] {
+                if m.get(k).is_some_and(|v| !v.is_null()) {
+                    warn(format!("`{path}.{k}` is ignored when `layout` is given (put `{k}` on a pane)"));
+                }
             }
             read_layout(lm, &format!("{path}.layout"), &tab_cwd, &mut budget)
-                .unwrap_or_else(|| Layout::Pane(PaneSpec { cwd: tab_cwd.clone(), command: None, focus: false }))
+                .unwrap_or_else(|| Layout::Pane(PaneSpec { cwd: tab_cwd.clone(), command: None, editor: None, focus: false }))
         }
         Some(_) => {
             warn(format!("invalid `{path}.layout`: must be a mapping; using a single pane"));
-            Layout::Pane(PaneSpec { cwd: tab_cwd, command: text(m, path, "command"), focus: false })
+            single(tab_cwd)
         }
     };
     TabSpec { title, layout }
+}
+
+/// `command` and `editor` of one pane. They are exclusive: with both, `editor`
+/// wins and `command` is ignored (warning).
+fn command_or_editor(m: &Mapping, path: &str) -> (Option<String>, Option<PathBuf>) {
+    let command = text(m, path, "command");
+    let editor = text(m, path, "editor").map(|s| expand_tilde(s.trim()));
+    if command.is_some() && editor.is_some() {
+        warn(format!("`{path}` has both `command` and `editor`; `command` is ignored (editor wins)"));
+        return (None, editor);
+    }
+    (command, editor)
 }
 
 fn read_cwd(m: &Mapping, path: &str) -> Option<PathBuf> {
@@ -272,14 +290,16 @@ fn read_cwd(m: &Mapping, path: &str) -> Option<PathBuf> {
 /// `budget` = panes still allowed in this tab; panes beyond it are dropped.
 fn read_layout(m: &Mapping, path: &str, inherit_cwd: &Option<PathBuf>, budget: &mut usize) -> Option<Layout> {
     if !m.contains_key("split") && !m.contains_key("panes") {
-        check_keys(m, &format!("{path}."), &["cwd", "command", "focus"]);
+        check_keys(m, &format!("{path}."), &["cwd", "command", "editor", "focus"]);
         if *budget == 0 {
             return None;
         }
         *budget -= 1;
+        let (command, editor) = command_or_editor(m, path);
         return Some(Layout::Pane(PaneSpec {
             cwd: read_cwd(m, path).or_else(|| inherit_cwd.clone()),
-            command: text(m, path, "command"),
+            command,
+            editor,
             focus: flag(m, path, "focus"),
         }));
     }
@@ -352,7 +372,7 @@ mod tests {
     }
 
     fn pane(cmd: Option<&str>) -> Layout {
-        Layout::Pane(PaneSpec { cwd: None, command: cmd.map(Into::into), focus: false })
+        Layout::Pane(PaneSpec { cwd: None, command: cmd.map(Into::into), editor: None, focus: false })
     }
 
     #[test]
@@ -468,6 +488,68 @@ mod tests {
         let cwd = |l: &Layout| match l { Layout::Pane(p) => p.cwd.clone(), _ => None };
         assert_eq!(cwd(&children[0]), Some(PathBuf::from("/tmp")));
         assert_eq!(cwd(&children[1]), Some(PathBuf::from("/")));
+    }
+
+    fn editor_pane(p: &str) -> Layout {
+        Layout::Pane(PaneSpec { cwd: None, command: None, editor: Some(PathBuf::from(p)), focus: false })
+    }
+
+    #[test]
+    fn tab_editor_is_a_single_editor_pane() {
+        let s = parse("startup: {groups: [{tabs: [{editor: /etc/hosts}, {title: n, editor: notes.md}]}]}").unwrap();
+        let t = &s.groups[0].tabs;
+        assert_eq!(t[0].layout, editor_pane("/etc/hosts"));
+        assert_eq!(t[0].title, None, "title unset => the editor's file name is shown dynamically");
+        assert_eq!(t[1].layout, editor_pane("notes.md"), "relative paths stay relative until the pane is built");
+        assert_eq!(t[1].title.as_deref(), Some("n"));
+    }
+
+    #[test]
+    fn editor_expands_tilde() {
+        let s = parse("startup: {groups: [{tabs: [{editor: ~/a.txt}]}]}").unwrap();
+        let Layout::Pane(p) = &s.groups[0].tabs[0].layout else { panic!() };
+        match crate::config::home() {
+            Some(h) => assert_eq!(p.editor, Some(h.join("a.txt"))),
+            None => assert!(p.editor.is_some()),
+        }
+    }
+
+    #[test]
+    fn editor_in_layout_panes() {
+        let s = parse(
+            "startup:\n  groups:\n    - tabs:\n        - layout:\n            split: right\n            panes:\n              - {editor: /a/b.rs, focus: true}\n              - {command: ls}\n",
+        )
+        .unwrap();
+        let Layout::Split { children, .. } = &s.groups[0].tabs[0].layout else { panic!() };
+        assert_eq!(children[0], Layout::Pane(PaneSpec { cwd: None, command: None, editor: Some("/a/b.rs".into()), focus: true }));
+        assert_eq!(children[1], pane(Some("ls")));
+        assert_eq!(s.groups[0].tabs[0].layout.focus_index(), 0);
+    }
+
+    #[test]
+    fn editor_wins_over_command() {
+        let s = parse("startup: {groups: [{tabs: [{editor: /x, command: vim}]}]}").unwrap();
+        assert_eq!(s.groups[0].tabs[0].layout, editor_pane("/x"));
+        let s = parse("startup: {groups: [{tabs: [{layout: {split: down, panes: [{editor: /y, command: vim}, {}]}}]}]}").unwrap();
+        let Layout::Split { children, .. } = &s.groups[0].tabs[0].layout else { panic!() };
+        assert_eq!(children[0], editor_pane("/y"));
+    }
+
+    #[test]
+    fn tab_editor_and_command_are_ignored_with_layout() {
+        let s = parse("startup: {groups: [{tabs: [{editor: /x, command: c, layout: {split: right, panes: [{}, {}]}}]}]}").unwrap();
+        assert_eq!(s.groups[0].tabs[0].layout.pane_count(), 2);
+        let Layout::Split { children, .. } = &s.groups[0].tabs[0].layout else { panic!() };
+        assert_eq!(children[0], pane(None));
+    }
+
+    #[test]
+    fn invalid_editor_values_are_ignored() {
+        let s = parse("startup: {groups: [{tabs: [{editor: 5, command: ls}, {editor: \"  \"}, {editor: [a]}]}]}").unwrap();
+        let t = &s.groups[0].tabs;
+        assert_eq!(t[0].layout, pane(Some("ls")));
+        assert_eq!(t[1].layout, pane(None));
+        assert_eq!(t[2].layout, pane(None));
     }
 
     #[test]

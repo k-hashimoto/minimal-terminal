@@ -88,11 +88,41 @@ theme:
 
 ## エディタの配色
 
-組み込みエディタ ([editor.md](editor.md)) の色は、`theme:` セクション内の `editor:` で指定します (`line_number` 行番号 / `current_line` 現在行の背景 / `selection` 選択範囲 / `cursor` カーソル)。dark / light には値が入っています。これらを持たない旧形式のテーマは、前景色と背景色から自動導出されます。エディタの設定項目 (`editor:` セクション: `tab_width` など) もテーマごとに持てます。
+組み込みエディタ ([editor.md](editor.md)) の色は、`theme:` セクション内の `editor:` で指定します (`line_number` 行番号 / `current_line` 現在行の背景 / `selection` 選択範囲 / `cursor` カーソル / `search_match` 検索の一致の背景 / `search_current` 現在の一致の背景 / `syntax` シンタックスハイライト)。dark / light には値が入っています。これらを持たない旧形式のテーマは、前景色と背景色から自動導出されます。エディタの設定項目 (`editor:` セクション: `tab_width` など) もテーマごとに持てます。
 
 ```yaml
 theme:
   editor:
     selection: "#264f78"
     cursor: "#aeafad"
+    search_match: "#613214"
+    search_current: "#9e6a03"
+    syntax:
+      keyword: "#569cd6"
+      comment: "#6a9955"
 ```
+
+### シンタックスの色
+
+`theme.editor.syntax.<カテゴリ>` に `"#rrggbb"` で指定します。config.yaml やテーマで一部のカテゴリだけ書いても、他のカテゴリは (テーマ → 埋め込み既定の順に) 引き継がれます。どこにも色が無いカテゴリは前景色で表示されます。言語ごとのトークンは、各 grammar のハイライト定義の名前 (`@keyword.control` など) をこの表のカテゴリへ割り当てています。
+
+| キー (`theme.editor.syntax.<キー>`) | 対象 | dark 既定 | light 既定 |
+|---|---|---|---|
+| `keyword` | キーワード (`fn` `if` `class` …) | `"#569cd6"` | `"#cf222e"` |
+| `string` | 文字列・文字リテラル | `"#ce9178"` | `"#0a3069"` |
+| `escape` | 文字列内のエスケープ (`\n` など) | `"#d7ba7d"` | `"#0550ae"` |
+| `comment` | コメント | `"#6a9955"` | `"#6e7781"` |
+| `function` | 関数・メソッド・マクロ名 | `"#dcdcaa"` | `"#8250df"` |
+| `type` | 型・クラス・名前空間 | `"#4ec9b0"` | `"#953800"` |
+| `number` | 数値リテラル | `"#b5cea8"` | `"#0550ae"` |
+| `constant` | 定数・`true`/`false`/`null` など | `"#4fc1ff"` | `"#0550ae"` |
+| `variable` | 変数・引数 | `"#9cdcfe"` | `"#24292f"` |
+| `property` | プロパティ・フィールド・JSON/YAML のキー | `"#9cdcfe"` | `"#0550ae"` |
+| `operator` | 演算子 | `"#d4d4d4"` | `"#cf222e"` |
+| `punctuation` | 括弧・区切り記号 | `"#9b9b9b"` | `"#57606a"` |
+| `tag` | HTML/JSX のタグ名 | `"#569cd6"` | `"#116329"` |
+| `attribute` | 属性名・Rust の `#[...]` など | `"#9cdcfe"` | `"#0550ae"` |
+| `heading` | Markdown の見出し | `"#569cd6"` | `"#0550ae"` |
+| `link` | リンク・URL | `"#3794ff"` | `"#0969da"` |
+
+旧形式のテーマ (`theme.editor` を持たず foreground/background だけを指定) は、背景の明るさで上の dark / light どちらかのパレットが使われます。

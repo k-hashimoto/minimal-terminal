@@ -85,11 +85,33 @@
 ## ビルトインエディタ (仕様: `docs/editor-spec.md`)
 - [x] 段階1: エディタをペインの一種類に (`Pane` enum、`src/buffer.rs` / `editor.rs` / `prompt.rs`)。新規エディタタブ `Cmd+Shift+E` / 右 `Cmd+Opt+E` / 下 `Cmd+Opt+Shift+E` (メニュー「Editor」)、パス入力ミニプロンプト (~展開・IME・Esc中止・新規ファイル・無題)、表示/移動/選択/入力/Undo-Redo/クリップボード/行番号/現在行/スクロール/折り返し、保存 `Cmd+S` (無題は保存先確認)、UTF-8のみ・LF/CRLF/BOM保持、未保存 `●` 表示、未保存のままペイン/タブ/グループ/アプリを閉じる際の確認ダイアログ、`editor:` 設定と `theme.editor` 配色、docs/user/editor.md (起動時自動生成の対象に追加)
 - [ ] 段階1の GUI/IME 実機確認 (描画・IME候補位置・ドラッグ選択端スクロール・折り返し・メニュー・閉じるボタンの確認ダイアログ)
-- [ ] 段階2: 検索 `Cmd+F` / 置換
-- [ ] 段階2: シンタックスハイライト (tree-sitter、`theme.editor.syntax.*`)
-- [ ] 段階2: シェルから開く `mt-edit` ヘルパー + IPC (Unixソケット、`--wait`)
-- [ ] 段階2: `$EDITOR` 連携 (`mt-edit --wait` を環境に設定)
+- [x] 段階2-a: シェルから開く `mt-edit` (第2バイナリ `src/bin/mt-edit.rs`、Unixソケット `ipc-<pid>.sock` 0600/親0700、`MINIMAL_TERMINAL_IPC` / `MINIMAL_TERMINAL_PANE`、`PATH` 先頭にアプリ実行ファイルのディレクトリ、呼び出し元ペインの隣に分割 (`editor.open_split`)、`+行`、`--wait`、既に開いていればフォーカス)
+- [x] 段階2-a: `$EDITOR` 連携 (`editor.set_editor_env`、`EDITOR`/`VISUAL` = `mt-edit --wait`、`terminal.env` 優先)
+- [x] 段階2-a: `startup:` のペイン/タブ定義で `editor: <path>` (`command` と排他、`~` 展開、相対は `terminal.working_directory` 基準)
+- [ ] 段階2-a の実機確認 (実シェルでの PATH/EDITOR、`git commit`、分割表示、`--wait` 中にペインを閉じる、Finder 起動の `.app`、startup の `editor:`)
+- [x] 段階2-b: 検索 `Cmd+F` / 置換 (インライン検索バー、`Cmd+Opt+F` 置換、`Cmd+G`/`Cmd+Shift+G`、大文字小文字/正規表現(`$1`)/単語、一致ハイライト・`3/12`・1000+ 上限、置換/すべて置換は undo 1 グループ。`src/search.rs`、仕様 `docs/editor-spec.md`)
+- [x] 段階2-b: シンタックスハイライト (tree-sitter 0.27 の増分パース、17 言語、`theme.editor.syntax.<カテゴリ>`、`editor.syntax_highlight` / `syntax_max_bytes` で 1MB 超は自動無効。`src/syntax.rs`)
+- [ ] 段階2-b の GUI/IME 実機確認 (検索バーの見た目・IME・ボタン・キーが届くか・ハイライト色・大きなファイルでの体感)
 - [ ] 段階2: ファイルのドロップで開く
-- [ ] 段階2: `startup:` のペイン定義で `editor: <path>` を指定
 - [ ] 段階2: 複数カーソル / LSP
-- [ ] 段階2以降の細目: 外部変更の検知、Shift+Tab・複数行インデント、自動インデント、`Cmd+Shift+S` 名前を付けて保存、保存の原子化、大きなファイルの上限、`unicode-width` による幅判定の改善 (エディタも `char_cols` を共用)
+
+## エディタ: 細かい改善 (バックログ)
+- [ ] シンタックス: SQL 対応 (`tree-sitter-sequel` はバイナリ +約 13MB のため見送り。軽量な grammar か feature 化を検討)
+- [ ] シンタックス: Markdown の行内要素 (強調/リンク/コード、`tree-sitter-md` の inline grammar)・HTML 内 CSS/JS の入れ子 (injections)・shebang による言語判定・`.h` の C/C++ 判別
+- [ ] シンタックス: Rust の演算子/数値の分類 (上流クエリは数値を `constant.builtin` にし `+` などは無色)、tree-sitter のパースを別スレッドに逃がす・編集直後の再パースが重い大きなファイルの扱い、1MB 超の可視範囲のみのハイライト
+- [ ] シンタックス: 追加言語 (PHP / Kotlin / Swift / Lua / Zig / Dockerfile など) と、ユーザー定義の拡張子→言語マップ
+- [ ] 検索: 編集のたびの全文コピー (巨大バッファで重い) を rope 直接検索に、検索履歴 (↑↓)・検索欄内の範囲選択/コピー、選択範囲内だけの置換、一致数の上限設定、バー幅が狭いときの折り返し
+- [ ] 検索: 複数ファイル検索 / 置換、`Cmd+E` で選択範囲を検索語に、`Cmd+D` (複数カーソルと併せて)
+- [ ] 外部でのファイル変更の検知 (再読み込み / 競合警告)
+- [ ] Shift+Tab・複数行のインデント / インデント解除
+- [ ] 自動インデント
+- [ ] `Cmd+Shift+S` 名前を付けて保存
+- [ ] 保存の原子化 (一時ファイル + rename)
+- [ ] 大きなファイルの上限 / 遅延読み込み
+- [ ] `unicode-width` による幅判定の改善 (エディタも `char_cols` を共用)
+- [ ] `Cmd+Z` 後の未保存表示の細分化
+- [ ] エディタ状態の startup 復元
+- [ ] ファイルツリー
+- [ ] ファイルドロップ
+- [ ] 複数カーソル (`Cmd+クリック` / `Cmd+D`)
+- [ ] LSP (診断・補完・定義ジャンプ)

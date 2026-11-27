@@ -27,6 +27,12 @@ impl LineInput {
         self.chars[self.caret..].iter().collect()
     }
 
+    /// Replace the whole text; the caret goes to the end.
+    pub fn set(&mut self, s: &str) {
+        self.chars = s.chars().filter(|c| !c.is_control()).collect();
+        self.caret = self.chars.len();
+    }
+
     #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.chars.is_empty()

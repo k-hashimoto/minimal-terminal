@@ -13,6 +13,7 @@ startup:
           active: true         # グループ内で選択するタブ (省略時は先頭)
           cwd: ~/proj          # 省略時 terminal.working_directory
           command: nvim        # 単一ペインのタブ: そのペインで実行
+        - editor: ~/notes/todo.md   # 単一ペインのタブをエディタペインに (command と排他)
         - title: work
           cwd: ~/proj          # layout 内で cwd 未指定のペインに継承
           layout:
@@ -24,11 +25,20 @@ startup:
                 panes:
                   - { command: "cargo watch -x test" }
                   - { cwd: ~/proj/docs, focus: true }
+                  - { editor: ./README.md }
 ```
-- **ペイン** = `{ cwd, command, focus }` (すべて任意)。`focus: true` のペインが起動時のフォーカス (複数なら最初。無ければ最初のペイン)。
+- **ペイン** = `{ cwd, command, editor, focus }` (すべて任意)。`focus: true` のペインが起動時のフォーカス (複数なら最初。無ければ最初のペイン)。
 - **split** = `{ split, ratio, panes }`。`ratio` は最初の子が占める割合で、残りの子は残りを等分する (例: 3 ペイン ratio 0.4 → 40/30/30)。
 - tabs 直下の `command` / `cwd` は単一ペインのタブ用。`layout` と `command` を併記した場合は `command` を無視して警告 (コマンドはペイン側に書く)。
 - `title` / `name` は最大 40 文字に切り詰め。
+
+## エディタペイン (`editor: <path>`)
+- ペイン定義 (`layout.panes[]`) とタブ定義 (単一ペインのタブ) に `editor: <path>` を書くと、そのペインはターミナルでなく `EditorPane` で起動する (`PaneSpec.editor`)。
+- **`command` と排他**: 併記は警告して `editor` を優先、`command` を無視する。タブ直下の `editor` も `command` 同様 `layout` 併記時は無視 (警告)。エディタペインでは `cwd` は使わない。
+- **パス規則**: `~` は設定読み込み時に展開。相対パスは **`terminal.working_directory` (既定 `~`) 基準**で、ペイン生成時 (`prompt::default_base()`) に絶対化する。定義元ファイル (config / テーマ) のディレクトリ基準にはしない (テーマは別ディレクトリから合成されるため、ターミナルのパス規則と揃える)。
+- 存在しないパスは新規ファイル (空バッファ)。ディレクトリ・UTF-8 でない場合は `editor::load` が失敗するので、stderr に警告して**ターミナルペインにフォールバック**する (起動を止めない)。
+- タブの `title` が未指定なら固定タイトルは付けず、動的タイトル = エディタのファイル名 (未保存は `● ` 付き。1 ペインの単純なタブでも、`layout` のアクティブペインがエディタでも同じ)。
+- 起動時のみ適用 (他の `startup` と同じ)。
 
 ## 仕様の調整点 (推奨スキーマとの差)
 - `active` を groups/tabs の複数に書いた場合は最初のものを採用 (警告)。
@@ -60,7 +70,10 @@ startup:
 | `ratio` が数値でない | 警告して 0.5 |
 | `ratio` が 0.1–0.9 の範囲外 | 警告してクランプ |
 | `cwd` が存在する絶対パス (`~` 展開可) でない | 警告して既定 (`terminal.working_directory`) |
+| `command` と `editor` が同じペイン/タブにある | 警告して `editor` 優先 |
+| `editor` が文字列でない | 警告して無視 |
+| `editor` のファイルが開けない | stderr に警告してターミナルペイン |
 | 上限超過: グループ 20 / グループあたりタブ 20 / タブあたりペイン 16 | 警告して超過分を切り捨て |
 
 ## 実装
-`src/startup.rs` (パース・検証・木、単体テスト付き) → `Config.startup` → `Workspace::build_startup` (起動時のみ)。`TerminalPane::new(cwd, command)`。
+`src/startup.rs` (パース・検証・木、単体テスト付き) → `Config.startup` → `Workspace::build_startup` (起動時のみ)。`TerminalPane::new(cwd, command)` / `Workspace::startup_editor` (エディタペイン)。

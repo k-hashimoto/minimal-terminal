@@ -11,10 +11,12 @@ use gpui_kit::{
     Bounds, ElementInputHandler, EntityInputHandler, MouseMoveEvent, MouseUpEvent, Pixels,
     UTF16Selection,
 };
-use std::{ops::Range, path::PathBuf};
+use std::{cell::Cell, collections::HashMap, ops::Range, path::PathBuf, rc::Rc};
 
 use crate::config;
 use crate::editor::{self, EditorPane};
+use crate::ipc::{self, Incoming};
+use crate::ipc_proto::{canon_key, Reply};
 use crate::prompt::{self, LineInput};
 use crate::startup::{Layout, SplitDir};
 use crate::terminal::{bg_alpha, hsla, PaneEvent, TerminalPane};
@@ -109,6 +111,10 @@ pub fn bind_keys(cx: &mut App) {
                 MenuItem::action("Split Editor Right", SplitEditorRight),
                 MenuItem::action("Split Editor Down", SplitEditorDown),
                 MenuItem::action("Save", editor::Save),
+                MenuItem::action("Find…", editor::Find),
+                MenuItem::action("Find and Replace…", editor::FindReplace),
+                MenuItem::action("Find Next", editor::FindNext),
+                MenuItem::action("Find Previous", editor::FindPrev),
             ],
         },
     ]);
@@ -352,6 +358,12 @@ const PROMPT_TOP: f32 = TITLEBAR_INSET + 10.0;
 /// Approximate advance of one prompt text column (for the IME candidate window).
 const PROMPT_COL_PX: f32 = 7.0;
 
+/// A `mt-edit --wait` request: answers `closed` once every editor pane it opened is closed.
+struct WaitGroup {
+    left: Cell<usize>,
+    reply: smol::channel::Sender<Reply>,
+}
+
 pub struct Workspace {
     groups: Vec<Group>,
     cur: usize,
@@ -373,6 +385,8 @@ pub struct Workspace {
     /// Transient status-bar message (generation, text), e.g. reload result.
     notice: Option<(u64, String)>,
     notice_gen: u64,
+    /// Pending `mt-edit --wait` requests by the editor pane they wait for.
+    waiters: HashMap<EntityId, Vec<Rc<WaitGroup>>>,
 }
 
 impl Workspace {
@@ -397,12 +411,14 @@ impl Workspace {
             force_quit: false,
             notice: None,
             notice_gen: 0,
+            waiters: HashMap::new(),
         };
         match startup {
             Some(s) => this.build_startup(&s, window, cx),
             None => this.new_tab(window, cx),
         }
         this.watch_config(window, cx);
+        this.watch_ipc(window, cx);
         // The red close button goes through the same unsaved-changes check as Cmd+Q.
         let me = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
@@ -539,7 +555,10 @@ impl Workspace {
     ) -> Node {
         match l {
             Layout::Pane(p) => {
-                let pane = Pane::Term(self.new_pane(window, cx, p.cwd.clone(), p.command.clone()));
+                let pane = match p.editor.as_ref().and_then(|e| self.startup_editor(e, window, cx)) {
+                    Some(editor) => editor,
+                    None => Pane::Term(self.new_pane(window, cx, p.cwd.clone(), p.command.clone())),
+                };
                 panes.push(pane.clone());
                 Node::Leaf(pane)
             }
@@ -562,6 +581,19 @@ impl Workspace {
                     })
                     .collect();
                 Node::Split { axis, state: cx.new(|_| ResizableState::default()), children: kids, init }
+            }
+        }
+    }
+
+    /// Editor pane for a startup `editor:` path (relative paths use
+    /// `terminal.working_directory`). On failure the pane falls back to a terminal.
+    fn startup_editor(&mut self, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) -> Option<Pane> {
+        let path = if path.is_absolute() { path.to_path_buf() } else { prompt::default_base().join(path) };
+        match editor::load(Some(&path)) {
+            Ok(buf) => Some(self.new_editor_pane(buf, Some(path), window, cx)),
+            Err(e) => {
+                eprintln!("minimal-terminal: startup: cannot open editor file: {e}; opening a terminal instead");
+                None
             }
         }
     }
@@ -672,6 +704,24 @@ impl Workspace {
             return;
         };
         let active = tab.active.id();
+        self.split_in_tab(active, axis, new, state, window, cx);
+    }
+
+    /// Split the leaf `target` of the current tab; the new pane becomes active.
+    fn split_in_tab(
+        &mut self,
+        target: EntityId,
+        axis: Axis,
+        new: Pane,
+        state: Entity<ResizableState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let g = self.group_mut();
+        let Some(tab) = g.tabs.get_mut(g.active_tab) else {
+            return;
+        };
+        let active = target;
         if tab.root.split(active, axis, &new, &state) {
             tab.active = new;
         }
@@ -680,6 +730,7 @@ impl Workspace {
     }
 
     fn close_pane(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        self.release_waiters(&[id]);
         let Some((gi, ti)) = self
             .groups
             .iter()
@@ -706,6 +757,7 @@ impl Workspace {
                     // The group lost its last pane: drop it (quit if it was the only one).
                     self.remove_group_entry(gi, cx);
                     if self.groups.is_empty() {
+                        ipc::cleanup();
                         cx.quit();
                         return;
                     }
@@ -732,6 +784,7 @@ impl Workspace {
 
     /// Close the tab containing `pane` (all of its panes).
     fn close_tab(&mut self, pane: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        self.release_waiters(&self.leaves_of(&Closing::Tab(pane)).iter().map(Pane::id).collect::<Vec<_>>());
         let Some((gi, ti)) = self
             .groups
             .iter()
@@ -745,6 +798,7 @@ impl Workspace {
         if g.tabs.is_empty() {
             self.remove_group_entry(gi, cx);
             if self.groups.is_empty() {
+                ipc::cleanup();
                 cx.quit();
                 return;
             }
@@ -968,6 +1022,7 @@ impl Workspace {
             Closing::Group(ix) => self.delete_group(ix, window, cx),
             Closing::Quit => {
                 self.force_quit = true;
+                ipc::cleanup();
                 cx.quit();
             }
         }
@@ -1199,6 +1254,114 @@ impl Workspace {
         Some(backdrop.child(boxed).into_any_element())
     }
 
+    // ---- mt-edit (IPC) ------------------------------------------------
+
+    /// Serve requests from `mt-edit` (validated by the socket server thread).
+    fn watch_ipc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rx) = ipc::take_receiver() else { return };
+        cx.spawn_in(window, async move |this, cx| {
+            while let Ok(inc) = rx.recv().await {
+                if this.update_in(cx, |this, window, cx| this.handle_ipc(inc, window, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Open the requested files next to the calling pane (or focus the editor that
+    /// already has the file), then answer; `wait` requests are answered again when closed.
+    fn handle_ipc(&mut self, inc: Incoming, window: &mut Window, cx: &mut Context<Self>) {
+        enum Plan {
+            Existing(Entity<EditorPane>),
+            New(crate::buffer::Buffer, PathBuf),
+        }
+        let Incoming { req, reply } = inc;
+        // Load everything first so a bad file rejects the whole request, opening nothing.
+        let mut plans: Vec<(Plan, Option<u32>)> = Vec::new();
+        let mut seen: Vec<PathBuf> = Vec::new();
+        for f in &req.files {
+            let path = PathBuf::from(&f.path);
+            let key = canon_key(&path);
+            if seen.contains(&key) {
+                continue;
+            }
+            seen.push(key.clone());
+            let existing = self.all_panes().into_iter().find_map(|p| match p {
+                Pane::Edit(e) if e.read(cx).path().is_some_and(|ep| canon_key(ep) == key) => Some(e),
+                _ => None,
+            });
+            match existing {
+                Some(e) => plans.push((Plan::Existing(e), f.line)),
+                None => match editor::load(Some(&path)) {
+                    Ok(buf) => plans.push((Plan::New(buf, path), f.line)),
+                    Err(e) => {
+                        let _ = reply.try_send(Reply::err(e));
+                        return;
+                    }
+                },
+            }
+        }
+        let axis = match config::get().editor.open_split {
+            config::OpenSplit::Right => Axis::Horizontal,
+            config::OpenSplit::Down => Axis::Vertical,
+        };
+        // Open next to the calling pane (it may be gone: then next to the active one).
+        let mut anchor = req
+            .pane
+            .and_then(|n| self.all_panes().into_iter().map(|p| p.id()).find(|id| id.as_u64() == n));
+        let mut ids: Vec<EntityId> = Vec::new();
+        for (plan, line) in plans {
+            let ed = match plan {
+                Plan::Existing(e) => {
+                    self.reveal_pane(e.entity_id());
+                    self.focus_active(window, cx);
+                    e
+                }
+                Plan::New(buf, path) => {
+                    let Pane::Edit(e) = self.new_editor_pane(buf, Some(path), window, cx) else { unreachable!() };
+                    if let Some(a) = anchor {
+                        self.reveal_pane(a);
+                    }
+                    let target = anchor.unwrap_or_else(|| self.group().tabs[self.group().active_tab].active.id());
+                    let state = cx.new(|_| ResizableState::default());
+                    self.split_in_tab(target, axis, Pane::Edit(e.clone()), state, window, cx);
+                    anchor = Some(e.entity_id());
+                    e
+                }
+            };
+            if let Some(l) = line {
+                ed.update(cx, |e, cx| e.goto_line(l as usize, cx));
+            }
+            if !ids.contains(&ed.entity_id()) {
+                ids.push(ed.entity_id());
+            }
+        }
+        if self.modal_active() {
+            window.focus(&self.focus_handle, cx);
+        }
+        let _ = reply.try_send(Reply::ack());
+        if req.wait {
+            let wg = Rc::new(WaitGroup { left: Cell::new(ids.len()), reply });
+            for id in ids {
+                self.waiters.entry(id).or_default().push(wg.clone());
+            }
+        }
+        cx.notify();
+    }
+
+    /// Editor panes `ids` are closing: finish the `--wait` requests that were waiting for them.
+    fn release_waiters(&mut self, ids: &[EntityId]) {
+        for id in ids {
+            for wg in self.waiters.remove(id).unwrap_or_default() {
+                wg.left.set(wg.left.get().saturating_sub(1));
+                if wg.left.get() == 0 {
+                    let _ = wg.reply.try_send(Reply::closed());
+                }
+            }
+        }
+    }
+
     // ---- groups -------------------------------------------------------
 
     fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1251,6 +1414,8 @@ impl Workspace {
         if self.groups.len() <= 1 || ix >= self.groups.len() {
             return;
         }
+        let ids: Vec<EntityId> = self.leaves_of(&Closing::Group(ix)).iter().map(Pane::id).collect();
+        self.release_waiters(&ids);
         for t in &self.groups[ix].tabs {
             t.root.shutdown(cx);
         }

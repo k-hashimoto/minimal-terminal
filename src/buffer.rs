@@ -43,6 +43,26 @@ struct Edit {
     inserted: String,
 }
 
+/// One rope mutation in the units tree-sitter's `InputEdit` wants (bytes and
+/// (row, byte column) points), logged for the syntax highlighter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextEdit {
+    pub start_byte: usize,
+    pub old_end_byte: usize,
+    pub new_end_byte: usize,
+    pub start: (usize, usize),
+    pub old_end: (usize, usize),
+    pub new_end: (usize, usize),
+}
+
+/// (row, byte column) after `text` starts at `from`.
+fn advance_point(from: (usize, usize), text: &str) -> (usize, usize) {
+    match text.rfind('\n') {
+        Some(i) => (from.0 + text.matches('\n').count(), text.len() - i - 1),
+        None => (from.0, from.1 + text.len()),
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Group {
     edits: Vec<Edit>,
@@ -64,6 +84,10 @@ pub struct Buffer {
     last: Option<Kind>,
     pub eol: Eol,
     pub bom: bool,
+    /// Bumped by every text mutation (search / highlight caches key on it).
+    revision: u64,
+    /// Mutations not yet consumed by the syntax highlighter.
+    pending: Vec<TextEdit>,
 }
 
 // ---------------------------------------------------------------------------
@@ -103,6 +127,8 @@ impl Buffer {
             last: None,
             eol,
             bom,
+            revision: 0,
+            pending: Vec::new(),
         }
     }
 
@@ -123,6 +149,47 @@ impl Buffer {
     #[cfg(test)]
     pub fn text(&self) -> String {
         self.rope.to_string()
+    }
+
+    /// The whole text (LF line breaks).
+    pub fn contents(&self) -> String {
+        self.rope.to_string()
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Take the mutation log since the last call.
+    pub fn take_edits(&mut self) -> Vec<TextEdit> {
+        std::mem::take(&mut self.pending)
+    }
+
+    pub fn len_bytes(&self) -> usize {
+        self.rope.len_bytes()
+    }
+
+    pub fn char_to_byte(&self, c: usize) -> usize {
+        self.rope.char_to_byte(c.min(self.len_chars()))
+    }
+
+    pub fn byte_to_char(&self, b: usize) -> usize {
+        self.rope.byte_to_char(b.min(self.len_bytes()))
+    }
+
+    /// The bytes from `byte` to the end of the rope chunk holding it (empty at the end).
+    pub fn chunk_from_byte(&self, byte: usize) -> &[u8] {
+        if byte >= self.len_bytes() {
+            return &[];
+        }
+        let (chunk, start, _, _) = self.rope.chunk_at_byte(byte);
+        &chunk.as_bytes()[byte - start..]
+    }
+
+    /// The chunks of the byte range (for tree-sitter predicate text).
+    pub fn byte_chunks(&self, r: Range<usize>) -> impl Iterator<Item = &[u8]> {
+        let n = self.len_bytes();
+        self.rope.byte_slice(r.start.min(n)..r.end.min(n)).chunks().map(str::as_bytes)
     }
 
     // --- state ------------------------------------------------------------
@@ -189,6 +256,12 @@ impl Buffer {
 
     fn char_at(&self, pos: usize) -> char {
         self.rope.char(pos)
+    }
+
+    /// Put the cursor at the start of the 1-based `line` (clamped to the last line).
+    pub fn goto_line(&mut self, line: usize) {
+        let pos = self.line_start(line.saturating_sub(1));
+        self.set_cursor(pos, false);
     }
 
     // --- cursor movement ---------------------------------------------------
@@ -339,6 +412,30 @@ impl Buffer {
 
     // --- editing -----------------------------------------------------------
 
+    /// Replace `removed` (the current text at `pos`) with `inserted` in the rope and
+    /// log it for the highlighter. All text mutations go through here.
+    fn splice(&mut self, pos: usize, removed: &str, inserted: &str) {
+        let start_byte = self.rope.char_to_byte(pos);
+        let row = self.rope.char_to_line(pos);
+        let start = (row, start_byte - self.rope.line_to_byte(row));
+        let n = removed.chars().count();
+        if n > 0 {
+            self.rope.remove(pos..pos + n);
+        }
+        if !inserted.is_empty() {
+            self.rope.insert(pos, inserted);
+        }
+        self.revision += 1;
+        self.pending.push(TextEdit {
+            start_byte,
+            old_end_byte: start_byte + removed.len(),
+            new_end_byte: start_byte + inserted.len(),
+            start,
+            old_end: advance_point(start, removed),
+            new_end: advance_point(start, inserted),
+        });
+    }
+
     /// Replace `range` with `text`; the cursor ends after the inserted text.
     fn replace(&mut self, range: Range<usize>, text: &str, kind: Kind) {
         let removed = if range.is_empty() { String::new() } else { self.rope.slice(range.clone()).to_string() };
@@ -346,17 +443,43 @@ impl Buffer {
             return;
         }
         let before = (self.anchor, self.cursor);
-        if !range.is_empty() {
-            self.rope.remove(range.clone());
-        }
-        if !text.is_empty() {
-            self.rope.insert(range.start, text);
-        }
+        self.splice(range.start, &removed, text);
         let p = range.start + text.chars().count();
         self.anchor = p;
         self.cursor = p;
         self.desired = None;
         self.record(Edit { pos: range.start, removed, inserted: text.to_string() }, before, kind);
+    }
+
+    /// Replace a char range as its own undo group (search "replace").
+    pub fn replace_range(&mut self, range: Range<usize>, text: &str) {
+        self.replace(range, text, Kind::Other);
+    }
+
+    /// Many replacements (ascending, non-overlapping char ranges) as ONE undo
+    /// group (replace all). The cursor goes to the start of the first one.
+    pub fn replace_many(&mut self, edits: Vec<(Range<usize>, String)>) {
+        if edits.is_empty() {
+            return;
+        }
+        let before = (self.anchor, self.cursor);
+        let first = edits[0].0.start;
+        let mut group = Vec::with_capacity(edits.len());
+        // Back to front, so earlier positions stay valid while applying.
+        for (r, text) in edits.into_iter().rev() {
+            let removed = if r.is_empty() { String::new() } else { self.rope.slice(r.clone()).to_string() };
+            self.splice(r.start, &removed, &text);
+            group.push(Edit { pos: r.start, removed, inserted: text });
+        }
+        self.anchor = first;
+        self.cursor = first;
+        self.desired = None;
+        self.redo.clear();
+        if self.save_point.is_some_and(|s| s > self.undo.len()) {
+            self.save_point = None;
+        }
+        self.undo.push(Group { edits: group, before, after: (first, first) });
+        self.last = None;
     }
 
     fn record(&mut self, edit: Edit, before: (usize, usize), kind: Kind) {
@@ -459,13 +582,7 @@ impl Buffer {
     pub fn undo(&mut self) -> bool {
         let Some(g) = self.undo.pop() else { return false };
         for e in g.edits.iter().rev() {
-            let n = e.inserted.chars().count();
-            if n > 0 {
-                self.rope.remove(e.pos..e.pos + n);
-            }
-            if !e.removed.is_empty() {
-                self.rope.insert(e.pos, &e.removed);
-            }
+            self.splice(e.pos, &e.inserted, &e.removed);
         }
         self.select(g.before.0, g.before.1);
         self.redo.push(g);
@@ -475,13 +592,7 @@ impl Buffer {
     pub fn redo(&mut self) -> bool {
         let Some(g) = self.redo.pop() else { return false };
         for e in &g.edits {
-            let n = e.removed.chars().count();
-            if n > 0 {
-                self.rope.remove(e.pos..e.pos + n);
-            }
-            if !e.inserted.is_empty() {
-                self.rope.insert(e.pos, &e.inserted);
-            }
+            self.splice(e.pos, &e.removed, &e.inserted);
         }
         self.select(g.after.0, g.after.1);
         self.undo.push(g);
@@ -563,16 +674,24 @@ pub struct Seg {
     pub col: usize,
     pub cols: usize,
     pub text: String,
+    /// Caller-defined style key (e.g. syntax category) shared by the whole run.
+    pub key: u8,
 }
 
 /// Drawable segments of `s` intersecting the columns `from..to`. Tabs become spaces,
 /// control chars `·`; each full-width char is its own segment so it stays anchored
 /// to its cell whatever the fallback font's advance is.
+#[cfg(test)]
 pub fn segments(s: &str, tab: usize, from: usize, to: usize) -> Vec<Seg> {
+    segments_keyed(s, tab, from, to, |_| 0)
+}
+
+/// Like `segments`, but runs also break where `key(char index)` changes.
+pub fn segments_keyed(s: &str, tab: usize, from: usize, to: usize, key: impl Fn(usize) -> u8) -> Vec<Seg> {
     let mut out: Vec<Seg> = Vec::new();
     let mut run = false; // the last segment is an open narrow run
     let mut col = 0usize;
-    for c in s.chars() {
+    for (i, c) in s.chars().enumerate() {
         let w = advance(c, col, tab);
         let (c0, c1) = (col, col + w);
         col = c1;
@@ -582,9 +701,10 @@ pub fn segments(s: &str, tab: usize, from: usize, to: usize) -> Vec<Seg> {
         if c0 >= to {
             break;
         }
+        let k = key(i);
         let start = c0.max(from);
         if w >= 2 && c != '\t' {
-            out.push(Seg { col: c0, cols: w, text: c.to_string() });
+            out.push(Seg { col: c0, cols: w, text: c.to_string(), key: k });
             run = false;
             continue;
         }
@@ -594,12 +714,12 @@ pub fn segments(s: &str, tab: usize, from: usize, to: usize) -> Vec<Seg> {
             c => (c.to_string(), 1),
         };
         match out.last_mut() {
-            Some(l) if run && l.col + l.cols == start => {
+            Some(l) if run && l.col + l.cols == start && l.key == k => {
                 l.text.push_str(&text);
                 l.cols += cols;
             }
             _ => {
-                out.push(Seg { col: start, cols, text });
+                out.push(Seg { col: start, cols, text, key: k });
                 run = true;
             }
         }
@@ -843,6 +963,20 @@ mod tests {
     }
 
     #[test]
+    fn goto_line_is_one_based_and_clamped() {
+        let mut b = Buffer::from_text("aa\nbbb\nc");
+        b.goto_line(2);
+        assert_eq!(b.line_col(b.cursor()), (1, 0));
+        b.goto_line(1);
+        assert_eq!(b.cursor(), 0);
+        b.goto_line(0);
+        assert_eq!(b.cursor(), 0);
+        b.goto_line(999);
+        assert_eq!(b.line_col(b.cursor()), (2, 0));
+        assert!(!b.has_selection() && !b.is_dirty());
+    }
+
+    #[test]
     fn dirty_tracking() {
         let mut b = buf("x");
         assert!(!b.is_dirty());
@@ -957,17 +1091,17 @@ mod tests {
         assert_eq!(
             s,
             vec![
-                Seg { col: 0, cols: 2, text: "ab".into() },
-                Seg { col: 2, cols: 2, text: "日".into() },
-                Seg { col: 4, cols: 5, text: "c   d".into() },
+                Seg { col: 0, cols: 2, text: "ab".into(), key: 0 },
+                Seg { col: 2, cols: 2, text: "日".into(), key: 0 },
+                Seg { col: 4, cols: 5, text: "c   d".into(), key: 0 },
             ]
         );
         // horizontal window: skip what is left of col 3, stop at col 5
         let s = segments("abcdefgh", 4, 3, 5);
-        assert_eq!(s, vec![Seg { col: 3, cols: 2, text: "de".into() }]);
+        assert_eq!(s, vec![Seg { col: 3, cols: 2, text: "de".into(), key: 0 }]);
         // a wide char straddling the left edge is kept (drawn partially clipped)
         let s = segments("日a", 4, 1, 10);
-        assert_eq!(s[0], Seg { col: 0, cols: 2, text: "日".into() });
+        assert_eq!(s[0], Seg { col: 0, cols: 2, text: "日".into(), key: 0 });
         assert_eq!(s[1].text, "a");
         assert_eq!(segments("\u{1}x", 4, 0, 9)[0].text, "·x");
     }

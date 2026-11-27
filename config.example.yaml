@@ -49,4 +49,5 @@ theme: dark.yaml
 #                 panes:
 #                   - { command: "cargo watch -x test" }
 #                   - { cwd: ~/proj/docs, focus: true }
+#         - editor: ~/notes/todo.md   # open a file in an editor pane (exclusive with command; relative: terminal.working_directory)
 #     - name: Ops

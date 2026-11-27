@@ -13,13 +13,33 @@ use gpui_kit::{
     ScrollEvent, SharedString, Size, UTF16Selection, Window,
 };
 
-use crate::buffer::{self, char_at_col, col_of, segments, wrap_chunks, Buffer};
+use crate::buffer::{self, char_at_col, col_of, segments_keyed, wrap_chunks, Buffer};
 use crate::config;
+use crate::search::{Field, SearchModel};
+use crate::syntax::{Highlights, Lang, Syntax, CATS};
 use crate::terminal::{bg_alpha, hsla, PaneEvent};
 
 actions!(
     editor_pane,
-    [EditCopy, EditCut, EditPaste, EditSelectAll, EditUndo, EditRedo, Save, EditTab, EditBackTab]
+    [
+        EditCopy,
+        EditCut,
+        EditPaste,
+        EditSelectAll,
+        EditUndo,
+        EditRedo,
+        Save,
+        EditTab,
+        EditBackTab,
+        Find,
+        FindReplace,
+        FindNext,
+        FindPrev,
+        ToggleCase,
+        ToggleRegex,
+        ToggleWord,
+        ReplaceAll
+    ]
 );
 
 /// Bindings in the deeper "Editor" context win over the root ones (`tab`, `cmd-c`).
@@ -35,6 +55,14 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-s", Save, c),
         KeyBinding::new("tab", EditTab, c),
         KeyBinding::new("shift-tab", EditBackTab, c),
+        KeyBinding::new("cmd-f", Find, c),
+        KeyBinding::new("cmd-alt-f", FindReplace, c),
+        KeyBinding::new("cmd-g", FindNext, c),
+        KeyBinding::new("cmd-shift-g", FindPrev, c),
+        KeyBinding::new("cmd-alt-c", ToggleCase, c),
+        KeyBinding::new("cmd-alt-r", ToggleRegex, c),
+        KeyBinding::new("cmd-alt-w", ToggleWord, c),
+        KeyBinding::new("cmd-alt-enter", ReplaceAll, c),
     ]);
 }
 
@@ -106,6 +134,10 @@ pub struct EditorPane {
     /// IME composition text, drawn at the cursor.
     marked: Option<String>,
     marked_sel: Range<usize>,
+    /// Inline find/replace bar.
+    search: SearchModel,
+    /// Tree-sitter state (None = plain text: unknown extension, disabled, or too large).
+    syntax: Option<Syntax>,
 }
 
 impl EventEmitter<PaneEvent> for EditorPane {}
@@ -133,6 +165,8 @@ impl EditorPane {
             drag: None,
             marked: None,
             marked_sel: 0..0,
+            search: SearchModel::default(),
+            syntax: None,
         }
     }
 
@@ -143,6 +177,17 @@ impl EditorPane {
     }
 
     // --- file state ---------------------------------------------------------
+
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// Cursor to the start of the 1-based `line` and scroll to it.
+    pub fn goto_line(&mut self, line: usize, cx: &mut Context<Self>) {
+        self.buf.goto_line(line);
+        self.reveal_cursor();
+        self.changed(cx);
+    }
 
     pub fn is_dirty(&self) -> bool {
         self.buf.is_dirty()
@@ -180,13 +225,53 @@ impl EditorPane {
     pub fn status(&self) -> String {
         let (l, c) = self.buf.line_col(self.buf.cursor());
         format!(
-            "Ln {}, Col {}  ·  UTF-8  ·  {}  ·  {}{}",
+            "Ln {}, Col {}  ·  UTF-8  ·  {}{}  ·  {}{}",
             l + 1,
             c + 1,
             self.buf.eol.label(),
+            self.syntax_note(),
             self.path.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "Untitled".into()),
             if self.is_dirty() { " ●" } else { "" }
         )
+    }
+
+    /// Status text about highlighting: the language, or why it is off for a known one.
+    fn syntax_note(&self) -> String {
+        let c = &config::get().editor;
+        let Some(lang) = self.path.as_deref().and_then(Lang::from_path).filter(|_| c.syntax_highlight) else {
+            return String::new();
+        };
+        if self.buf.len_bytes() > c.syntax_max_bytes {
+            format!("  ·  {} (highlight off: over {})", lang.name(), human_bytes(c.syntax_max_bytes))
+        } else {
+            format!("  ·  {}", lang.name())
+        }
+    }
+
+    /// Keep the syntax tree in step with the buffer (incremental), or drop it.
+    fn sync_syntax(&mut self) {
+        let c = &config::get().editor;
+        let lang = self
+            .path
+            .as_deref()
+            .and_then(Lang::from_path)
+            .filter(|_| c.syntax_highlight && self.buf.len_bytes() <= c.syntax_max_bytes);
+        match (lang, self.syntax.as_mut()) {
+            (None, _) => {
+                self.syntax = None;
+                self.buf.take_edits();
+            }
+            (Some(l), Some(s)) if s.lang == l => s.update(&mut self.buf),
+            (Some(l), _) => {
+                self.syntax = Syntax::new(l);
+                match self.syntax.as_mut() {
+                    Some(s) => s.update(&mut self.buf),
+                    None => {
+                        self.buf.take_edits();
+                    }
+                }
+            }
+        }
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
@@ -216,8 +301,23 @@ impl EditorPane {
         config::get().editor.wrap
     }
 
+    /// Height of one row of the search bar.
+    fn bar_row_h(&self) -> Pixels {
+        self.lh + px(8.0)
+    }
+
+    /// Height taken by the search bar at the bottom (0 when closed).
+    fn bar_h(&self) -> Pixels {
+        if self.search.open { self.bar_row_h() * if self.search.show_replace { 2.0 } else { 1.0 } } else { px(0.0) }
+    }
+
+    /// Height available to the text rows.
+    fn text_h(&self) -> Pixels {
+        (self.view.height - self.bar_h()).max(self.lh)
+    }
+
     fn rows(&self) -> usize {
-        ((f32::from(self.view.height) / f32::from(self.lh) + 1e-3).floor() as usize).max(1)
+        ((f32::from(self.text_h()) / f32::from(self.lh) + 1e-3).floor() as usize).max(1)
     }
 
     fn gutter_cols(&self) -> usize {
@@ -361,6 +461,8 @@ impl EditorPane {
     fn on_mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle, cx);
         cx.emit(PaneEvent::Focused);
+        self.search.field = None;
+        self.marked = None;
         let p = self.hit(e.position);
         let unit = match e.click_count {
             1 => Unit::Char,
@@ -383,7 +485,7 @@ impl EditorPane {
         // Dragging past the top/bottom edge scrolls.
         if e.position.y < self.origin.y {
             self.top = self.top.saturating_sub(1);
-        } else if e.position.y > self.origin.y + self.view.height {
+        } else if e.position.y > self.origin.y + self.text_h() {
             self.top = (self.top + 1).min(self.buf.line_count() - 1);
         }
         let p = self.hit(e.position);
@@ -433,6 +535,20 @@ impl EditorPane {
         if m.control {
             return;
         }
+        if self.search.open {
+            if ks.key == "escape" {
+                self.close_search(cx);
+                cx.stop_propagation();
+                return;
+            }
+            if self.search.field.is_some() {
+                // The bar owns the keyboard: nothing reaches the buffer.
+                if self.search_key(ks.key.as_str(), m.shift, m.platform, m.alt, cx) {
+                    cx.stop_propagation();
+                }
+                return;
+            }
+        }
         let (ext, tab) = (m.shift, self.tab());
         let page = self.rows().saturating_sub(1).max(1) as isize;
         let b = &mut self.buf;
@@ -465,8 +581,157 @@ impl EditorPane {
     }
 
     fn copy(&mut self, cx: &mut Context<Self>) {
-        if let Some(t) = self.buf.selected_text() {
+        if let Some(f) = self.search.field.filter(|_| self.search.open) {
+            let t = self.field_input(f).text();
+            if !t.is_empty() {
+                cx.write_to_clipboard(ClipboardItem::new_string(t));
+            }
+        } else if let Some(t) = self.buf.selected_text() {
             cx.write_to_clipboard(ClipboardItem::new_string(t));
+        }
+    }
+
+    // --- search bar --------------------------------------------------------------
+
+    fn field_input(&mut self, f: Field) -> &mut crate::prompt::LineInput {
+        match f {
+            Field::Find => &mut self.search.find,
+            Field::Replace => &mut self.search.replace,
+        }
+    }
+
+    /// The bar has the keyboard (typing goes to one of its inputs).
+    fn in_bar(&self) -> bool {
+        self.search.open && self.search.field.is_some()
+    }
+
+    /// Cmd+F / Cmd+Opt+F.
+    fn open_search(&mut self, replace: bool, cx: &mut Context<Self>) {
+        if !self.search.open {
+            self.search.open = true;
+            self.search.origin = self.buf.sel_range().start;
+        }
+        let sel = self.buf.selected_text().filter(|t| !t.contains('\n') && t.chars().count() <= 200);
+        if let Some(t) = &sel {
+            let q = if self.search.opts.regex { regex::escape(t) } else { t.clone() };
+            self.search.find.set(&q);
+            self.search.origin = self.buf.sel_range().start;
+        }
+        self.search.field = Some(Field::Find);
+        if replace {
+            let had = self.search.show_replace;
+            self.search.show_replace = true;
+            if had && !self.search.find.text().is_empty() {
+                self.search.field = Some(Field::Replace);
+            }
+        }
+        self.search_refresh(true);
+        self.reveal_cursor();
+        self.changed(cx);
+    }
+
+    fn close_search(&mut self, cx: &mut Context<Self>) {
+        self.search.open = false;
+        self.search.field = None;
+        self.marked = None;
+        self.reveal_cursor();
+        self.changed(cx);
+    }
+
+    /// Re-run the search; `jump` selects the first match at/after the origin.
+    fn search_refresh(&mut self, jump: bool) {
+        self.search.refresh(&self.buf);
+        if jump && self.search.has_query() {
+            let from = self.search.origin;
+            self.search.select_from(&mut self.buf, from);
+        }
+    }
+
+    fn find_step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if !self.search.open {
+            self.search.open = true;
+            if self.search.find.text().is_empty() {
+                self.search.field = Some(Field::Find);
+            }
+        }
+        if self.search.has_query() || !self.search.find.text().is_empty() {
+            self.search.refresh(&self.buf);
+            let ok = if forward { self.search.next(&mut self.buf) } else { self.search.prev(&mut self.buf) };
+            if !ok && self.search.error.is_none() {
+                cx.emit(PaneEvent::Notice("No results".into()));
+            }
+        }
+        self.reveal_cursor();
+        self.changed(cx);
+    }
+
+    fn do_replace(&mut self, cx: &mut Context<Self>) {
+        self.search.replace_current(&mut self.buf);
+        self.edited(cx);
+    }
+
+    fn do_replace_all(&mut self, cx: &mut Context<Self>) {
+        if !self.search.open {
+            return;
+        }
+        let n = self.search.replace_all(&mut self.buf);
+        cx.emit(PaneEvent::Notice(if n == 0 { "No results".into() } else { format!("Replaced {n} occurrence(s)") }));
+        self.edited(cx);
+    }
+
+    fn toggle_opt(&mut self, f: impl FnOnce(&mut crate::search::Opts), cx: &mut Context<Self>) {
+        if !self.search.open {
+            return;
+        }
+        f(&mut self.search.opts);
+        self.search_refresh(true);
+        self.reveal_cursor();
+        self.changed(cx);
+    }
+
+    /// Typing in the find field: update matches and jump from the search origin.
+    fn find_text_changed(&mut self, cx: &mut Context<Self>) {
+        self.search_refresh(true);
+        self.reveal_cursor();
+        self.changed(cx);
+    }
+
+    /// A key pressed while an input of the bar has focus. Returns whether it was used.
+    fn search_key(&mut self, key: &str, shift: bool, cmd: bool, alt: bool, cx: &mut Context<Self>) -> bool {
+        let Some(f) = self.search.field else { return false };
+        match key {
+            "enter" if cmd => return false,
+            "enter" => match (f, shift) {
+                (Field::Find, false) => self.find_step(true, cx),
+                (Field::Find, true) => self.find_step(false, cx),
+                (Field::Replace, false) => self.do_replace(cx),
+                (Field::Replace, true) => self.find_step(false, cx),
+            },
+            "left" => self.field_input(f).left(),
+            "right" => self.field_input(f).right(),
+            "home" => self.field_input(f).home(),
+            "end" => self.field_input(f).end(),
+            "backspace" if cmd || alt => self.field_input(f).delete_to_start(),
+            "backspace" => self.field_input(f).backspace(),
+            "delete" => self.field_input(f).delete(),
+            _ => return false,
+        }
+        if matches!(key, "backspace" | "delete") && f == Field::Find {
+            self.find_text_changed(cx);
+        } else {
+            cx.notify();
+        }
+        true
+    }
+
+    /// Text from the IME / typing goes to the focused input of the bar.
+    fn bar_insert(&mut self, text: &str, cx: &mut Context<Self>) {
+        let Some(f) = self.search.field else { return };
+        self.field_input(f).insert(text);
+        if f == Field::Find {
+            self.find_text_changed(cx);
+        } else {
+            cx.notify();
         }
     }
 
@@ -476,9 +741,172 @@ impl EditorPane {
     }
 }
 
+impl EditorPane {
+    fn switch_bar_field(&mut self, cx: &mut Context<Self>) {
+        if self.search.show_replace {
+            self.search.field = match self.search.field {
+                Some(Field::Find) => Some(Field::Replace),
+                _ => Some(Field::Find),
+            };
+            cx.notify();
+        }
+    }
+
+    /// Mouse-down listener of a bar button: runs `f` and keeps the click from the text area.
+    fn click(
+        cx: &mut Context<Self>,
+        f: fn(&mut Self, &mut Context<Self>),
+    ) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
+        cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+            cx.stop_propagation();
+            f(this, cx);
+        })
+    }
+
+    /// The find/replace bar drawn over the bottom of the pane.
+    fn render_bar(&self, sel: &Range<usize>, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let cfg = config::get();
+        let (th, ec) = (&cfg.theme, &cfg.theme.editor);
+        let (fg, lh, row_h) = (hsla(th.foreground), self.lh, self.bar_row_h());
+        let o = self.search.opts;
+        let btn = |label: &'static str, active: bool, cx: &mut Context<Self>, f: fn(&mut Self, &mut Context<Self>)| {
+            div()
+                .flex_none()
+                .px(px(7.0))
+                .h(lh)
+                .flex()
+                .items_center()
+                .rounded(px(3.0))
+                .cursor_pointer()
+                .when(active, |d| d.bg(hsla(ec.selection)))
+                .child(label)
+                .on_mouse_down(MouseButton::Left, Self::click(cx, f))
+        };
+        let input = |f: Field, cx: &mut Context<Self>| {
+            let (inp, hint) = match f {
+                Field::Find => (&self.search.find, "Find"),
+                Field::Replace => (&self.search.replace, "Replace"),
+            };
+            let active = self.search.field == Some(f);
+            let marked = self.marked.as_ref().filter(|_| active);
+            let mut d = div()
+                .flex_1()
+                .min_w(px(40.0))
+                .h(lh + px(2.0))
+                .px(px(6.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .border_1()
+                .rounded(px(3.0))
+                .border_color(if active { hsla(th.ansi[4]) } else { hsla(ec.line_number) })
+                .bg(hsla(th.background));
+            if inp.text().is_empty() && marked.is_none() {
+                d = d.child(div().text_color(hsla(ec.line_number)).child(hint));
+                if active {
+                    d = d.child(div().absolute().left(px(6.0)).w(px(2.0)).h(lh).bg(hsla(ec.cursor)));
+                }
+                return d;
+            }
+            d = d.child(SharedString::from(inp.before()));
+            if let Some(m) = marked {
+                d = d.child(div().underline().child(SharedString::from(m.clone())));
+            }
+            if active {
+                d = d.child(div().flex_none().w(px(2.0)).h(lh).bg(hsla(ec.cursor)));
+            }
+            let _ = cx;
+            d.child(SharedString::from(inp.after()))
+        };
+        let label = self.search.count_label(sel);
+        let label_color = if self.search.error.is_some() { hsla(th.ansi[9]) } else { hsla(ec.line_number) };
+        let row = |cx: &mut Context<Self>| {
+            div()
+                .w_full()
+                .h(row_h)
+                .px(px(8.0))
+                .gap(px(4.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        window.focus(&this.focus_handle, cx);
+                        cx.emit(PaneEvent::Focused);
+                    }),
+                )
+        };
+        let find_input = input(Field::Find, cx).on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                window.focus(&this.focus_handle, cx);
+                this.search.field = Some(Field::Find);
+                cx.emit(PaneEvent::Focused);
+                cx.notify();
+            }),
+        );
+        let find_row = row(cx)
+            .child(find_input)
+            .child(div().flex_none().max_w(px(220.0)).overflow_hidden().whitespace_nowrap().px(px(4.0)).text_color(label_color).child(SharedString::from(label)))
+            .child(btn("Aa", o.case, cx, |t, cx| t.toggle_opt(|o| o.case = !o.case, cx)))
+            .child(btn("ab", o.word, cx, |t, cx| t.toggle_opt(|o| o.word = !o.word, cx)))
+            .child(btn(".*", o.regex, cx, |t, cx| t.toggle_opt(|o| o.regex = !o.regex, cx)))
+            .child(btn("↑", false, cx, |t, cx| t.find_step(false, cx)))
+            .child(btn("↓", false, cx, |t, cx| t.find_step(true, cx)))
+            .child(btn("×", false, cx, |t, cx| t.close_search(cx)));
+        let mut bar = div()
+            .absolute()
+            .left_0()
+            .bottom_0()
+            .w_full()
+            .h(self.bar_h())
+            .flex()
+            .flex_col()
+            .bg(hsla(ec.current_line))
+            .border_t_1()
+            .border_color(hsla(ec.line_number))
+            .text_color(fg)
+            .child(find_row);
+        if self.search.show_replace {
+            let repl_input = input(Field::Replace, cx).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    window.focus(&this.focus_handle, cx);
+                    this.search.field = Some(Field::Replace);
+                    cx.emit(PaneEvent::Focused);
+                    cx.notify();
+                }),
+            );
+            bar = bar.child(
+                row(cx)
+                    .child(repl_input)
+                    .child(btn("Replace", false, cx, |t, cx| t.do_replace(cx)))
+                    .child(btn("Replace All", false, cx, |t, cx| t.do_replace_all(cx))),
+            );
+        }
+        bar
+    }
+}
+
 // ---------------------------------------------------------------------------
 // IME
 // ---------------------------------------------------------------------------
+
+fn human_bytes(n: usize) -> String {
+    if n >= 1 << 20 && n % (1 << 20) == 0 {
+        format!("{} MB", n >> 20)
+    } else if n >= 1 << 20 {
+        format!("{:.1} MB", n as f64 / (1 << 20) as f64)
+    } else {
+        format!("{} KB", n.div_ceil(1024))
+    }
+}
 
 fn utf16_len(s: &str) -> usize {
     s.encode_utf16().count()
@@ -517,6 +945,14 @@ impl EntityInputHandler for EditorPane {
     fn replace_text_in_range(&mut self, _: Option<Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
         self.marked = None;
         self.marked_sel = 0..0;
+        if self.in_bar() {
+            if !text.is_empty() {
+                self.bar_insert(text, cx);
+            } else {
+                cx.notify();
+            }
+            return;
+        }
         if !text.is_empty() {
             let t: String = text.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t')).collect();
             self.buf.insert_text(&t);
@@ -553,6 +989,32 @@ impl EntityInputHandler for EditorPane {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
+        if self.in_bar() {
+            let (f, mut cols) = (self.search.field?, 0usize);
+            let before = match f {
+                Field::Find => self.search.find.before(),
+                Field::Replace => self.search.replace.before(),
+            };
+            cols += before.chars().map(crate::terminal::char_cols).sum::<usize>();
+            if let Some(m) = &self.marked {
+                let mut n = 0;
+                for c in m.chars() {
+                    if n >= range.start {
+                        break;
+                    }
+                    n += c.len_utf16();
+                    cols += crate::terminal::char_cols(c);
+                }
+            }
+            let row = if f == Field::Replace { 1.0 } else { 0.0 };
+            return Some(Bounds::new(
+                point(
+                    element_bounds.origin.x + px(16.0) + self.cw * cols as f32,
+                    element_bounds.origin.y + self.view.height - self.bar_h() + self.bar_row_h() * row,
+                ),
+                size(self.cw, self.lh),
+            ));
+        }
         let rows = self.vrows();
         let (ri, col) = self.cursor_in_rows(&rows)?;
         let extra = self
@@ -593,6 +1055,8 @@ impl EntityInputHandler for EditorPane {
 
 impl Render for EditorPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_syntax();
+        self.search.refresh(&self.buf);
         let cfg = config::get();
         let th = &cfg.theme;
         let (family, font_size, _) = cfg.editor.resolved_font(&cfg.font);
@@ -605,6 +1069,19 @@ impl Render for EditorPane {
         let rows = self.vrows();
         let cur = self.cursor_in_rows(&rows);
         let (cur_line, _) = self.buf.line_col(self.buf.cursor());
+
+        // Visible char window -> syntax categories and search matches.
+        let (vis_a, vis_b) = match (rows.first(), rows.last()) {
+            (Some(f), Some(l)) => (self.buf.line_start(f.line) + f.start, self.buf.line_start(l.line) + l.end),
+            _ => (0, 0),
+        };
+        let hl = match &self.syntax {
+            Some(sx) if vis_b > vis_a => {
+                sx.highlights(&self.buf, self.buf.char_to_byte(vis_a)..self.buf.char_to_byte(vis_b))
+            }
+            _ => Highlights::empty(),
+        };
+        let search_matches = if self.search.open { self.search.visible(&self.buf, vis_a, vis_b) } else { Vec::new() };
         let sel = self.buf.sel_range();
         let lc = self.buf.line_count();
         let (fg, bg) = (hsla(th.foreground), th.background);
@@ -624,7 +1101,26 @@ impl Render for EditorPane {
                 (c0, c1)
             });
 
-            let segs = segments(&s, tab, x_off, x_off + text_cols + 2);
+            // Per-char syntax keys (0 = foreground) of this row.
+            let keys: Vec<u8> = {
+                let mut byte = self.buf.char_to_byte(a);
+                s.chars()
+                    .map(|c| {
+                        let k = hl.key_at(byte);
+                        byte += c.len_utf8();
+                        k
+                    })
+                    .collect()
+            };
+            let segs = segments_keyed(&s, tab, x_off, x_off + text_cols + 2, |i| keys.get(i).copied().unwrap_or(0));
+            // Search match rects on this row (columns), the current one apart.
+            let mut match_cols: Vec<(usize, usize, bool)> = Vec::new();
+            for m in search_matches.iter().filter(|m| m.end > a && m.start < row_end) {
+                let (lo, hi) = (m.start.max(a), m.end.min(row_end));
+                let c0 = col_of(&s, lo - a, tab);
+                let c1 = col_of(&s, hi - a, tab).max(c0 + usize::from(hi == lo));
+                match_cols.push((c0, c1, *m == sel));
+            }
             let mut text = div()
                 .absolute()
                 .left(self.text_x0())
@@ -632,6 +1128,13 @@ impl Render for EditorPane {
                 .right_0()
                 .h_full()
                 .overflow_hidden();
+            let match_rect = |c0: usize, c1: usize, color: u32| {
+                let (c0, c1) = (c0.max(x_off), c1.max(x_off));
+                div().absolute().left(cw * (c0 - x_off) as f32).top_0().w(cw * (c1 - c0) as f32).h(lh).bg(hsla(color))
+            };
+            for (c0, c1, _) in match_cols.iter().filter(|m| !m.2) {
+                text = text.child(match_rect(*c0, *c1, ec.search_match));
+            }
             if let Some((c0, c1)) = sel_cols {
                 let (c0, c1) = (c0.max(x_off), c1.max(x_off));
                 text = text.child(
@@ -644,7 +1147,14 @@ impl Render for EditorPane {
                         .bg(hsla(ec.selection)),
                 );
             }
+            for (c0, c1, _) in match_cols.iter().filter(|m| m.2) {
+                text = text.child(match_rect(*c0, *c1, ec.search_current));
+            }
             for sg in segs {
+                let color = match sg.key {
+                    0 => None,
+                    k => ec.syntax.get(CATS[k as usize - 1]),
+                };
                 text = text.child(
                     div()
                         .absolute()
@@ -652,6 +1162,7 @@ impl Render for EditorPane {
                         .top_0()
                         .w(cw * sg.cols as f32)
                         .h(lh)
+                        .when_some(color, |d, c| d.text_color(hsla(c)))
                         .child(SharedString::from(sg.text)),
                 );
             }
@@ -723,38 +1234,64 @@ impl Render for EditorPane {
             .on_key_down(cx.listener(Self::on_key_down))
             .on_action(cx.listener(|this, _: &EditCopy, _, cx| this.copy(cx)))
             .on_action(cx.listener(|this, _: &EditCut, _, cx| {
+                if this.in_bar() {
+                    return;
+                }
                 this.copy(cx);
                 this.buf.delete_selection();
                 this.edited(cx);
             }))
             .on_action(cx.listener(|this, _: &EditPaste, _, cx| {
                 if let Some(t) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                    if this.in_bar() {
+                        this.bar_insert(&t, cx);
+                        return;
+                    }
                     this.buf.insert_text(&t);
                     this.edited(cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &EditSelectAll, _, cx| {
+                if this.in_bar() {
+                    return;
+                }
                 this.buf.select_all();
                 this.changed(cx);
             }))
             .on_action(cx.listener(|this, _: &EditUndo, _, cx| {
-                if this.buf.undo() {
+                if !this.in_bar() && this.buf.undo() {
                     this.edited(cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &EditRedo, _, cx| {
-                if this.buf.redo() {
+                if !this.in_bar() && this.buf.redo() {
                     this.edited(cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &Find, _, cx| this.open_search(false, cx)))
+            .on_action(cx.listener(|this, _: &FindReplace, _, cx| this.open_search(true, cx)))
+            .on_action(cx.listener(|this, _: &FindNext, _, cx| this.find_step(true, cx)))
+            .on_action(cx.listener(|this, _: &FindPrev, _, cx| this.find_step(false, cx)))
+            .on_action(cx.listener(|this, _: &ToggleCase, _, cx| this.toggle_opt(|o| o.case = !o.case, cx)))
+            .on_action(cx.listener(|this, _: &ToggleRegex, _, cx| this.toggle_opt(|o| o.regex = !o.regex, cx)))
+            .on_action(cx.listener(|this, _: &ToggleWord, _, cx| this.toggle_opt(|o| o.word = !o.word, cx)))
+            .on_action(cx.listener(|this, _: &ReplaceAll, _, cx| this.do_replace_all(cx)))
             .on_action(cx.listener(|this, _: &Save, _, cx| this.do_save(cx)))
             .on_action(cx.listener(|this, _: &EditTab, _, cx| {
+                if this.in_bar() {
+                    this.switch_bar_field(cx);
+                    return;
+                }
                 let c = &config::get().editor;
                 this.buf.insert_tab(c.tab_width, c.insert_spaces);
                 this.edited(cx);
             }))
             // Shift+Tab is swallowed (not a focus move); there is nothing to outdent in stage 1.
-            .on_action(cx.listener(|_, _: &EditBackTab, _, _| {}))
+            .on_action(cx.listener(|this, _: &EditBackTab, _, cx| {
+                if this.in_bar() {
+                    this.switch_bar_field(cx);
+                }
+            }))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
@@ -787,7 +1324,8 @@ impl Render for EditorPane {
                 .size_full(),
             );
         root.text_style().font_fallbacks = Some(FontFallbacks::from_fonts(cfg.font.fallback.clone()));
-        root.children(row_els)
+        let bar = self.search.open.then(|| self.render_bar(&sel, cx));
+        root.children(row_els).children(bar)
     }
 }
 

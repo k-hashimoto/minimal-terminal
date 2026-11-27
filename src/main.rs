@@ -2,7 +2,13 @@ mod buffer;
 mod config;
 mod docs;
 mod editor;
+mod ipc;
+// Shared with the `mt-edit` binary; its client half is unused here.
+#[allow(dead_code)]
+mod ipc_proto;
 mod prompt;
+mod search;
+mod syntax;
 mod startup;
 mod terminal;
 mod workspace;
@@ -31,6 +37,8 @@ const FONTS: &[&[u8]] = &[
 fn main() {
     config::init();
     let cfg = config::get();
+    // Socket for `mt-edit`; must exist before the first terminal pane starts.
+    ipc::start();
     // Write the user docs in the background; never delays the window.
     docs::spawn_write();
     gpui_kit::application().run(|cx: &mut App| {
@@ -92,6 +100,7 @@ fn main() {
         }
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
+                ipc::cleanup();
                 cx.quit();
             }
         })

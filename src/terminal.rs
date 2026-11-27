@@ -184,7 +184,21 @@ impl TerminalPane {
                 .clone()
                 .map(|p| tty::Shell::new(p, cfg.terminal.args.clone())),
             working_directory: cwd.or_else(|| cfg.terminal.working_directory.clone()),
-            env: cfg.terminal.env.clone(),
+            env: {
+                // terminal.env + MINIMAL_TERMINAL_IPC/PANE, PATH with mt-edit's directory, EDITOR/VISUAL.
+                let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()));
+                let process_path = std::env::var("PATH").ok();
+                crate::ipc::shell_env(
+                    &cfg.terminal.env,
+                    &crate::ipc::ShellEnv {
+                        ipc: crate::ipc::socket(),
+                        pane: cx.entity_id().as_u64(),
+                        exe_dir: exe_dir.as_deref(),
+                        process_path: process_path.as_deref(),
+                        set_editor: cfg.editor.set_editor_env,
+                    },
+                )
+            },
             ..Default::default()
         };
         let window_size = WindowSize {
