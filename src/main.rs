@@ -8,6 +8,7 @@ mod ipc;
 // Shared with the `mt-edit` binary; its client half is unused here.
 #[allow(dead_code)]
 mod ipc_proto;
+mod largefile;
 mod openplan;
 mod prompt;
 mod search;

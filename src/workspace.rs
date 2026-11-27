@@ -19,6 +19,7 @@ use crate::filetree::{self, Nav, Row, RowKind};
 use crate::ipc::{self, Incoming};
 use crate::ipc_proto::{canon_key, Reply};
 use crate::openplan::{self, Dest, Waiters};
+use crate::largefile;
 use crate::prompt::{self, LineInput, SaveTarget};
 use crate::session;
 use crate::startup::{Layout, SplitDir};
@@ -373,6 +374,24 @@ struct ConfirmState {
     job: Option<Box<OpenJob>>,
 }
 
+/// "This file is XX MB. Open it?" dialog (`editor.large_file_warn_bytes`).
+struct LargeState {
+    path: PathBuf,
+    size: u64,
+    action: LargeAction,
+}
+
+/// What opening the large file continues.
+enum LargeAction {
+    /// The open-file prompt (new tab / split) with the path already resolved.
+    Prompt(OpenTarget),
+    /// An `mt-edit` / file tree request paused at this file (the first entry of `job.plans`).
+    Job(Box<OpenJob>),
+}
+
+/// Reply error of a request the user cancelled (the file tree stays quiet about it).
+const CANCELLED_PREFIX: &str = "not opened: cancelled";
+
 const PROMPT_WIDTH: f32 = 560.0;
 const PROMPT_TOP: f32 = TITLEBAR_INSET + 10.0;
 /// Approximate advance of one prompt text column (for the IME candidate window).
@@ -383,6 +402,8 @@ enum Plan {
     /// An editor pane already has it.
     Existing(Entity<EditorPane>),
     New(crate::buffer::Buffer, PathBuf),
+    /// Over `editor.large_file_warn_bytes` (size): not read yet; asked about when its turn comes.
+    Large(PathBuf, u64),
 }
 
 /// An `mt-edit` request being served. Paused while the unsaved-changes dialog for the
@@ -420,6 +441,9 @@ pub struct Workspace {
     focus_handle: FocusHandle,
     prompt: Option<PromptState>,
     confirm: Option<ConfirmState>,
+    large: Option<LargeState>,
+    /// Startup `editor:` files left closed for their size (reported once the layout is built).
+    startup_skipped: Vec<PathBuf>,
     /// Set right before quitting so the window-close hook lets it through.
     force_quit: bool,
     /// Transient status-bar message (generation, text), e.g. reload result.
@@ -461,6 +485,8 @@ impl Workspace {
             focus_handle: cx.focus_handle(),
             prompt: None,
             confirm: None,
+            large: None,
+            startup_skipped: Vec::new(),
             force_quit: false,
             notice: None,
             notice_gen: 0,
@@ -774,8 +800,15 @@ impl Workspace {
             }
         };
         let mut missing = Vec::new();
+        let mut too_large = Vec::new();
+        let warn = config::get().editor.large_file_warn_bytes;
         for t in s.groups.iter_mut().flat_map(|g| g.tabs.iter_mut()) {
             missing.extend(t.layout.replace_missing(&|p| p.is_file(), &|p| p.is_dir()));
+            // Never stop at a dialog while restoring: over the threshold stays closed.
+            too_large.extend(t.layout.replace_large(&|p| largefile::skip_at_startup(p, warn).is_some(), &|p| p.is_dir()));
+        }
+        for p in &too_large {
+            eprintln!("minimal-terminal: session: {} is over editor.large_file_warn_bytes; opened a terminal instead", p.display());
         }
         let area = Self::estimated_area(window);
         self.groups.clear();
@@ -804,6 +837,9 @@ impl Workspace {
                 format!("復元: 見つからないファイル {} 件はターミナルに置き換えました ({})", missing.len(), missing[0].display()),
                 cx,
             );
+        }
+        if let Some(msg) = largefile::skipped_notice(&too_large) {
+            self.set_notice(msg, cx);
         }
         self.focus_active(window, cx);
         cx.notify();
@@ -884,6 +920,9 @@ impl Workspace {
         }
         self.group_seq = self.groups.len();
         self.cur = s.active_group.min(self.groups.len() - 1);
+        if let Some(msg) = largefile::skipped_notice(&std::mem::take(&mut self.startup_skipped)) {
+            self.set_notice(msg, cx);
+        }
         self.focus_active(window, cx);
         cx.notify();
     }
@@ -932,6 +971,16 @@ impl Workspace {
     /// `terminal.working_directory`). On failure the pane falls back to a terminal.
     fn startup_editor(&mut self, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) -> Option<Pane> {
         let path = if path.is_absolute() { path.to_path_buf() } else { prompt::default_base().join(path) };
+        // No dialog at launch: a file over the threshold stays closed (a terminal opens instead).
+        if let Some(size) = largefile::skip_at_startup(&path, config::get().editor.large_file_warn_bytes) {
+            eprintln!(
+                "minimal-terminal: startup: {} is {} (over editor.large_file_warn_bytes); opening a terminal instead",
+                path.display(),
+                largefile::format_mb(size)
+            );
+            self.startup_skipped.push(path);
+            return None;
+        }
         match editor::load(Some(&path)) {
             Ok(buf) => Some(self.new_editor_pane(buf, Some(path), window, cx)),
             Err(e) => {
@@ -1177,12 +1226,13 @@ impl Workspace {
     // ---- editor: open/save prompts and the unsaved-changes dialog ---------
 
     fn modal_active(&self) -> bool {
-        self.prompt.is_some() || self.confirm.is_some()
+        self.prompt.is_some() || self.confirm.is_some() || self.large.is_some()
     }
 
     fn open_prompt(&mut self, kind: PromptKind, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_rename();
         self.drop_confirm();
+        self.drop_large();
         self.rename_marked = None;
         // "Save as" starts from the buffer's current path.
         let mut input = LineInput::new();
@@ -1242,15 +1292,15 @@ impl Workspace {
         match &p.kind {
             PromptKind::Open(target) => {
                 let target = *target;
+                if let Some((path, size)) = path.as_ref().and_then(|f| Some((f.clone(), self.large_size(f)?))) {
+                    // Ask about the size before reading anything.
+                    self.large = Some(LargeState { path, size, action: LargeAction::Prompt(target) });
+                    window.focus(&self.focus_handle, cx);
+                    cx.notify();
+                    return;
+                }
                 match editor::load(path.as_deref()) {
-                    Ok(buf) => {
-                        let pane = self.new_editor_pane(buf, path, window, cx);
-                        match target {
-                            OpenTarget::Tab => self.new_tab_with(pane, window, cx),
-                            OpenTarget::Right => self.split_with(Axis::Horizontal, pane, window, cx),
-                            OpenTarget::Down => self.split_with(Axis::Vertical, pane, window, cx),
-                        }
-                    }
+                    Ok(buf) => self.open_loaded(buf, path, target, window, cx),
                     Err(e) => {
                         p.error = Some(e);
                         self.prompt = Some(p);
@@ -1317,6 +1367,74 @@ impl Workspace {
         cx.notify();
     }
 
+    /// A buffer loaded by the open prompt becomes a new tab / split.
+    fn open_loaded(&mut self, buf: crate::buffer::Buffer, path: Option<PathBuf>, target: OpenTarget, window: &mut Window, cx: &mut Context<Self>) {
+        let pane = self.new_editor_pane(buf, path, window, cx);
+        match target {
+            OpenTarget::Tab => self.new_tab_with(pane, window, cx),
+            OpenTarget::Right => self.split_with(Axis::Horizontal, pane, window, cx),
+            OpenTarget::Down => self.split_with(Axis::Vertical, pane, window, cx),
+        }
+    }
+
+    // ---- large file dialog ------------------------------------------------
+
+    /// Size of `path` when it is over `editor.large_file_warn_bytes`.
+    fn large_size(&self, path: &std::path::Path) -> Option<u64> {
+        largefile::warn_size(path, config::get().editor.large_file_warn_bytes)
+    }
+
+    /// Close the large-file dialog without an answer; a request behind it is refused.
+    fn drop_large(&mut self) {
+        if let Some(LargeState { action: LargeAction::Job(job), size, .. }) = self.large.take() {
+            let _ = job.reply.try_send(Reply::err(format!("{CANCELLED_PREFIX} ({} file)", largefile::format_mb(size))));
+        }
+    }
+
+    fn on_large_key(&mut self, ks: &gpui_kit::Keystroke, window: &mut Window, cx: &mut Context<Self>) {
+        match ks.key.as_str() {
+            "enter" => self.large_accept(window, cx),
+            "escape" => self.large_cancel(window, cx),
+            _ => {}
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn large_cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.drop_large();
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    /// "Open": read the file and carry on with what asked for it.
+    fn large_accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(LargeState { path, action, .. }) = self.large.take() else { return };
+        match action {
+            LargeAction::Prompt(target) => match editor::load(Some(&path)) {
+                Ok(buf) => self.open_loaded(buf, Some(path), target, window, cx),
+                Err(e) => {
+                    self.set_notice(format!("開けません: {e}"), cx);
+                    self.focus_active(window, cx);
+                }
+            },
+            LargeAction::Job(mut job) => match editor::load(Some(&path)) {
+                Ok(buf) => {
+                    // The decided file is the first of the remaining plans.
+                    if let Some((plan, _)) = job.plans.front_mut() {
+                        *plan = Plan::New(buf, path);
+                    }
+                    self.run_open_job(*job, window, cx);
+                }
+                Err(e) => {
+                    let _ = job.reply.try_send(Reply::err(e));
+                    self.focus_active(window, cx);
+                }
+            },
+        }
+        cx.notify();
+    }
+
     fn leaves_of(&self, closing: &Closing) -> Vec<Pane> {
         let mut v = Vec::new();
         match closing {
@@ -1363,6 +1481,7 @@ impl Workspace {
         self.rename_marked = None;
         let names = dirty.iter().map(|e| e.read(cx).title()).collect();
         self.drop_confirm();
+        self.drop_large();
         self.confirm = Some(ConfirmState { closing, names, job: None });
         window.focus(&self.focus_handle, cx);
         cx.notify();
@@ -1592,6 +1711,52 @@ impl Workspace {
             );
         }
 
+        if let Some(l) = &self.large {
+            let button = |id: &'static str, text: &'static str, primary: bool| {
+                div()
+                    .id(id)
+                    .px(px(12.))
+                    .py(px(5.))
+                    .rounded(px(6.))
+                    .text_size(px(12.))
+                    .cursor_pointer()
+                    .text_color(fg)
+                    .bg(if primary { accent } else { btn_bg })
+                    .hover(|h| h.bg(if primary { accent } else { btn_hover }))
+                    .child(text)
+            };
+            let (o, x) = (this.clone(), this.clone());
+            let boxed = div()
+                .mt(px(120.))
+                .w(px(440.))
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .p(px(16.))
+                .rounded(px(10.))
+                .bg(panel)
+                .border_1()
+                .border_color(edge)
+                .text_color(fg)
+                .child(div().text_size(px(14.)).child("大きいファイルです"))
+                .child(div().text_size(px(12.)).text_color(fg_dim).child(l.path.display().to_string()))
+                .child(div().text_size(px(12.)).text_color(fg_dim).child(largefile::confirm_message(l.size)))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .justify_end()
+                        .gap(px(8.))
+                        .child(button("large-cancel", "キャンセル (Esc)", false).on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                            x.update(cx, |this, cx| this.large_cancel(window, cx));
+                        }))
+                        .child(button("large-open", "開く (Enter)", true).on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                            o.update(cx, |this, cx| this.large_accept(window, cx));
+                        })),
+                );
+            return Some(backdrop.child(boxed).into_any_element());
+        }
+
         let c = self.confirm.as_ref()?;
         let button = |id: &'static str, text: &'static str, primary: bool| {
             div()
@@ -1709,12 +1874,16 @@ impl Workspace {
             seen.push(key.clone());
             match self.editor_with(&key, cx) {
                 Some(e) => plans.push_back((Plan::Existing(e), line)),
-                None => match editor::load(Some(&path)) {
-                    Ok(buf) => plans.push_back((Plan::New(buf, path), line)),
-                    Err(e) => {
-                        let _ = reply.try_send(Reply::err(e));
-                        return;
-                    }
+                // Over the size threshold: read only after the user agreed (see `run_open_job`).
+                None => match self.large_size(&path) {
+                    Some(size) => plans.push_back((Plan::Large(path, size), line)),
+                    None => match editor::load(Some(&path)) {
+                        Ok(buf) => plans.push_back((Plan::New(buf, path), line)),
+                        Err(e) => {
+                            let _ = reply.try_send(Reply::err(e));
+                            return;
+                        }
+                    },
                 },
             }
         }
@@ -1755,12 +1924,32 @@ impl Workspace {
     /// Place the remaining files of `job`; pauses at the unsaved-changes dialog.
     fn run_open_job(&mut self, mut job: OpenJob, window: &mut Window, cx: &mut Context<Self>) {
         while let Some((plan, line)) = job.plans.pop_front() {
+            // Size question first (before it touches any editor), then the unsaved-changes one.
+            let plan = match plan {
+                Plan::Large(path, size) => {
+                    if self.modal_active() {
+                        let _ = job.reply.try_send(Reply::err(
+                            "another dialog is open in minimal-terminal; finish it and try again",
+                        ));
+                        return;
+                    }
+                    self.commit_rename();
+                    self.rename_marked = None;
+                    job.plans.push_front((Plan::Large(path.clone(), size), line));
+                    self.large = Some(LargeState { path, size, action: LargeAction::Job(Box::new(job)) });
+                    window.focus(&self.focus_handle, cx);
+                    cx.notify();
+                    return;
+                }
+                p => p,
+            };
             let ed = match plan {
                 Plan::Existing(e) => {
                     self.reveal_pane(e.entity_id());
                     self.focus_active(window, cx);
                     e
                 }
+                Plan::Large(..) => unreachable!("handled above"),
                 Plan::New(buf, path) => {
                     // Only the first file may take over an editor (a decided reuse is kept).
                     let target = match job.replacing.take() {
@@ -1953,10 +2142,28 @@ impl Workspace {
         self.tree_rows.clone().expect("just filled")
     }
 
+    /// The tree is being shown: with `filetree.root: auto` take the focused pane's
+    /// directory as it is now (a fixed root stays). Expanded dirs outside a new root are dropped.
+    fn refresh_root_on_show(&mut self, cx: &App) {
+        let cfg = config::get();
+        let root = filetree::root_on_show(
+            self.tree.root(),
+            cfg.filetree.root.as_deref(),
+            self.pane_cwd(cx).as_deref(),
+            cfg.terminal.working_directory.as_deref(),
+            config::home().as_deref(),
+            &|p| p.is_dir(),
+        );
+        if self.tree.retarget_root(root) {
+            self.tree_rows = None;
+        }
+    }
+
     fn set_sidebar_mode(&mut self, mode: session::SidebarMode, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_rename();
         self.sidebar_mode = mode;
         if mode == session::SidebarMode::Files {
+            self.refresh_root_on_show(cx);
             if self.tree.poll() {
                 self.tree_rows = None;
             }
@@ -2068,6 +2275,9 @@ impl Workspace {
         self.open_files(vec![(file, None)], anchor, false, tx, window, cx);
         cx.spawn(async move |this, cx| {
             if let Ok(Reply { error: Some(e), .. }) = rx.recv().await {
+                if e.starts_with(CANCELLED_PREFIX) {
+                    return; // the user said no; nothing to report
+                }
                 let _ = this.update(cx, |this, cx| this.set_notice(format!("開けません: {e}"), cx));
             }
         })
@@ -2128,6 +2338,9 @@ impl Workspace {
 
     fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar = !self.sidebar;
+        if self.tree_showing() {
+            self.refresh_root_on_show(cx);
+        }
         self.commit_rename();
         self.focus_active(window, cx);
         cx.notify();
@@ -2215,6 +2428,9 @@ impl Workspace {
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let ks = &event.keystroke;
+        if self.large.is_some() {
+            return self.on_large_key(ks, window, cx);
+        }
         if self.confirm.is_some() {
             return self.on_confirm_key(ks, window, cx);
         }

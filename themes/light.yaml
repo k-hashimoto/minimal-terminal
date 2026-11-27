@@ -27,6 +27,7 @@ editor:
   set_editor_env: false   # true: shells in terminal panes get EDITOR/VISUAL="mt-edit --wait" (terminal.env wins)
   syntax_highlight: true  # tree-sitter syntax highlighting (by file extension; see docs/user/editor.md for languages)
   syntax_max_bytes: 1048576  # buffers larger than this are not highlighted (bytes)
+  large_file_warn_bytes: 20971520  # ask before opening a file larger than this (bytes; 0 = never ask)
   # font:                 # unset = same as the terminal font
   #   family: Menlo
   #   size: 11.0

@@ -268,6 +268,28 @@ impl Node {
         missing
     }
 
+    /// Editors whose file is `too_large` (`editor.large_file_warn_bytes`) become terminals
+    /// in the file's directory (restoring must not stop at a dialog). Returns those paths.
+    pub fn replace_large(&mut self, too_large: &dyn Fn(&Path) -> bool, is_dir: &dyn Fn(&Path) -> bool) -> Vec<PathBuf> {
+        let mut skipped = Vec::new();
+        match self {
+            Node::Terminal { .. } => {}
+            Node::Editor { path, .. } => {
+                if too_large(path) {
+                    let dir = path.parent().filter(|d| is_dir(d)).map(Path::to_path_buf);
+                    skipped.push(std::mem::take(path));
+                    *self = Node::Terminal { cwd: dir };
+                }
+            }
+            Node::Split { children, .. } => {
+                for c in children {
+                    skipped.extend(c.replace_large(too_large, is_dir));
+                }
+            }
+        }
+        skipped
+    }
+
     fn normalize(&mut self, depth: usize) -> Result<(), String> {
         if depth > MAX_DEPTH {
             return Err("layout is nested too deeply".into());
@@ -528,6 +550,23 @@ mod tests {
         // file and directory both gone
         let mut e = Node::editor(Some(Path::new("/gone/f.txt")), EditorView::default());
         assert_eq!(e.replace_missing(&|_| false, &|_| false).len(), 1);
+        assert_eq!(e, Node::Terminal { cwd: None });
+    }
+
+    #[test]
+    fn large_files_become_terminals_on_restore() {
+        let mut n = sample().groups[0].tabs[1].layout.clone();
+        let is_dir = |p: &Path| p == Path::new("/tmp");
+        // nothing too large: untouched
+        assert!(n.replace_large(&|_| false, &is_dir).is_empty());
+        assert_eq!(n.shape(), "R(E,D(T,T))");
+        let skipped = n.replace_large(&|p| p == Path::new("/tmp/a.rs"), &is_dir);
+        assert_eq!(skipped, vec![PathBuf::from("/tmp/a.rs")]);
+        assert_eq!(n.shape(), "R(T,D(T,T))", "layout kept, editor swapped for a terminal");
+        assert_eq!(n.leaves()[0], &term("/tmp"));
+        // the directory is gone as well: a plain terminal
+        let mut e = Node::editor(Some(Path::new("/gone/big.log")), EditorView::default());
+        assert_eq!(e.replace_large(&|_| true, &|_| false).len(), 1);
         assert_eq!(e, Node::Terminal { cwd: None });
     }
 

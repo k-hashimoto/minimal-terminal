@@ -52,7 +52,7 @@
 
 | キー | 型 | 既定値 | 説明 | 反映 |
 |---|---|---|---|---|
-| `filetree.root` | `auto` または絶対パス | `auto` | ツリーのルート。`auto` はフォーカス中のターミナルペインの作業ディレクトリ (取得できなければ `terminal.working_directory`、HOME)。パスは `~` 展開可、相対パスは警告して `auto`。存在しないパスは `auto` と同じ順で代替。リロードで固定パスを変えると即反映 (`auto` に戻した場合は現在のルートのまま `⌖` で合わせる) | 即時 |
+| `filetree.root` | `auto` または絶対パス | `auto` | ツリーのルート。`auto` は、ファイルツリーを表示するたびに、フォーカス中のターミナルペインのその時点の作業ディレクトリに更新する (取得できなければ `terminal.working_directory`、HOME)。固定パスは表示のたびには変えない。パスは `~` 展開可、相対パスは警告して `auto`。存在しないパスは `auto` と同じ順で代替。リロードで固定パスを変えると即反映 (`auto` に戻した場合は現在のルートのまま `⌖` で合わせる) | 即時 |
 | `filetree.show_hidden` | 真偽値 | `false` | ドットファイルを表示する | 即時 |
 | `filetree.respect_gitignore` | 真偽値 | `true` | `.gitignore` / `.ignore` / グローバル ignore / `.git/info/exclude` に該当するものを隠す | 即時 |
 | `filetree.max_entries` | 整数 (1–1000000) | `5000` | 1 ディレクトリあたりの表示上限。超過分は「…他 N 件」 | 即時 |
@@ -74,6 +74,7 @@
 | `editor.open_split` | `auto` / `right` / `down` | `auto` | `mt-edit` (とファイルツリー) が新しいエディタペインを分割して開く向き (同じタブにエディタがあれば再利用するので分割しない)。`auto`: 呼び出しペインが左右に並んだ分割 (縦の境界線で区切られたペイン群) の中にあれば呼び出しペインの下に、それ以外は右に開く。`right` / `down`: 常にその向き ([editor.md](editor.md#分割の向き-editoropen_split))。不正な値は警告して `auto` | 即時 |
 | `editor.syntax_highlight` | 真偽値 | `true` | シンタックスハイライト (拡張子から言語を判定。対応言語は [editor.md](editor.md)) | 即時 |
 | `editor.syntax_max_bytes` | 整数 (> 0) | `1048576` | これ (バイト) を超えるバッファはハイライトしない。ステータスバーに通知 | 即時 |
+| `editor.large_file_warn_bytes` | 整数 (0–1099511627776) | `20971520` | これ (バイト) を超えるファイルは、エディタで開く前に確認する (パス入力欄・ファイルツリー・`mt-edit`)。セッション復元と `startup:` の `editor:` は確認せず開かない。外部変更の自動再読み込みもしない。`0` で無効。不正値は警告して既定 ([editor.md](editor.md#巨大なファイルを開くとき)) | 即時 |
 | `editor.set_editor_env` | 真偽値 | `false` | `true`: ターミナルペインのシェルに `EDITOR` / `VISUAL` = `mt-edit --wait` を設定 (`terminal.env` の明示値が優先) | 新規 |
 
 `mt-edit` 用に、ターミナルペインのシェルには常に `MINIMAL_TERMINAL_IPC` / `MINIMAL_TERMINAL_PANE` が設定され、`PATH` の先頭にアプリ実行ファイルのディレクトリが足されます (`terminal.env` の同名キーより優先)。詳しくは [editor.md](editor.md)。

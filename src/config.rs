@@ -158,6 +158,8 @@ pub struct EditorConfig {
     pub syntax_highlight: bool,
     /// Buffers larger than this many bytes are not highlighted.
     pub syntax_max_bytes: usize,
+    /// Ask before opening a file larger than this many bytes (0 = never ask).
+    pub large_file_warn_bytes: usize,
 }
 
 /// `editor.open_split`: direction of the split `mt-edit` makes.
@@ -172,6 +174,8 @@ pub enum OpenSplit {
 pub const TAB_WIDTH_MAX: usize = 16;
 /// Upper bound accepted for `editor.syntax_max_bytes` (1 GiB).
 pub const SYNTAX_MAX_BYTES_LIMIT: usize = 1 << 30;
+/// Upper bound accepted for `editor.large_file_warn_bytes` (1 TiB).
+pub const LARGE_FILE_WARN_LIMIT: usize = 1 << 40;
 
 /// Allowed sidebar width range (px); also used to clamp dragging.
 pub const SIDEBAR_WIDTH_MIN: f32 = 140.0;
@@ -253,6 +257,7 @@ fn blank() -> Config {
             set_editor_env: false,
             syntax_highlight: true,
             syntax_max_bytes: 1_048_576,
+            large_file_warn_bytes: 20_971_520,
         },
         window: WindowConfig {
             columns: 0,
@@ -706,6 +711,17 @@ fn positive_usize(m: &Mapping, sec: &str, key: &str, max: usize) -> Option<usize
     }
 }
 
+/// Like `positive_usize` but 0 is allowed (it means "off" for the setting).
+fn nonneg_usize(m: &Mapping, sec: &str, key: &str, max: usize) -> Option<usize> {
+    let v: usize = field(m, sec, key)?;
+    if v <= max {
+        Some(v)
+    } else {
+        warn(format!("invalid `{sec}.{key}`: must be 0..={max}; using default"));
+        None
+    }
+}
+
 fn nonempty_string(m: &Mapping, sec: &str, key: &str) -> Option<String> {
     let s: String = field(m, sec, key)?;
     if s.trim().is_empty() {
@@ -810,8 +826,11 @@ fn read_editor(m: &Mapping, out: &mut EditorConfig) {
     check_keys(
         m,
         "editor.",
-        &["tab_width", "insert_spaces", "line_numbers", "wrap", "font", "open_split", "set_editor_env", "syntax_highlight", "syntax_max_bytes"],
+        &["tab_width", "insert_spaces", "line_numbers", "wrap", "font", "open_split", "set_editor_env", "syntax_highlight", "syntax_max_bytes", "large_file_warn_bytes"],
     );
+    if let Some(v) = nonneg_usize(m, "editor", "large_file_warn_bytes", LARGE_FILE_WARN_LIMIT) {
+        out.large_file_warn_bytes = v;
+    }
     if let Some(v) = field::<bool>(m, "editor", "syntax_highlight") {
         out.syntax_highlight = v;
     }
@@ -1363,7 +1382,7 @@ mod tests {
                 ("ui", &["sidebar_width"][..]),
                 (
                     "editor",
-                    &["tab_width", "insert_spaces", "line_numbers", "wrap", "open_split", "set_editor_env", "syntax_highlight", "syntax_max_bytes"],
+                    &["tab_width", "insert_spaces", "line_numbers", "wrap", "open_split", "set_editor_env", "syntax_highlight", "syntax_max_bytes", "large_file_warn_bytes"],
                 ),
                 ("filetree", &["root", "show_hidden", "respect_gitignore", "max_entries"]),
                 ("font", &["family", "fallback", "size", "line_height"]),
@@ -1852,6 +1871,25 @@ mod tests {
         let c = parse_in("theme: t.yaml\n", &d);
         assert_eq!((c.theme.editor.syntax.get(Cat::Keyword), c.theme.editor.syntax.get(Cat::Type)), (Some(0xaa0000), Some(0x00aa00)));
         assert_eq!(c.theme.editor.syntax.get(Cat::String), Some(0xce9178)); // unset in the theme => embedded default
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn large_file_warn_bytes_parses_composes_and_falls_back() {
+        assert_eq!(Config::default().editor.large_file_warn_bytes, 20_971_520);
+        assert_eq!(parse("editor:\n  large_file_warn_bytes: 1000\n", "t").editor.large_file_warn_bytes, 1000);
+        // 0 is valid: the warning is off
+        assert_eq!(parse("editor:\n  large_file_warn_bytes: 0\n", "t").editor.large_file_warn_bytes, 0);
+        // invalid values fall back to the default, per item (the neighbour is kept)
+        for bad in ["-1", "\"big\"", "1.5", "2000000000000000", "true"] {
+            let c = parse(&format!("editor:\n  large_file_warn_bytes: {bad}\n  tab_width: 2\n"), "t");
+            assert_eq!((c.editor.large_file_warn_bytes, c.editor.tab_width), (20_971_520, 2), "{bad}");
+        }
+        // theme file < config.yaml (also: config.yaml 0 beats a theme value)
+        let d = tmpdir("large-warn-prec");
+        std::fs::write(d.join("themes/t.yaml"), "editor:\n  large_file_warn_bytes: 5000\n").unwrap();
+        assert_eq!(parse_in("theme: t.yaml\n", &d).editor.large_file_warn_bytes, 5000);
+        assert_eq!(parse_in("theme: t.yaml\neditor:\n  large_file_warn_bytes: 0\n", &d).editor.large_file_warn_bytes, 0);
         let _ = std::fs::remove_dir_all(&d);
     }
 

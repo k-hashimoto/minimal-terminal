@@ -142,6 +142,18 @@ impl Tree {
         }
     }
 
+    /// Re-decide the root when the tree is shown (`root_on_show`). Unlike `set_root` this
+    /// drops expanded directories outside the new root (those under it stay open).
+    /// Returns `true` when the root changed.
+    pub fn retarget_root(&mut self, root: PathBuf) -> bool {
+        if root == self.root {
+            return false;
+        }
+        self.expanded.retain(|p| p.starts_with(&root));
+        self.set_root(root);
+        true
+    }
+
     /// Apply new options; `true` when they changed (listings are dropped and reloaded).
     pub fn set_opts(&mut self, opts: Opts) -> bool {
         if opts == self.opts {
@@ -388,6 +400,24 @@ pub fn resolve_root(
         .unwrap_or_else(|| PathBuf::from("/"))
 }
 
+/// The root to use each time the tree is shown. With `filetree.root: auto` (`fixed_cfg`
+/// is `None`) it is decided again, like `resolve_root`, from the pane's directory as it is
+/// now; a fixed path never changes on show (`current` stays; `⌖` and a settings reload
+/// are the ways back to it).
+pub fn root_on_show(
+    current: &Path,
+    fixed_cfg: Option<&Path>,
+    pane_cwd: Option<&Path>,
+    work_dir: Option<&Path>,
+    home: Option<&Path>,
+    is_dir: &dyn Fn(&Path) -> bool,
+) -> PathBuf {
+    if fixed_cfg.is_some() {
+        return current.to_path_buf();
+    }
+    resolve_root(None, pane_cwd, work_dir, home, is_dir)
+}
+
 /// `/Users/me/src` -> `~/src` for display.
 pub fn tilde(p: &Path, home: Option<&Path>) -> String {
     if let Some(h) = home {
@@ -629,6 +659,50 @@ mod tests {
         assert_eq!(resolve_root(None, None, None, None, &ok), PathBuf::from("/"));
         // relative paths are never a root
         assert_eq!(resolve_root(None, Some(Path::new("rel")), None, Some(c), &|_| true), c);
+    }
+
+    #[test]
+    fn root_is_recomputed_on_show_only_for_auto() {
+        let ok = |p: &Path| p.starts_with("/exists");
+        let (a, b, c) = (Path::new("/exists/pane"), Path::new("/exists/work"), Path::new("/exists/home"));
+        let cur = Path::new("/exists/old");
+        // auto: follows the pane's directory as it is now, every time
+        assert_eq!(root_on_show(cur, None, Some(a), Some(b), Some(c), &ok), a);
+        assert_eq!(root_on_show(a, None, Some(Path::new("/exists/other")), Some(b), Some(c), &ok), Path::new("/exists/other"));
+        // cwd unavailable (or gone): the old fallback chain
+        assert_eq!(root_on_show(cur, None, None, Some(b), Some(c), &ok), b);
+        assert_eq!(root_on_show(cur, None, Some(Path::new("/gone")), None, Some(c), &ok), c);
+        assert_eq!(root_on_show(cur, None, None, None, None, &ok), PathBuf::from("/"));
+        // a fixed path is never recomputed on show
+        let fixed = Path::new("/exists/fixed");
+        assert_eq!(root_on_show(fixed, Some(fixed), Some(a), Some(b), Some(c), &ok), fixed);
+        assert_eq!(root_on_show(cur, Some(fixed), Some(a), Some(b), Some(c), &ok), cur);
+    }
+
+    #[test]
+    fn retarget_root_keeps_only_expanded_dirs_under_the_new_root() {
+        let mut t = Tree::new(PathBuf::from("/r"), opts());
+        t.set_expanded(vec![PathBuf::from("/r/a"), PathBuf::from("/r/a/b"), PathBuf::from("/r/c")]);
+        // same root: nothing changes
+        assert!(!t.retarget_root(PathBuf::from("/r")));
+        assert_eq!(t.expanded_paths().len(), 3);
+        // into a subdirectory: what is below stays, the rest goes
+        assert!(t.retarget_root(PathBuf::from("/r/a")));
+        assert_eq!(t.root(), Path::new("/r/a"));
+        assert_eq!(t.expanded_paths(), vec![PathBuf::from("/r/a"), PathBuf::from("/r/a/b")]);
+        // a sibling-looking prefix is not "under" (component-wise)
+        let mut t = Tree::new(PathBuf::from("/r"), opts());
+        t.set_expanded(vec![PathBuf::from("/r/ab"), PathBuf::from("/r/a/x")]);
+        assert!(t.retarget_root(PathBuf::from("/r/a")));
+        assert_eq!(t.expanded_paths(), vec![PathBuf::from("/r/a/x")]);
+        // elsewhere entirely: everything is dropped
+        assert!(t.retarget_root(PathBuf::from("/other")));
+        assert!(t.expanded_paths().is_empty());
+        // plain set_root (the ⌖ button, startup) keeps the set as before
+        let mut t = Tree::new(PathBuf::from("/r"), opts());
+        t.set_expanded(vec![PathBuf::from("/r/a")]);
+        t.set_root(PathBuf::from("/other"));
+        assert_eq!(t.expanded_paths().len(), 1);
     }
 
     #[test]

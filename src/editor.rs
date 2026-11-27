@@ -16,6 +16,7 @@ use gpui_kit::{
 use crate::buffer::{self, char_at_col, col_of, segments_keyed, wrap_chunks, Buffer};
 use crate::config;
 use crate::diskwatch::{self, Action, Change, DiskRecord};
+use crate::largefile;
 use crate::search::{Field, SearchModel};
 use crate::session::EditorView;
 use crate::syntax::{Highlights, Lang, Syntax, CATS};
@@ -105,6 +106,8 @@ enum Banner {
     Deleted,
     /// Saving would overwrite a disk version this pane has not seen.
     ConfirmOverwrite,
+    /// Changed on disk and now over `editor.large_file_warn_bytes`: not reloaded by itself.
+    TooLarge,
 }
 
 /// (cell width, line height) of the editor font.
@@ -160,6 +163,8 @@ pub struct EditorPane {
     /// What the file on disk looked like when this pane last read or wrote it.
     rec: DiskRecord,
     banner: Option<Banner>,
+    /// Size of the file that raised `Banner::TooLarge`.
+    large_size: u64,
 }
 
 impl EventEmitter<PaneEvent> for EditorPane {}
@@ -177,6 +182,7 @@ impl EditorPane {
         Self {
             rec,
             banner: None,
+            large_size: 0,
             buf,
             path,
             focus_handle: cx.focus_handle(),
@@ -307,7 +313,7 @@ impl EditorPane {
     /// Look at the file on disk (called about once a second and when the window is
     /// activated). A clean buffer follows the file; unsaved edits make a conflict bar.
     pub fn poll_external(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.banner, Some(Banner::Changed | Banner::ConfirmReload | Banner::ConfirmOverwrite)) {
+        if matches!(self.banner, Some(Banner::Changed | Banner::ConfirmReload | Banner::ConfirmOverwrite | Banner::TooLarge)) {
             return; // waiting for the user
         }
         let Some(path) = self.path.clone() else { return };
@@ -315,7 +321,18 @@ impl EditorPane {
         match diskwatch::decide(change, self.is_dirty()) {
             Action::Nothing => self.rec = now, // e.g. touched, same content
             Action::Reload => {
-                self.reload_from_disk(cx);
+                // A file that grew past the threshold is not read behind the user's back.
+                match largefile::warn_size(&path, config::get().editor.large_file_warn_bytes) {
+                    Some(size) => {
+                        self.large_size = size;
+                        self.banner = Some(Banner::TooLarge);
+                        cx.emit(PaneEvent::Notice(format!("外部で変更されましたが大きいため再読み込みしません ({}): {}", largefile::format_mb(size), self.title())));
+                        self.changed(cx);
+                    }
+                    None => {
+                        self.reload_from_disk(cx);
+                    }
+                }
             }
             Action::Warn(c) => {
                 self.banner = Some(if c == Change::Deleted { Banner::Deleted } else { Banner::Changed });
@@ -973,23 +990,28 @@ impl EditorPane {
     fn render_banner(&self, cx: &mut Context<Self>) -> Option<gpui_kit::Div> {
         type Handler = fn(&mut EditorPane, &mut Context<EditorPane>);
         let b = self.banner?;
+        let large_msg = format!("⚠ ファイルが外部で変更されました。大きいため ({}) 自動では再読み込みしません", largefile::format_mb(self.large_size));
         let cfg = config::get();
         let (th, ec) = (&cfg.theme, &cfg.theme.editor);
-        let (msg, buttons): (&str, Vec<(&str, Handler)>) = match b {
+        let (msg, buttons): (String, Vec<(&str, Handler)>) = match b {
             Banner::Changed => (
-                "⚠ ファイルが外部で変更されました",
+                "⚠ ファイルが外部で変更されました".into(),
                 vec![("再読み込み (自分の変更を破棄)", Self::banner_reload), ("自分の変更を保持", Self::banner_keep)],
             ),
             Banner::ConfirmReload => (
-                "未保存の変更を破棄して、ディスク上の内容を読み込みますか?",
+                "未保存の変更を破棄して、ディスク上の内容を読み込みますか?".into(),
                 vec![("破棄して再読み込み (Enter)", Self::banner_discard_reload), ("キャンセル (Esc)", Self::banner_cancel)],
             ),
             Banner::Deleted => (
-                "⚠ ファイルが削除または移動されました (保存すると再作成されます)",
+                "⚠ ファイルが削除または移動されました (保存すると再作成されます)".into(),
                 vec![("保存して再作成", Self::do_save), ("閉じる", Self::banner_dismiss)],
             ),
+            Banner::TooLarge => (
+                large_msg,
+                vec![("再読み込み", Self::banner_reload), ("このまま (自分の内容を保持)", Self::banner_keep)],
+            ),
             Banner::ConfirmOverwrite => (
-                "⚠ ディスク上のファイルが外部で変更されています。保存すると外部の変更を上書きします",
+                "⚠ ディスク上のファイルが外部で変更されています。保存すると外部の変更を上書きします".into(),
                 vec![("上書き保存 (Enter)", Self::write_now), ("キャンセル (Esc)", Self::banner_cancel)],
             ),
         };
