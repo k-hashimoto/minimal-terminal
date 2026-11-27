@@ -1816,7 +1816,7 @@
       "type": "object",
       "properties": {
         "restore": {
-          "description": "true: save the layout (groups/tabs/splits, terminal cwd, editor files) to\n~/.config/minimal-terminal/state/session.json and restore it at launch. Ignored while\n`startup` is set.",
+          "description": "true: save the layout (groups/tabs/splits, terminal cwd, editor files) to\n~/.config/minimal-terminal/state/session.json and restore it at launch. Ignored while\nan explicit `startup` is set (the built-in default `startup` yields to a saved session).",
           "type": [
             "boolean",
             "null"
@@ -2064,7 +2064,7 @@
       "type": "object",
       "properties": {
         "groups": {
-          "description": "Groups in sidebar order (1-20; more are ignored with a warning).",
+          "description": "Groups in sidebar order (1-20; more are ignored with a warning). The built-in default\n(groups \"標準\" and \"設定\") applies only without a saved session; writing this list\nreplaces it and wins over the saved session. Paths accept ~, $HOME, ${config_dir}, ${config_file}.",
           "type": [
             "array",
             "null"
@@ -2073,7 +2073,39 @@
             "$ref": "#/definitions/GroupSection"
           },
           "minItems": 1,
-          "maxItems": 20
+          "maxItems": 20,
+          "default": [
+            {
+              "name": "標準",
+              "active": true,
+              "tabs": [
+                {
+                  "cwd": "~"
+                }
+              ]
+            },
+            {
+              "name": "設定",
+              "tabs": [
+                {
+                  "title": "config",
+                  "layout": {
+                    "split": "right",
+                    "ratio": 0.5,
+                    "panes": [
+                      {
+                        "cwd": "${config_dir}",
+                        "focus": true
+                      },
+                      {
+                        "editor": "${config_file}"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
         }
       },
       "additionalProperties": false
@@ -2214,7 +2246,7 @@
       "type": "object",
       "properties": {
         "cwd": {
-          "description": "Absolute working directory (`~` allowed; must exist). Inherits the tab's `cwd`.",
+          "description": "Absolute working directory (`~`, `$HOME`, `${config_dir}` allowed; must exist). Inherits the tab's `cwd`.",
           "type": [
             "string",
             "null"
@@ -2228,7 +2260,7 @@
           ]
         },
         "editor": {
-          "description": "Open this file in an editor pane (`~` allowed; relative paths use terminal.working_directory).",
+          "description": "Open this file in an editor pane (`~`, `$HOME`, `${config_dir}`, `${config_file}` allowed; relative paths use terminal.working_directory).",
           "type": [
             "string",
             "null"

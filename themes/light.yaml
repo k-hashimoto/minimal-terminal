@@ -36,8 +36,8 @@ editor:
 
 # --- session --- (restore the last layout at launch; applied immediately on reload)
 session:
-  restore: true           # true: save the layout (groups/tabs/splits, terminal cwd, editor files) to ~/.config/minimal-terminal/state/session.json and restore it at launch. Ignored (neither restored nor saved) while `startup:` is set
-  restore_window: true    # true: also restore the window size/position/maximized state and the sidebar (needs `restore`). false: open at window.columns/rows. Not restored while `startup:` is set
+  restore: true           # true: save the layout (groups/tabs/splits, terminal cwd, editor files) to ~/.config/minimal-terminal/state/session.json and restore it at launch. Ignored (neither restored nor saved) while a `startup:` you wrote yourself is set (the default `startup:` below yields to a saved session)
+  restore_window: true    # true: also restore the window size/position/maximized state and the sidebar (needs `restore`). false: open at window.columns/rows. Not restored while a `startup:` you wrote yourself is set
   save_interval_secs: 2   # 1-3600; while the state changes, it is written at most this often (also saved on quit)
 
 # --- filetree --- (sidebar file tree; applied immediately on reload. Colors: theme.filetree below)
@@ -177,8 +177,27 @@ theme:
     muted: "#6e7781"           # icons, root path, "...and N more"
 
 # --- startup --- (applied at launch only; changes need a restart. See docs/startup-spec.md)
-# Omitted = one group "Group 1" with one tab / one pane. Commands are typed into the
-# interactive shell, so ONLY write commands you trust: this file is executed at launch.
+# Default layout: group "標準" (a terminal in ~, selected at launch) and group "設定" (left: a terminal in
+# the config directory, right: the config file in the built-in editor). It only applies when there is no saved
+# session to restore (first launch, `session.restore: false`); a saved session wins. A `startup:` you write
+# yourself (config.yaml / a theme) replaces this list and wins over the saved session. Paths accept ~, $HOME,
+# ${config_dir} and ${config_file} (the config file in use: follows --config / MINIMAL_TERMINAL_CONFIG).
+startup:
+  groups:
+    - name: 標準
+      active: true
+      tabs:
+        - cwd: "~"
+    - name: 設定
+      tabs:
+        - title: config
+          layout:
+            split: right
+            ratio: 0.5
+            panes:
+              - { cwd: "${config_dir}", focus: true }
+              - { editor: "${config_file}" }
+# Example of your own layout (commands are typed into the interactive shell, so ONLY write commands you trust):
 # startup:
 #   groups:                       # list order = sidebar order (max 20)
 #     - name: Dev

@@ -49,7 +49,7 @@ theme: dark.yaml    # themes/ → themes/builtin/ → 組み込みの順に探�
 
 ## セッション復元
 
-終了時のレイアウト (グループ / タブ / ペイン分割 / ターミナルの作業ディレクトリ / 開いていたファイルとカーソル位置) は `~/.config/minimal-terminal/state/session.json` に保存され、次の起動で復元されます (`session.restore`、既定 true)。未保存の編集内容は復元されません。`startup:` を設定しているときは startup が優先され、復元も保存も行いません。複数のインスタンスを同時に動かすと最後に書いたものが勝ちます。詳細は [editor.md](editor.md)。サイドバーの表示モード (グループ / ファイルツリー)・開閉・幅と展開中のディレクトリ ([filetree.md](filetree.md))、ウィンドウの大きさ・位置・最大化状態 (`session.restore_window`、既定 true。`startup:` 設定時は復元しない) も保存されます。
+終了時のレイアウト (グループ / タブ / ペイン分割 / ターミナルの作業ディレクトリ / 開いていたファイルとカーソル位置) は `~/.config/minimal-terminal/state/session.json` に保存され、次の起動で復元されます (`session.restore`、既定 true)。未保存の編集内容は復元されません。自分で `startup:` を書いているときは startup が優先され、復元も保存も行いません (テーマ既定の `startup` は保存済みセッションが無いときだけ使われます)。複数のインスタンスを同時に動かすと最後に書いたものが勝ちます。詳細は [editor.md](editor.md)。サイドバーの表示モード (グループ / ファイルツリー)・開閉・幅と展開中のディレクトリ ([filetree.md](filetree.md))、ウィンドウの大きさ・位置・最大化状態 (`session.restore_window`、既定 true。自分で `startup:` を書いたときは復元しない) も保存されます。
 
 ## 再起動が必要な項目
 

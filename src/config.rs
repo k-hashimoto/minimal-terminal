@@ -231,6 +231,9 @@ pub struct Config {
     pub theme_dirs: Vec<PathBuf>,
     /// Startup layout (`startup:`); `None` = one group, one tab, one pane. Applied at launch only.
     pub startup: Option<crate::startup::StartupConfig>,
+    /// `startup` is exactly the embedded default layout (the user wrote none of their own).
+    /// Such a layout only applies when there is no saved session to restore.
+    pub startup_is_default: bool,
     /// Keyboard shortcuts (`keybindings:`), applied by `keymap::apply` (also on reload).
     pub keybindings: crate::keymap::Keybindings,
 }
@@ -291,6 +294,7 @@ fn blank() -> Config {
         theme_source: None,
         theme_dirs: Vec::new(),
         startup: None,
+        startup_is_default: false,
         keybindings: crate::keymap::Keybindings::default(),
     }
 }
@@ -299,7 +303,11 @@ impl Default for Config {
     fn default() -> Self {
         static DEFAULTS: OnceLock<Config> = OnceLock::new();
         DEFAULTS
-            .get_or_init(|| parse_with(DEFAULT_CONFIG_YAML, "<embedded default>", blank(), None))
+            .get_or_init(|| {
+                let mut c = parse_with(DEFAULT_CONFIG_YAML, "<embedded default>", blank(), None);
+                c.startup_is_default = c.startup.is_some();
+                c
+            })
             .clone()
     }
 }
@@ -681,7 +689,14 @@ pub(crate) fn parse_layered(
     if let Some(m) = section(&merged, "terminal") {
         read_terminal(&m, &mut cfg.terminal);
     }
-    cfg.startup = crate::startup::read_startup(merged.get("startup"));
+    // The embedded default's startup stays unless a theme / config.yaml writes `startup`.
+    // A layout identical to the embedded one (e.g. the generated themes/dark.yaml) still
+    // counts as the default; anything else is the user's explicit choice.
+    if merged.contains_key("startup") {
+        let new = crate::startup::read_startup(merged.get("startup"));
+        cfg.startup_is_default = cfg.startup_is_default && new.is_some() && new == cfg.startup;
+        cfg.startup = new;
+    }
     let explicit = crate::keymap::read(merged.get("keybindings"), &mut cfg.keybindings);
     crate::keymap::resolve_conflicts(&mut cfg.keybindings, &explicit);
     match merged.get("theme") {
@@ -839,6 +854,38 @@ fn unit_f32(m: &Mapping, sec: &str, key: &str) -> Option<f32> {
         warn(format!("invalid `{sec}.{key}`: must be within 0.0..=1.0; using default"));
         None
     }
+}
+
+/// Path expansion for `startup:` (`cwd` / `editor`): `~`, `$HOME` / `${HOME}` as a leading
+/// component, and `${config_dir}` / `${config_file}` = the config file in use (`--config` /
+/// env aware; default `~/.config/minimal-terminal/[config.yaml]`).
+pub(crate) fn expand_path_vars(v: &str) -> PathBuf {
+    let (cfg_file, cfg_dir) = match SOURCE.get().cloned().flatten() {
+        Some((p, _)) => (Some(p.clone()), Some(config_dir(&p))),
+        None => {
+            let d = home().map(|h| h.join(".config/minimal-terminal"));
+            (d.as_ref().map(|d| d.join("config.yaml")), d)
+        }
+    };
+    expand_path_vars_with(v, home(), cfg_file, cfg_dir)
+}
+
+fn expand_path_vars_with(v: &str, home: Option<PathBuf>, cfg_file: Option<PathBuf>, cfg_dir: Option<PathBuf>) -> PathBuf {
+    let lead = |name: &str, base: &Option<PathBuf>| -> Option<PathBuf> {
+        let b = base.as_ref()?;
+        let rest = v.strip_prefix(name)?;
+        if rest.is_empty() {
+            Some(b.clone())
+        } else {
+            rest.strip_prefix('/').map(|r| b.join(r))
+        }
+    };
+    lead("${config_file}", &cfg_file)
+        .or_else(|| lead("${config_dir}", &cfg_dir))
+        .or_else(|| lead("${HOME}", &home))
+        .or_else(|| lead("$HOME", &home))
+        .or_else(|| lead("~", &home))
+        .unwrap_or_else(|| PathBuf::from(v))
 }
 
 pub(crate) fn expand_tilde(v: &str) -> PathBuf {
@@ -1955,9 +2002,69 @@ mod tests {
     }
 
     #[test]
+    fn default_startup_has_standard_and_settings_groups() {
+        use crate::startup::Layout;
+        let c = Config::default();
+        let s = c.startup.as_ref().unwrap();
+        assert_eq!(s.groups.len(), 2);
+        assert_eq!(s.groups[0].name.as_deref(), Some("標準"));
+        assert_eq!(s.groups[1].name.as_deref(), Some("設定"));
+        assert_eq!(s.active_group, 0); // 標準 is selected at launch
+        match &s.groups[0].tabs[0].layout {
+            Layout::Pane(p) => assert_eq!((p.cwd.clone(), p.editor.clone()), (home(), None)),
+            l => panic!("{l:?}"),
+        }
+        match &s.groups[1].tabs[0].layout {
+            Layout::Split { dir, children, .. } => {
+                assert_eq!(*dir, crate::startup::SplitDir::Right);
+                let (Layout::Pane(l), Layout::Pane(r)) = (&children[0], &children[1]) else { panic!() };
+                let d = home().unwrap().join(".config/minimal-terminal");
+                if d.is_dir() {
+                    assert_eq!(l.cwd.as_ref(), Some(&d));
+                }
+                assert_eq!(r.editor.as_ref(), Some(&d.join("config.yaml")));
+            }
+            l => panic!("{l:?}"),
+        }
+    }
+
+    #[test]
+    fn explicit_startup_is_not_default_and_unset_keeps_default() {
+        let dir = tmpdir("startup-default-flag");
+        // nothing written / theme without startup => the embedded default stays
+        assert!(parse_in("theme: dark.yaml\n", &dir).startup_is_default);
+        assert!(parse_in("font:\n  size: 12\n", &dir).startup_is_default);
+        // the generated dark theme carries the same layout => still the default
+        assert!(parse("theme: dark.yaml\n", "t").startup_is_default);
+        // user-written (even a single group) => explicit
+        let c = parse_in("startup:\n  groups:\n    - {name: Mine}\n", &dir);
+        assert!(!c.startup_is_default);
+        assert_eq!(c.startup.unwrap().groups.len(), 1);
+        // a theme's own startup is explicit too
+        std::fs::write(dir.join("themes/t.yaml"), "startup:\n  groups:\n    - {name: T}\n").unwrap();
+        assert!(!parse_in("theme: t.yaml\n", &dir).startup_is_default);
+    }
+
+    #[test]
+    fn startup_path_vars_expand() {
+        let h = Some(PathBuf::from("/home/u"));
+        let f = Some(PathBuf::from("/cfg/my.yaml"));
+        let d = Some(PathBuf::from("/cfg"));
+        let x = |v: &str| expand_path_vars_with(v, h.clone(), f.clone(), d.clone());
+        assert_eq!(x("~"), PathBuf::from("/home/u"));
+        assert_eq!(x("~/a"), PathBuf::from("/home/u/a"));
+        assert_eq!(x("$HOME/a"), PathBuf::from("/home/u/a"));
+        assert_eq!(x("${HOME}"), PathBuf::from("/home/u"));
+        assert_eq!(x("${config_dir}/themes"), PathBuf::from("/cfg/themes"));
+        assert_eq!(x("${config_file}"), PathBuf::from("/cfg/my.yaml"));
+        assert_eq!(x("$HOMEX/a"), PathBuf::from("$HOMEX/a")); // not a leading component
+        assert_eq!(x("/abs/p"), PathBuf::from("/abs/p"));
+    }
+
+    #[test]
     fn startup_default_absent_and_theme_config_merge() {
-        // embedded default has no startup => legacy
-        assert!(Config::default().startup.is_none());
+        // embedded default has the 標準 + 設定 layout
+        assert!(Config::default().startup.is_some() && Config::default().startup_is_default);
         let dir = tmpdir("startup-merge");
         std::fs::create_dir_all(dir.join("themes")).unwrap();
         std::fs::write(

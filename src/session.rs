@@ -372,11 +372,15 @@ pub fn session_path() -> Option<PathBuf> {
     state_dir().map(|d| d.join("session.json"))
 }
 
-/// Session restore is on: `session.restore` and no `startup:` layout (which wins).
+/// Session restore is on: `session.restore` and no explicit `startup:` layout (which wins).
+/// The embedded default layout does not count: it only fills in when nothing is saved.
 /// While off, the file is neither read nor written.
 pub fn enabled() -> bool {
-    let c = crate::config::get();
-    c.session.restore && c.startup.is_none()
+    enabled_for(&crate::config::get())
+}
+
+fn enabled_for(c: &crate::config::Config) -> bool {
+    c.session.restore && (c.startup.is_none() || c.startup_is_default)
 }
 
 /// Working directory a terminal starts in: the saved one, else `terminal.working_directory`
@@ -451,6 +455,21 @@ pub fn parse(bytes: &[u8]) -> Result<Session, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn default_startup_does_not_disable_restore_but_explicit_does() {
+        use crate::config::Config;
+        let mut c = Config::default();
+        assert!(c.startup.is_some() && c.startup_is_default);
+        assert!(enabled_for(&c)); // embedded default layout: restore stays on
+        c.session.restore = false;
+        assert!(!enabled_for(&c));
+        c.session.restore = true;
+        c.startup_is_default = false; // user-written startup wins
+        assert!(!enabled_for(&c));
+        c.startup = None;
+        assert!(enabled_for(&c));
+    }
+
     use super::*;
 
     fn tmpdir(name: &str) -> PathBuf {

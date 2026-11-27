@@ -196,7 +196,7 @@ window:
 | `editor.syntax_highlight` | boolean | - | `true` | immediate | Tree-sitter syntax highlighting (chosen by file extension). |
 | `editor.syntax_max_bytes` | integer | 1..1073741824 | `1048576` | immediate | Buffers larger than this many bytes are not highlighted (1 to 1073741824). |
 | `editor.large_file_warn_bytes` | integer | 0..1099511627776 | `20971520` | immediate | Ask before opening a file larger than this many bytes (0 = never ask; max 1099511627776). |
-| `session.restore` | boolean | - | `true` | immediate | true: save the layout (groups/tabs/splits, terminal cwd, editor files) to ~/.config/minimal-terminal/state/session.json and restore it at launch. Ignored while `startup` is set. |
+| `session.restore` | boolean | - | `true` | immediate | true: save the layout (groups/tabs/splits, terminal cwd, editor files) to ~/.config/minimal-terminal/state/session.json and restore it at launch. Ignored while an explicit `startup` is set (the built-in default `startup` yields to a saved session). |
 | `session.restore_window` | boolean | - | `true` | immediate | true: also restore the window size/position/maximized state and the sidebar (needs `restore`). false: open at window.columns/rows. |
 | `session.save_interval_secs` | integer | 1..3600 | `2` | immediate | While the state changes it is written at most this often, in seconds (1-3600). |
 | `filetree.root` | string | pattern ^\s*([aA][uU][tT][oO]\|~.*\|/.*)\s*$ | `"auto"` | immediate | `auto` = the focused terminal pane's directory, or an absolute path (`~` allowed). |
@@ -216,7 +216,7 @@ window:
 | `terminal.scrollback` | integer | 0..1000000 | `10000` | new_panes | Scrollback lines (0-1000000). |
 | `terminal.env` | map | - | `{"TERM":"xterm-256color","COLORTERM":"truecolor"}` | new_panes | Environment variables for the shell (values may be strings, numbers or booleans). |
 | `keybindings.<action>` | string \| string[] \| null | key strings such as `cmd-shift-]`; `null` / `[]` disables | per action (`config actions`) | immediate | Rebind one action. Action names, scopes and default keys: `minimal-terminal config actions`. |
-| `startup.groups` | object[] | max 20 items; min 1 items | - | restart | Groups in sidebar order (1-20; more are ignored with a warning). |
+| `startup.groups` | object[] | max 20 items; min 1 items | `[{"name":"標準","active":true,"tabs":[{"cwd":"~"}]},{"name":"設定","tabs":[{"title":"config","layout":{"split":"right","ratio":0.5,"panes":[{"cwd":"${config_dir}","focus":true},{"editor":"${config_file}"}]}}]}]` | restart | Groups in sidebar order (1-20; more are ignored with a warning). The built-in default (groups "標準" and "設定") applies only without a saved session; writing this list replaces it and wins over the saved session. Paths accept ~, $HOME, ${config_dir}, ${config_file}. |
 | `startup.groups[].name` | string | - | - | restart | Group name (default "Group N"; at most 40 characters). |
 | `startup.groups[].active` | boolean | - | - | restart | true: this group is selected at launch (default: the first; the first `true` wins). |
 | `startup.groups[].tabs` | object[] | max 20 items | - | restart | Tabs of the group (max 20). Omitted or empty = one plain tab. |
@@ -228,8 +228,8 @@ window:
 | `startup.groups[].tabs[].layout.split` | string | right \| down | - | restart | right = side by side, down = stacked. |
 | `startup.groups[].tabs[].layout.ratio` | number | 0.1..0.9 | - | restart | Share of the first child, 0.1-0.9 (default 0.5); the others share the rest equally. |
 | `startup.groups[].tabs[].layout.panes` | object[] | min 1 items | - | restart | Children: panes or further splits. |
-| `startup.groups[].tabs[].layout.cwd` | string | - | - | restart | Absolute working directory (`~` allowed; must exist). Inherits the tab's `cwd`. |
+| `startup.groups[].tabs[].layout.cwd` | string | - | - | restart | Absolute working directory (`~`, `$HOME`, `${config_dir}` allowed; must exist). Inherits the tab's `cwd`. |
 | `startup.groups[].tabs[].layout.command` | string | - | - | restart | Command typed into the interactive shell after it starts (exclusive with `editor`). |
-| `startup.groups[].tabs[].layout.editor` | string | - | - | restart | Open this file in an editor pane (`~` allowed; relative paths use terminal.working_directory). |
+| `startup.groups[].tabs[].layout.editor` | string | - | - | restart | Open this file in an editor pane (`~`, `$HOME`, `${config_dir}`, `${config_file}` allowed; relative paths use terminal.working_directory). |
 | `startup.groups[].tabs[].layout.focus` | boolean | - | - | restart | true: this pane has focus at launch (the first `true` wins). |
 <!-- END GENERATED: config-keys -->

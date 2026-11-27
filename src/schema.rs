@@ -216,7 +216,7 @@ pub enum OpenSplit {
 pub struct SessionSection {
     /// true: save the layout (groups/tabs/splits, terminal cwd, editor files) to
     /// ~/.config/minimal-terminal/state/session.json and restore it at launch. Ignored while
-    /// `startup` is set.
+    /// an explicit `startup` is set (the built-in default `startup` yields to a saved session).
     pub restore: Option<bool>,
     /// true: also restore the window size/position/maximized state and the sidebar (needs `restore`).
     /// false: open at window.columns/rows.
@@ -446,7 +446,9 @@ pub struct FiletreeColorsSection {
 #[serde(deny_unknown_fields)]
 #[allow(dead_code)]
 pub struct StartupSection {
-    /// Groups in sidebar order (1-20; more are ignored with a warning).
+    /// Groups in sidebar order (1-20; more are ignored with a warning). The built-in default
+    /// (groups "標準" and "設定") applies only without a saved session; writing this list
+    /// replaces it and wins over the saved session. Paths accept ~, $HOME, ${config_dir}, ${config_file}.
     #[schemars(extend("minItems" = 1, "maxItems" = 20))]
     pub groups: Option<Vec<GroupSection>>,
 }
@@ -520,11 +522,11 @@ pub enum SplitDir {
 #[serde(deny_unknown_fields)]
 #[allow(dead_code)]
 pub struct PaneNode {
-    /// Absolute working directory (`~` allowed; must exist). Inherits the tab's `cwd`.
+    /// Absolute working directory (`~`, `$HOME`, `${config_dir}` allowed; must exist). Inherits the tab's `cwd`.
     pub cwd: Option<String>,
     /// Command typed into the interactive shell after it starts (exclusive with `editor`).
     pub command: Option<String>,
-    /// Open this file in an editor pane (`~` allowed; relative paths use terminal.working_directory).
+    /// Open this file in an editor pane (`~`, `$HOME`, `${config_dir}`, `${config_file}` allowed; relative paths use terminal.working_directory).
     pub editor: Option<String>,
     /// true: this pane has focus at launch (the first `true` wins).
     pub focus: Option<bool>,
@@ -1065,7 +1067,7 @@ startup:
             assert!(!k.description.trim().is_empty(), "`{}` has no doc comment", k.path);
             assert!(["immediate", "new_panes", "restart", "conditional"].contains(&k.apply.as_str()), "{}: apply={}", k.path, k.apply);
             // A default written in the schema must equal what the loader resolves for the built-in config.
-            if k.path.contains("[]") || k.path == "theme" || k.path.starts_with("keybindings.") {
+            if k.path.contains("[]") || k.path == "theme" || k.path == "startup.groups" || k.path.starts_with("keybindings.") {
                 continue;
             }
             if let (Some(d), Some(actual)) = (&k.default, k.path.split('.').try_fold(&eff, |c, p| c.get(p))) {

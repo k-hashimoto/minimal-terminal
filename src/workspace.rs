@@ -416,6 +416,7 @@ pub struct Workspace {
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let startup = config::get().startup.clone();
+        let default_startup = config::get().startup_is_default;
         let mut this = Self {
             groups: vec![Group {
                 name: "Group 1".into(),
@@ -448,11 +449,16 @@ impl Workspace {
             tree_scroll: UniformListScrollHandle::default(),
         };
         match startup {
-            // `startup:` wins over the saved session.
-            Some(s) => this.build_startup(&s, window, cx),
-            None => {
+            // An explicit `startup:` wins over the saved session.
+            Some(s) if !default_startup => this.build_startup(&s, window, cx),
+            // Otherwise a saved session wins; the embedded default layout only fills in when
+            // there is nothing to restore (first launch, `session.restore: false`, bad file).
+            other => {
                 if !this.restore_session(window, cx) {
-                    this.new_tab(window, cx)
+                    match other {
+                        Some(s) => this.build_startup(&s, window, cx),
+                        None => this.new_tab(window, cx),
+                    }
                 }
             }
         }

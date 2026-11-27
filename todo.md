@@ -78,6 +78,8 @@
 
 
 ## startup 関連の残課題
+- [x] 既定の起動時グループ構成 (グループ「標準」= `~` のターミナル / 「設定」= 左: 設定ディレクトリのターミナル・右: 設定ファイルを内蔵エディタで開く) を `themes/dark.yaml`・`light.yaml` に追加。保存済みセッションが無い時だけ使い、あれば復元優先、ユーザー明示の `startup` は従来どおり復元より優先 (`Config.startup_is_default`)。startup のパスで `$HOME` / `${config_dir}` / `${config_file}` を展開。GUI 実機確認は未実施
+- [ ] 既定 startup の GUI 実機確認 (初回起動で2グループ・「標準」選択、設定グループの右ペインで config.yaml が開く、--config 指定時のパス、2回目起動で復元)
 - [ ] 起動レイアウトの GUI 目視確認 (ratio の見た目、複数グループ/タブ、コマンド実行)
 - [ ] 現在のレイアウトを `startup` として書き出す機能
 - [ ] ratio を実サイズ基準で厳密に適用 (現状は window.columns/rows からの見積もり)

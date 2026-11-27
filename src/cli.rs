@@ -684,6 +684,8 @@ mod tests {
             ("light.yaml", config::LIGHT_THEME_YAML),
         ] {
             let (issues, cfg) = validate_text(text, name, Path::new("/nonexistent-dir"));
+            // The default layout's `${config_dir}` cwd only exists where minimal-terminal was run.
+            let issues: Vec<_> = issues.iter().filter(|i| i.path.as_deref() != Some("startup.groups[1].tabs[0].layout.panes[0].cwd")).collect();
             assert!(issues.is_empty(), "{name}: {issues:?}");
             assert!(cfg.is_some());
         }

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use serde_yaml_ng::{Mapping, Value};
 
-use crate::config::{check_keys, expand_tilde, warn};
+use crate::config::{check_keys, expand_path_vars, warn};
 
 pub const MAX_GROUPS: usize = 20;
 pub const MAX_TABS_PER_GROUP: usize = 20;
@@ -265,7 +265,7 @@ fn read_tab(m: &Mapping, path: &str) -> TabSpec {
 /// wins and `command` is ignored (warning).
 fn command_or_editor(m: &Mapping, path: &str) -> (Option<String>, Option<PathBuf>) {
     let command = text(m, path, "command");
-    let editor = text(m, path, "editor").map(|s| expand_tilde(s.trim()));
+    let editor = text(m, path, "editor").map(|s| expand_path_vars(s.trim()));
     if command.is_some() && editor.is_some() {
         warn(format!("`{path}` has both `command` and `editor`; `command` is ignored (editor wins)"));
         return (None, editor);
@@ -275,7 +275,7 @@ fn command_or_editor(m: &Mapping, path: &str) -> (Option<String>, Option<PathBuf
 
 fn read_cwd(m: &Mapping, path: &str) -> Option<PathBuf> {
     let s = text(m, path, "cwd")?;
-    let p = expand_tilde(&s);
+    let p = expand_path_vars(&s);
     if p.is_absolute() && p.is_dir() {
         Some(p)
     } else {
