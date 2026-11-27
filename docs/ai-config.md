@@ -7,7 +7,8 @@ AI エージェント (Claude Code など) が minimal-terminal の設定を**�
 | 何 | 場所 |
 |---|---|
 | 設定本体 | `~/.config/minimal-terminal/config.yaml` (`--config PATH` または `$MINIMAL_TERMINAL_CONFIG` で変更可) |
-| テーマファイル | config.yaml と同じディレクトリの `themes/` (`dark.yaml`, `light.yaml` ほか自作) |
+| テーマファイル (自作) | config.yaml と同じディレクトリの `themes/`。追加の探索先は config.yaml の `theme_dirs` |
+| 組み込みテーマ | `themes/builtin/` (アプリが起動時に書き出す。**編集しない**。編集したいときは `config theme-export <name>` の出力を `themes/` に保存) |
 | JSON Schema | config.yaml と同じディレクトリの `config.schema.json` (アプリ起動時に更新される。編集しない) |
 | ユーザー向けドキュメント | 同じディレクトリの `docs/` (起動時に自動生成) |
 
@@ -31,6 +32,8 @@ minimal-terminal config show --resolved [--json]   # 実効値と由来 (default
 minimal-terminal config keys [PREFIX] [--json]     # 全項目: type, constraint, default, description, apply
 minimal-terminal config actions [--json]           # keybindings で使えるアクション名・スコープ・既定キー
 minimal-terminal config path [--json]              # 設定ファイル/ディレクトリ/スキーマの場所
+minimal-terminal config themes [--json]            # 使えるテーマ名と解決先 (dir/user/builtin/embedded)
+minimal-terminal config theme-export <name>        # テーマの内容を標準出力へ (themes/ にコピーして編集する元)
 minimal-terminal config schema                     # JSON Schema を標準出力へ
 ```
 
@@ -67,7 +70,9 @@ $ minimal-terminal config keys window --json | jq -r '.[] | [.path,.apply] | @ts
 - キー単位でマージされる (マップは再帰、リストは丸ごと置換)。`null` は下位の値を消さない (keybindings の `null` だけは「無効化」)。
 - `theme: light.yaml` のように **config.yaml の `theme:` を書き換えるのがテーマ切替**。
 - config.yaml に既に書いてある項目はテーマより優先される。テーマを替えても色が変わらないときは、config.yaml 側に `theme.*` や `font.*` が残っている。`config show --resolved` で `origin` が `config` の項目を探し、不要なら config.yaml から消す。
-- 「ダーク時だけ/ライト時だけ」の設定は、その項目を config.yaml ではなく **各テーマファイル** (`themes/dark.yaml` / `themes/light.yaml` または自作) に書く。例: ライトだけ透過を弱くしたい → `themes/light.yaml` に `window.opacity`、config.yaml には書かない。
+- 「ダーク時だけ/ライト時だけ」の設定は、その項目を config.yaml ではなく **自作のテーマファイル** (`themes/` に置く。組み込みのコピーは `config theme-export light > themes/mylight.yaml`) に書く。例: ライトだけ透過を弱くしたい → `themes/mylight.yaml` に `window.opacity`、config.yaml には書かない。
+- テーマ名の探索順は `theme_dirs` (config.yaml) > `themes/` (ユーザーのテーマ) > `themes/builtin/` (アプリ管理) > 埋め込み。同名なら上が優先。何に解決されるかは `config themes` で確認する。
+- 過去のバージョンが `themes/` 直下に書き出した `dark.yaml` / `light.yaml` はユーザーのテーマとして動く (古いコピーなのでアプリ更新は反映されない)。最新の組み込み版を使いたいときはそのファイルを削除する。
 - OS の外観に連動する自動切替はない (`theme.mode: system` も値に従うだけ)。
 
 ## レシピ
@@ -120,7 +125,7 @@ window:
 
 ## してはいけないこと
 
-- **埋め込み既定を直接編集しない**: `themes/dark.yaml` / `themes/light.yaml` を (リポジトリのものも、書き出されたものも) 「自分の設定」として書き換えない。個人の設定は config.yaml か、自作テーマファイル (`themes/mine.yaml` + `theme: mine.yaml`) に書く。`themes/dark.yaml` と `light.yaml` は既定そのもの (アプリのテストと既定値の元) で、アプリ更新で再生成されうる。
+- **埋め込み既定を直接編集しない**: リポジトリの `themes/*.yaml` も、書き出された `themes/builtin/` のファイルも「自分の設定」として書き換えない (`builtin/` は起動のたびに元へ戻される)。個人の設定は config.yaml か、自作テーマファイル (`config theme-export dark > themes/mine.yaml` で作り、`theme: mine.yaml`) に書く。
 - `config.schema.json` を編集しない (起動のたびに上書きされる)。`docs/` 配下の自動生成ファイルも同様。
 - 検証 (`config validate`) を省略しない。警告が残ったまま完了としない。
 - 項目を推測で書かない。`config keys` に無いキーは存在しない (未知キーはスキーマ上エラー、アプリでは警告されて無視)。
@@ -137,7 +142,7 @@ window:
 
 | Key | Type | Allowed values | Default | Applies | Description |
 |---|---|---|---|---|---|
-| `theme` | string | - | - | immediate | Theme file to use as the base profile, or an inline colour override map. A string names a theme file: a bare name (`dark`, `light`, `dark.yaml`) is looked up in `themes/` next to config.yaml (the built-in dark/light are used when the file is missing); `./x.yaml` / `../x.yaml` are relative to config.yaml; `~/x.yaml` and absolute paths are used as is. A theme file takes every setting config.yaml takes. Precedence: built-in defaults < theme file < keys written in config.yaml. When this is a map it is applied as an override of the colours (same keys as `theme.*`). |
+| `theme` | string | - | - | immediate | Theme file to use as the base profile, or an inline colour override map. A string names a theme file: a bare name (`dark`, `light`, `dark.yaml`) is looked up in `theme_dirs`, then `themes/` next to config.yaml, then `themes/builtin/` (written by the app), then the copy built into the app; the first hit wins. `./x.yaml` / `../x.yaml` are relative to config.yaml; `~/x.yaml` and absolute paths are used as is. A theme file takes every setting config.yaml takes. Precedence: built-in defaults < theme file < keys written in config.yaml. When this is a map it is applied as an override of the colours (same keys as `theme.*`). |
 | `theme.mode` | string | dark \| light \| system | `"dark"` | immediate | dark \| light \| system. `system` just follows what is set; there is no automatic switching with the OS yet. |
 | `theme.foreground` | string | #rrggbb | `"#d4d4d4"` | immediate | Default text colour. |
 | `theme.background` | string | #rrggbb | `"#1e1e1e"` | immediate | Window background colour (alpha comes from window.opacity). |
@@ -173,6 +178,7 @@ window:
 | `theme.filetree.selection` | string | #rrggbb | `"#37373d"` | immediate | Background of the selected row. |
 | `theme.filetree.active_file` | string | #rrggbb | `"#e5c07b"` | immediate | Text colour of the file shown in the active editor. |
 | `theme.filetree.muted` | string | #rrggbb | `"#858585"` | immediate | Icons, the root path and the "...and N more" row. |
+| `theme_dirs` | string[] | - | - | immediate | Extra directories searched for theme names, before `themes/` (the order written decides which same-named theme wins). `~` is expanded; relative paths are relative to config.yaml. A directory that does not exist is skipped with a warning. Only config.yaml reads this key (theme files do not). The lookup order is `theme_dirs` > `themes/` > `themes/builtin/` > built into the app; list what is available with `minimal-terminal config themes`. |
 | `ui.sidebar_width` | number | 140..400 | `200` | immediate | Default width (px) of the group sidebar, 140-400 (invalid => warning + default). Dragging the sidebar edge keeps a width for the running session that wins over this (not saved). |
 | `font.family` | string | - | `"Menlo"` | immediate | Font family name (the font must be installed; embedded: JetBrains Mono). |
 | `font.fallback` | string[] | - | `["Symbols Nerd Font Mono"]` | immediate | Fallback font families, tried in order for missing glyphs. |

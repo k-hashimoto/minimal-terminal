@@ -26,7 +26,7 @@ font:
 ## パス解決
 | 指定 | 解決先 |
 |---|---|
-| `dark.yaml` (名前のみ) | `<config.yaml のあるディレクトリ>/themes/dark.yaml` |
+| `dark.yaml` (名前のみ) | `theme_dirs` > `<config.yaml のあるディレクトリ>/themes/` > `themes/builtin/` > バイナリ埋め込み (最初に見つかったもの。`src/themes.rs`) |
 | `~/…` / `/…` | そのパス |
 | `./…` / `../…` | config.yaml のあるディレクトリ基準 |
 
@@ -37,12 +37,15 @@ font:
 ## 初回書き出し
 既定パスで起動し config.yaml が無いとき:
 - `config.yaml` — 最小内容 (`theme: dark.yaml` + 上書きの書き方のコメント)
-- `themes/dark.yaml` / `themes/light.yaml` — 全設定項目を含む完全な内容 (コメント付き)。light は GitHub Light 風配色 (背景 `#ffffff`、前景 `#1f2328`、`mode: light`) で、他の項目は dark と同じ。
-- 既存ファイルは上書きしない。失敗は警告のみ。`--config` / 環境変数で明示したパスでは書き出さない。
+- リポジトリの `themes/*.yaml` は build.rs が全てバイナリへ埋め込む (追加はファイルを置くだけ)。起動のたびに config と同じディレクトリの `themes/builtin/` へ、無い/内容が違うものだけ書き出す (先頭に管理ファイルの注記、スキーマ参照は `../../config.schema.json`)。`themes/` 直下は書かない。失敗は警告のみ。`--config` / 環境変数で場所が変わってもその config と同じディレクトリ。config.yaml の生成は既定パスのみ。
+- `themes/builtin/` から消えた (リポジトリで削除された) テーマは、ユーザーが置いた物と区別できないため削除しない (todo.md 参照)。
+- 旧バージョンが `themes/` 直下に書いた dark.yaml / light.yaml はユーザーのテーマとして優先される (古いコピー)。削除すると builtin 版が使われる。
+- `theme_dirs` (config.yaml のみ、リスト、`~` 展開、相対は config.yaml 基準、無いディレクトリは警告してスキップ) は `themes/` より優先。
+- `config themes` / `config theme-export <name>` で一覧・内容出力。
 - 埋め込み既定 (`Config::default()`) は `themes/dark.yaml` (`include_str!`) から導出され、テストで整合を保つ。
 
 ## フォールバック
-- テーマファイルが無い / 構文エラー: 警告して埋め込み dark (既定) を使う。名前が `dark` / `light` で実ファイルが無い場合は警告なしで埋め込みの同名テーマ。
+- テーマファイルが無い / 構文エラー: 警告して埋め込み dark (既定) を使う。どこにも実ファイルが無く、名前が組み込みテーマと一致する場合は警告なしで埋め込みの同名テーマ。
 - 値が不正な項目: 項目単位で既定 + 警告。未知キー: 警告のみ。
 
 ## リロードと反映

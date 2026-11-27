@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=./config.schema.json
 # minimal-terminal 設定ファイル (config.yaml)
 # 初回起動時に ~/.config/minimal-terminal/config.yaml としてこの内容が書き出されます (既存ファイルは上書きしません)。
-# 同時に themes/dark.yaml と themes/light.yaml (全設定項目を含む完全な既定) も書き出されます。
+# 組み込みテーマ (dark / light ほか) は themes/builtin/ に書き出されます (アプリが管理。編集する場合は themes/ にコピー)。
 # パスは --config <path> または $MINIMAL_TERMINAL_CONFIG で変更できます (明示パスが存在しない場合は自動生成されません)。
 #
 # 設定は「テーマ = 設定プロファイル」です。優先順位:
@@ -11,9 +11,13 @@
 #       テーマの値を使いたい項目は、この config.yaml から削除してください。
 #
 # テーマの指定:
-#   theme: dark.yaml            # 名前のみ => このファイルと同じディレクトリの themes/ 配下 (拡張子は省略可)
+#   theme: dark.yaml            # 名前のみ => theme_dirs > themes/ > themes/builtin/ > 組み込み の順に探す (拡張子は省略可)
 #   theme: ./mytheme.yaml       # ./ ../ はこのファイルのディレクトリ基準
 #   theme: ~/themes/x.yaml      # ~/ や / で始まるパスはそのまま
+# テーマを探す追加ディレクトリ (上から順、themes/ より優先。~ 展開、相対はこのファイル基準。無いディレクトリは警告してスキップ):
+#   theme_dirs:
+#     - ~/dotfiles/mt-themes
+# 使えるテーマの一覧: minimal-terminal config themes / 中身の出力: minimal-terminal config theme-export <名前>
 # 例: 上書きの書き方 (テーマの設定より優先されます)
 #   font:
 #     size: 13.0
@@ -21,7 +25,7 @@
 #     opacity: 0.9
 #   theme:                      # マップ形式で書くと配色の一部だけ上書き
 #     foreground: "#ffffff"
-# 設定項目の一覧は themes/dark.yaml を参照してください。
+# 設定項目の一覧は themes/dark.yaml (または config theme-export dark) を参照してください。
 # 設定の説明ドキュメントは起動時に ~/.config/minimal-terminal/docs/ へ自動生成されます (README.md から読めます)。
 #
 # リロード: Cmd+Shift+R / メニュー「Reload Config」、またはファイル保存で自動反映 (テーマファイルも監視)。

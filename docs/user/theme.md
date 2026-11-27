@@ -10,7 +10,7 @@ minimal-terminal のテーマは **設定プロファイル** です。テーマ
 theme: dark.yaml
 ```
 
-初回起動 (既定パス) では `config.yaml` と、完全な内容の `themes/dark.yaml`・`themes/light.yaml` が生成されます。light は GitHub Light 風の配色 (背景 `#ffffff`、前景 `#1f2328`) で、他の項目は dark と同じです。既存ファイルは上書きされません。
+初回起動 (既定パス) では最小内容の `config.yaml` が生成されます。組み込みテーマ (`dark` / `light` など) は `themes/builtin/` に書き出されます (下記)。light は GitHub Light 風の配色 (背景 `#ffffff`、前景 `#1f2328`) で、他の項目は dark と同じです。
 
 ## 優先順位
 
@@ -30,17 +30,48 @@ window:
   opacity: 0.9
 ```
 
-## テーマファイルの置き場所とパスの指定
+## テーマ名の探索順
 
-| 指定 | 解決先 |
-|---|---|
-| `dark.yaml` (名前のみ) | `<config.yaml のあるディレクトリ>/themes/dark.yaml` |
-| `~/…` / `/…` | そのパス |
-| `./…` / `../…` | config.yaml のあるディレクトリ基準 |
+`theme: <名前>` の名前だけを書いた場合 (`dark` / `dark.yaml` / `mine`)、次の順に探し、**最初に見つかったもの** を使います。同じ名前が複数あれば上が優先です。
+
+| 順 | 場所 | 用途 |
+|---|---|---|
+| 1 | `theme_dirs` に書いたディレクトリ (書いた順) | 共有・別管理のテーマ置き場 |
+| 2 | `<config.yaml のあるディレクトリ>/themes/` | あなた自身のテーマ |
+| 3 | `<config.yaml のあるディレクトリ>/themes/builtin/` | アプリが書き出す組み込みテーマ (編集しない) |
+| 4 | アプリに埋め込まれたコピー | `builtin/` が無い・消えたときの最後の砦 |
 
 - 既定では `~/.config/minimal-terminal/themes/` です。`--config` / `MINIMAL_TERMINAL_CONFIG` で config の場所を変えた場合は、その config と同じディレクトリの `themes/` を使います。
 - 拡張子は省略可能です (`theme: dark` → `dark.yaml` → `dark.yml` → `dark` の順に探します)。
+- パス指定 (`~/…` / `/…` / `./…` / `../…`) は探索せず、そのパスを使います。`./…` `../…` は config.yaml のあるディレクトリ基準です。
 - 設定値の中の相対パス (`window.background_image.path: ./bg.png` など) は、**その値を書いたファイルのディレクトリ基準** です。
+- 何が使えるかは `minimal-terminal config themes` で一覧できます (`dir` / `user` / `builtin` / `embedded` のどこに解決されるか付き)。
+
+### `theme_dirs` (config.yaml)
+
+```yaml
+theme_dirs:
+  - ~/dotfiles/mt-themes     # ~ は展開されます
+  - ./team-themes            # 相対パスは config.yaml のあるディレクトリ基準
+```
+
+- 上から順に探します。`themes/` より前なので、同名なら `theme_dirs` のテーマが優先されます。
+- 存在しないディレクトリは警告してスキップします (アプリは起動します)。
+- このキーを読むのは `config.yaml` だけです (テーマファイルに書いても効きません)。
+
+### 組み込みテーマ (`themes/builtin/`)
+
+- 起動のたびに、組み込みテーマのうち **ファイルが無い・内容が違うものだけ** を `themes/builtin/` に書き出します。アプリを更新すると、更新されたテーマに自動で入れ替わります。
+- 各ファイルの先頭に「アプリが管理するファイルです」というコメントが付きます。**ここは編集しないでください** (次回起動で元に戻ります)。編集したい場合は `themes/` にコピーします。
+  ```sh
+  minimal-terminal config theme-export dark > ~/.config/minimal-terminal/themes/mydark.yaml
+  ```
+- `themes/` 直下のファイルは **一切上書きされません**。書き出しに失敗しても警告だけで、埋め込みのコピーで動き続けます。
+- アプリから消えた (廃止された) 組み込みテーマのファイルは、自動では削除されません。不要なら手で消してください。
+
+### 以前のバージョンで生成された `themes/dark.yaml` / `themes/light.yaml`
+
+以前のバージョンは `themes/` 直下に `dark.yaml` と `light.yaml` を書き出していました。それらは **あなたのテーマとして従来どおり動きます** (探索順 2 番目なので `builtin/` より優先)。ただし古いコピーなので、**アプリ更新によるテーマの変更は反映されません**。更新を反映したいときは、そのファイルを削除してください。削除すると `themes/builtin/` の最新版が使われます。手を加えていた場合は、別名 (`mydark.yaml` など) にしてから使うと安全です。
 
 ## テーマファイルに書ける内容
 

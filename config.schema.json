@@ -5,7 +5,7 @@
   "type": "object",
   "properties": {
     "theme": {
-      "description": "Theme file to use as the base profile, or an inline colour override map.\nA string names a theme file: a bare name (`dark`, `light`, `dark.yaml`) is looked up in\n`themes/` next to config.yaml (the built-in dark/light are used when the file is missing);\n`./x.yaml` / `../x.yaml` are relative to config.yaml; `~/x.yaml` and absolute paths are used\nas is. A theme file takes every setting config.yaml takes. Precedence: built-in defaults <\ntheme file < keys written in config.yaml. When this is a map it is applied as an override\nof the colours (same keys as `theme.*`).",
+      "description": "Theme file to use as the base profile, or an inline colour override map.\nA string names a theme file: a bare name (`dark`, `light`, `dark.yaml`) is looked up in\n`theme_dirs`, then `themes/` next to config.yaml, then `themes/builtin/` (written by the app),\nthen the copy built into the app; the first hit wins. `./x.yaml` / `../x.yaml` are relative to config.yaml; `~/x.yaml` and absolute paths are used\nas is. A theme file takes every setting config.yaml takes. Precedence: built-in defaults <\ntheme file < keys written in config.yaml. When this is a map it is applied as an override\nof the colours (same keys as `theme.*`).",
       "anyOf": [
         {
           "description": "`theme:` is either a theme file reference or a colour map.",
@@ -98,6 +98,17 @@
           "type": "null"
         }
       ],
+      "x-apply": "immediate"
+    },
+    "theme_dirs": {
+      "description": "Extra directories searched for theme names, before `themes/` (the order written decides\nwhich same-named theme wins). `~` is expanded; relative paths are relative to config.yaml.\nA directory that does not exist is skipped with a warning. Only config.yaml reads this key\n(theme files do not). The lookup order is `theme_dirs` > `themes/` > `themes/builtin/` >\nbuilt into the app; list what is available with `minimal-terminal config themes`.",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      },
       "x-apply": "immediate"
     },
     "ui": {

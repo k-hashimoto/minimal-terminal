@@ -226,14 +226,19 @@ pub struct Config {
     /// Theme file referenced by `theme: <string>` (watched for changes). It may
     /// not exist (a missing dark/light falls back to the embedded theme).
     pub theme_source: Option<PathBuf>,
+    /// Extra theme directories (`theme_dirs:`, config.yaml only), searched before `themes/`.
+    /// Nonexistent entries are dropped with a warning.
+    pub theme_dirs: Vec<PathBuf>,
     /// Startup layout (`startup:`); `None` = one group, one tab, one pane. Applied at launch only.
     pub startup: Option<crate::startup::StartupConfig>,
     /// Keyboard shortcuts (`keybindings:`), applied by `keymap::apply` (also on reload).
     pub keybindings: crate::keymap::Keybindings,
 }
 
-/// Embedded themes, written to `themes/` on first run and used as fallback.
+/// The default (dark) and light themes. Every `themes/*.yaml` is embedded by build.rs (see
+/// `themes::BUILTIN_THEMES`); these two are only named for the built-in defaults and tests.
 pub const DARK_THEME_YAML: &str = include_str!("../themes/dark.yaml");
+#[cfg(test)]
 pub const LIGHT_THEME_YAML: &str = include_str!("../themes/light.yaml");
 
 /// Minimal config.yaml written on first run (`theme: dark.yaml` + comments).
@@ -284,6 +289,7 @@ fn blank() -> Config {
             filetree: derive_filetree_colors(0, 0),
         },
         theme_source: None,
+        theme_dirs: Vec::new(),
         startup: None,
         keybindings: crate::keymap::Keybindings::default(),
     }
@@ -350,8 +356,9 @@ pub fn init() {
         Some((p, is_explicit)) => {
             if !is_explicit {
                 write_default_if_missing(&p);
-                write_default_themes(&config_dir(&p));
             }
+            // themes/builtin/ next to the config in use (differences only; failures are warnings)
+            write_default_themes(&config_dir(&p));
             load(&p, is_explicit)
         }
         None => Config::default(),
@@ -486,11 +493,10 @@ fn write_schema_into(dir: &std::path::Path) {
     }
 }
 
-/// Write `themes/dark.yaml` and `themes/light.yaml` next to the config (never overwrites).
+/// Refresh `<dir>/themes/builtin/` from the embedded themes (only missing/changed files).
+/// `themes/` itself is the user's and is never written.
 fn write_default_themes(dir: &std::path::Path) {
-    let themes = dir.join("themes");
-    write_if_missing(&themes.join("dark.yaml"), DARK_THEME_YAML, "theme");
-    write_if_missing(&themes.join("light.yaml"), LIGHT_THEME_YAML, "theme");
+    crate::themes::write_builtin(dir);
 }
 
 fn write_if_missing(path: &std::path::Path, content: &str, what: &str) {
@@ -620,7 +626,8 @@ pub(crate) fn parse_layered(
     };
 
     let mut cfg = base;
-    check_keys(&root, "", &["font", "window", "terminal", "theme", "ui", "editor", "startup", "session", "filetree", "keybindings"]);
+    check_keys(&root, "", &["font", "window", "terminal", "theme", "theme_dirs", "ui", "editor", "startup", "session", "filetree", "keybindings"]);
+    cfg.theme_dirs = read_theme_dirs(root.get("theme_dirs"), dir);
 
     // Layer 1: the theme file (when `theme:` is a string).
     let mut merged = Mapping::new();
@@ -634,14 +641,14 @@ pub(crate) fn parse_layered(
                     overlay.insert(k.clone(), v.clone());
                 }
                 Value::String(spec) => {
-                    let (layer, src) = load_theme_layer(spec, dir);
+                    let (layer, src) = load_theme_layer(spec, dir, &cfg.theme_dirs);
                     merged = layer;
                     crate::keymap::nulls_to_disabled(&mut merged);
                     cfg.theme_source = src;
                 }
                 _ => warn("invalid `theme`: must be a theme file name/path or a mapping; using default"),
             }
-        } else {
+        } else if k.as_str() != Some("theme_dirs") {
             overlay.insert(k.clone(), v.clone());
         }
     }
@@ -1071,43 +1078,35 @@ fn read_terminal(m: &Mapping, out: &mut TerminalConfig) {
     }
 }
 
-/// Theme file candidates for `spec` (see docs/theme-spec.md). Bare names live in
-/// `<dir>/themes/`; `~/` and `/` are used as is; `./` `../` are relative to `dir`.
-/// A path without extension also tries `.yaml` / `.yml`.
-fn theme_candidates(spec: &str, dir: &std::path::Path) -> Vec<PathBuf> {
-    let base = if spec.starts_with("~/") || spec == "~" || spec.starts_with('/') {
-        expand_tilde(spec)
-    } else if spec.starts_with("./") || spec.starts_with("../") {
-        dir.join(spec)
-    } else {
-        dir.join("themes").join(spec)
+/// `theme_dirs:` of config.yaml: a list of directories (`~` expanded, relative to the config
+/// directory `dir`). Entries that are not strings or not existing directories are skipped with a
+/// warning. `dir == None` (no disk access) yields an empty list.
+pub(crate) fn read_theme_dirs(v: Option<&Value>, dir: Option<&std::path::Path>) -> Vec<PathBuf> {
+    let (Some(dir), Some(v)) = (dir, v) else { return Vec::new() };
+    let items = match v {
+        Value::Null => return Vec::new(),
+        Value::Sequence(s) => s,
+        _ => {
+            warn("invalid `theme_dirs`: must be a list of directories; ignoring it");
+            return Vec::new();
+        }
     };
-    if base.extension().is_some() {
-        vec![base]
-    } else {
-        let with = |ext: &str| {
-            let mut n = base.as_os_str().to_owned();
-            n.push(ext);
-            PathBuf::from(n)
+    let mut out = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            warn(format!("invalid `theme_dirs[{i}]`: must be a non-empty string; skipping it"));
+            continue;
         };
-        vec![with(".yaml"), with(".yml"), base.clone()]
+        let p = if s == "~" || s.starts_with("~/") { expand_tilde(s) } else { PathBuf::from(s) };
+        let p = if p.is_absolute() { p } else { dir.join(p) };
+        let p: PathBuf = p.components().collect(); // drop `./`
+        if p.is_dir() {
+            out.push(p);
+        } else {
+            warn(format!("invalid `theme_dirs[{i}]`: {} is not a directory; skipping it", p.display()));
+        }
     }
-}
-
-/// Embedded theme for a bare `dark` / `light` name (extension optional).
-fn embedded_theme_yaml(spec: &str) -> Option<&'static str> {
-    if spec.contains('/') || spec.starts_with('~') {
-        return None;
-    }
-    let stem = spec
-        .strip_suffix(".yaml")
-        .or_else(|| spec.strip_suffix(".yml"))
-        .unwrap_or(spec);
-    match stem {
-        "dark" => Some(DARK_THEME_YAML),
-        "light" => Some(LIGHT_THEME_YAML),
-        _ => None,
-    }
+    out
 }
 
 /// Parse a theme file into a config-shaped mapping. Accepts the new format
@@ -1155,14 +1154,14 @@ fn theme_file_layer(text: &str, label: &str, dir: Option<&std::path::Path>) -> R
 
 /// Resolve the theme file `spec` into a layer. Returns the file path to watch.
 /// Missing file / syntax error => warning + empty layer (= embedded dark defaults);
-/// a missing dark/light uses the embedded theme of that name. `dir == None` => no disk access.
-fn load_theme_layer(spec: &str, dir: Option<&std::path::Path>) -> (Mapping, Option<PathBuf>) {
+/// a name that is no file anywhere uses the embedded theme of that name. `dir == None` => no disk access.
+fn load_theme_layer(spec: &str, dir: Option<&std::path::Path>, theme_dirs: &[PathBuf]) -> (Mapping, Option<PathBuf>) {
     let spec = spec.trim();
     if spec.is_empty() {
         warn("invalid `theme`: empty; using default");
         return (Mapping::new(), None);
     }
-    let cands = dir.map(|d| theme_candidates(spec, d)).unwrap_or_default();
+    let cands: Vec<PathBuf> = dir.map(|d| crate::themes::candidates(spec, d, theme_dirs).into_iter().map(|(_, p)| p).collect()).unwrap_or_default();
     for p in &cands {
         match std::fs::read_to_string(p) {
             Ok(text) => {
@@ -1182,7 +1181,7 @@ fn load_theme_layer(spec: &str, dir: Option<&std::path::Path>) -> (Mapping, Opti
     }
     // Not found on disk: watch the first candidate so creating it triggers a reload.
     let watch = cands.first().cloned();
-    let layer = match embedded_theme_yaml(spec) {
+    let layer = match crate::themes::embedded(spec) {
         Some(y) => theme_file_layer(y, "<embedded theme>", None).unwrap_or_default(),
         None => {
             if dir.is_some() {
@@ -1483,7 +1482,7 @@ mod tests {
     fn tmpdir(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("mt-theme-test-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(d.join("themes")).unwrap();
+        std::fs::create_dir_all(d.join("themes/builtin")).unwrap();
         d
     }
 
@@ -1657,23 +1656,92 @@ mod tests {
 
     #[test]
     fn theme_path_resolution() {
+        use crate::themes::{candidates, Kind};
         let d = std::path::Path::new("/cfg");
-        assert_eq!(theme_candidates("dark.yaml", d), vec![PathBuf::from("/cfg/themes/dark.yaml")]);
+        let paths = |spec: &str| candidates(spec, d, &[]).into_iter().map(|c| c.1).collect::<Vec<_>>();
+        // bare names: themes/ then themes/builtin/
         assert_eq!(
-            theme_candidates("dark", d),
-            vec![
-                PathBuf::from("/cfg/themes/dark.yaml"),
-                PathBuf::from("/cfg/themes/dark.yml"),
-                PathBuf::from("/cfg/themes/dark")
-            ]
+            paths("dark.yaml"),
+            vec![PathBuf::from("/cfg/themes/dark.yaml"), PathBuf::from("/cfg/themes/builtin/dark.yaml")]
         );
-        assert_eq!(theme_candidates("./my.yaml", d), vec![PathBuf::from("/cfg/./my.yaml")]);
-        assert_eq!(theme_candidates("/abs/x.yaml", d), vec![PathBuf::from("/abs/x.yaml")]);
+        assert_eq!(paths("dark").len(), 6);
+        assert_eq!(paths("dark")[..3], [PathBuf::from("/cfg/themes/dark.yaml"), PathBuf::from("/cfg/themes/dark.yml"), PathBuf::from("/cfg/themes/dark")]);
+        assert_eq!(paths("./my.yaml"), vec![PathBuf::from("/cfg/./my.yaml")]);
+        assert_eq!(paths("/abs/x.yaml"), vec![PathBuf::from("/abs/x.yaml")]);
+        assert!(candidates("/abs/x.yaml", d, &[]).iter().all(|c| c.0 == Kind::Path));
         if let Some(h) = home() {
-            assert_eq!(theme_candidates("~/t/x.yaml", d), vec![h.join("t/x.yaml")]);
+            assert_eq!(paths("~/t/x.yaml"), vec![h.join("t/x.yaml")]);
         }
         assert_eq!(config_dir(std::path::Path::new("config.yaml")), PathBuf::from("."));
         assert_eq!(config_dir(std::path::Path::new("/a/b/config.yaml")), PathBuf::from("/a/b"));
+    }
+
+    fn theme_text(bg: &str) -> String {
+        format!("theme:\n  background: \"{bg}\"\n")
+    }
+
+    #[test]
+    fn theme_name_lookup_follows_the_priority_order() {
+        let d = tmpdir("prio");
+        let extra = d.join("extra");
+        std::fs::create_dir_all(&extra).unwrap();
+        let bg = |cfg: &str| parse_in(cfg, &d).theme.background;
+        let cfg = "theme: t\ntheme_dirs: [./extra]\n";
+        // nothing on disk => unknown name falls back to the defaults (with a warning)
+        assert_eq!(bg(cfg), 0x1e1e1e);
+        std::fs::write(d.join("themes/builtin/t.yaml"), theme_text("#010101")).unwrap();
+        assert_eq!(bg(cfg), 0x010101);
+        std::fs::write(d.join("themes/t.yaml"), theme_text("#020202")).unwrap();
+        assert_eq!(bg(cfg), 0x020202);
+        std::fs::write(extra.join("t.yaml"), theme_text("#030303")).unwrap();
+        assert_eq!(bg(cfg), 0x030303);
+        // without theme_dirs the user's themes/ wins again
+        assert_eq!(bg("theme: t\n"), 0x020202);
+        // explicit paths are unchanged
+        assert_eq!(bg("theme: ./themes/builtin/t.yaml\n"), 0x010101);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn builtin_dir_shadows_embedded_and_user_copy_shadows_builtin() {
+        let d = tmpdir("shadow");
+        // embedded light
+        assert_eq!(parse_in("theme: light\n", &d).theme.background, 0xffffff);
+        std::fs::write(d.join("themes/builtin/light.yaml"), theme_text("#0a0a0a")).unwrap();
+        assert_eq!(parse_in("theme: light\n", &d).theme.background, 0x0a0a0a);
+        // an old generated copy in themes/ keeps working as the user's theme
+        std::fs::write(d.join("themes/light.yaml"), LIGHT_THEME_YAML.replace("#ffffff", "#fefefe")).unwrap();
+        let c = parse_in("theme: light.yaml\n", &d);
+        assert_eq!(c.theme.background, 0xfefefe);
+        assert_eq!(c.theme_source, Some(d.join("themes/light.yaml")));
+        // removing it falls back to the builtin copy
+        std::fs::remove_file(d.join("themes/light.yaml")).unwrap();
+        assert_eq!(parse_in("theme: light\n", &d).theme.background, 0x0a0a0a);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn theme_dirs_are_validated() {
+        let d = tmpdir("tdirs");
+        std::fs::create_dir_all(d.join("a")).unwrap();
+        std::fs::write(d.join("a/x.yaml"), theme_text("#040404")).unwrap();
+        std::fs::write(d.join("afile"), "").unwrap();
+        let (c, w) = capture_warnings(|| {
+            parse_in("theme: x\ntheme_dirs: [./missing, ./a, afile, 5, \"\"]\n", &d)
+        });
+        assert_eq!(c.theme_dirs, vec![d.join("./a")]);
+        assert_eq!(c.theme.background, 0x040404);
+        assert_eq!(w.iter().filter(|m| m.contains("theme_dirs")).count(), 4, "{w:?}");
+        assert!(w.iter().any(|m| m.contains("theme_dirs[0]") && m.contains("not a directory")));
+        // wrong type => ignored with a warning
+        let (c, w) = capture_warnings(|| parse_in("theme_dirs: nope\n", &d));
+        assert!(c.theme_dirs.is_empty());
+        assert!(w.iter().any(|m| m.contains("`theme_dirs`")));
+        // absolute entries work too and no warning for valid input
+        let abs = format!("theme_dirs: [{:?}]\n", d.join("a").display().to_string());
+        let (c, w) = capture_warnings(|| parse_in(&abs, &d));
+        assert_eq!((c.theme_dirs.len(), w.len()), (1, 0), "{w:?}");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -1747,10 +1815,12 @@ mod tests {
         write_default_if_missing(&cfg);
         write_default_themes(&d);
         assert_eq!(std::fs::read_to_string(&cfg).unwrap(), INITIAL_CONFIG_YAML);
-        assert_eq!(std::fs::read_to_string(d.join("themes/dark.yaml")).unwrap(), DARK_THEME_YAML);
+        // themes/ itself stays empty: the app's copies live in themes/builtin/
+        assert!(!d.join("themes/dark.yaml").exists());
+        assert!(d.join("themes/builtin/dark.yaml").is_file());
         // the generated set loads cleanly and equals the defaults / light colors
         let c = load(&cfg, false);
-        assert_eq!(c.theme_source, Some(d.join("themes/dark.yaml")));
+        assert_eq!(c.theme_source, Some(d.join("themes/builtin/dark.yaml")));
         assert_eq!((c.font.size, c.window.columns, c.theme.background), (11.0, 129, 0x1e1e1e));
         let l = parse_in("theme: light.yaml\n", &d);
         assert_eq!((l.theme.mode, l.theme.background), (ThemeModeSetting::Light, 0xffffff));
@@ -1759,12 +1829,13 @@ mod tests {
     }
 
     #[test]
-    fn default_themes_are_written_without_overwriting() {
+    fn default_themes_are_written_without_overwriting_user_files() {
         let d = tmpdir("write");
         std::fs::write(d.join("themes/dark.yaml"), "# mine\n").unwrap();
         write_default_themes(&d);
         assert_eq!(std::fs::read_to_string(d.join("themes/dark.yaml")).unwrap(), "# mine\n");
-        assert_eq!(std::fs::read_to_string(d.join("themes/light.yaml")).unwrap(), LIGHT_THEME_YAML);
+        assert!(!d.join("themes/light.yaml").exists());
+        assert!(d.join("themes/builtin/light.yaml").is_file());
         let _ = std::fs::remove_dir_all(&d);
     }
 

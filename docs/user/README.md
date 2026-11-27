@@ -22,16 +22,16 @@ minimal-terminal の設定方法をまとめたドキュメントです。
 2. 環境変数 `MINIMAL_TERMINAL_CONFIG`
 3. `~/.config/minimal-terminal/config.yaml` (既定)
 
-- 既定のパスで起動したとき `config.yaml` が無ければ、最小内容 (`theme: dark.yaml` とコメント) で自動生成されます。あわせて `themes/dark.yaml` と `themes/light.yaml` も生成されます。既存ファイルは上書きされません。
+- 既定のパスで起動したとき `config.yaml` が無ければ、最小内容 (`theme: dark.yaml` とコメント) で自動生成されます。組み込みテーマは `themes/builtin/` に書き出されます (差分があるものだけ、起動のたび)。既存の `config.yaml` や `themes/` 直下のファイルは上書きされません。
 - `--config` / 環境変数で明示したパスのファイルが存在しない場合は、自動生成されず既定値で起動します。
 - ファイルが無い場合は既定値、YAML の構文エラーの場合は全項目が既定値になり、いずれも stderr に警告が出ます。値が不正な項目だけは、その項目のみ既定値に戻ります。未知のキーは警告のみで無視されます。
 
 ## テーマの置き場所
 
-テーマは **設定プロファイル** で、`config.yaml` と同じ書式のファイルです。`config.yaml` と同じディレクトリの `themes/` に置きます (既定では `~/.config/minimal-terminal/themes/`)。
+テーマは **設定プロファイル** で、`config.yaml` と同じ書式のファイルです。`config.yaml` と同じディレクトリの `themes/` に置きます (既定では `~/.config/minimal-terminal/themes/`)。`theme_dirs` で探すディレクトリを増やせ、組み込みテーマは `themes/builtin/` にあります。
 
 ```yaml
-theme: dark.yaml    # themes/dark.yaml を使う
+theme: dark.yaml    # themes/ → themes/builtin/ → 組み込みの順に探す
 ```
 
 優先順位は `埋め込み既定 < テーマファイル < config.yaml に明示したキー` です。詳細は [theme.md](theme.md) を参照してください。

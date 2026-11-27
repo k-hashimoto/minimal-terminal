@@ -11,6 +11,7 @@ use crate::config::{self, Config, Layers};
 use crate::keymap;
 use crate::schema::{self, KeyInfo};
 use crate::syntax::CATS;
+use crate::themes;
 
 const USAGE: &str = "\
 usage: minimal-terminal config <command> [options]
@@ -25,6 +26,9 @@ commands:
                                 (--markdown: the table used in docs/ai-config.md)
   actions [--json]              keybinding action names with scope and default keys
   path [--json]                 config file, config directory, schema file, themes directory
+  themes [--json]               available theme names and where each resolves
+                                (dir = theme_dirs, user = themes/, builtin = themes/builtin/, embedded = in the binary)
+  theme-export <name>           print the theme (as resolved by `theme: <name>`) to stdout
   schema                        print the JSON Schema of the settings file
 
 global option: --config PATH (or $MINIMAL_TERMINAL_CONFIG) selects the config file, as for the app.
@@ -56,6 +60,8 @@ pub fn run(args: &[String]) -> i32 {
         Some("keys") => keys_cmd(pos.first().copied(), json),
         Some("actions") => actions_cmd(json),
         Some("path") => path_cmd(json),
+        Some("themes") => themes_cmd(json),
+        Some("theme-export") => theme_export_cmd(pos.first().copied()),
         Some("schema") => {
             print!("{}", schema::schema_text());
             0
@@ -106,6 +112,75 @@ fn path_cmd(json: bool) -> i32 {
         }
     }
     0
+}
+
+// --- themes -------------------------------------------------------------------------
+
+/// Config directory and `theme_dirs` of the config file in use (read-only; problems go to stderr).
+fn theme_search_setup() -> Option<(PathBuf, Vec<PathBuf>)> {
+    let (path, _) = config::resolve_path()?;
+    let dir = config::config_dir(&path);
+    let root = std::fs::read_to_string(&path).ok().and_then(|t| serde_yaml_ng::from_str::<Value2>(&t).ok());
+    let raw = root.as_ref().and_then(|r| r.get("theme_dirs"));
+    let (dirs, warnings) = config::capture_warnings(|| config::read_theme_dirs(raw, Some(&dir)));
+    for w in warnings {
+        eprintln!("warning: {w}");
+    }
+    Some((dir, dirs))
+}
+
+fn themes_cmd(json: bool) -> i32 {
+    let Some((dir, dirs)) = theme_search_setup() else {
+        eprintln!("no config file path (HOME is not set)");
+        return 2;
+    };
+    let list = themes::list(&dir, &dirs);
+    if json {
+        print_json(&Value::Array(
+            list.iter()
+                .map(|e| {
+                    json!({
+                        "name": e.name,
+                        "kind": e.kind.name(),
+                        "path": e.path.as_ref().map(|p| p.display().to_string()),
+                        "shadows": e.shadows.iter().map(|k| k.name()).collect::<Vec<_>>(),
+                    })
+                })
+                .collect(),
+        ));
+    } else {
+        for e in &list {
+            let place = e.path.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "(built into the binary)".into());
+            let shadows = if e.shadows.is_empty() {
+                String::new()
+            } else {
+                format!("  [shadows: {}]", e.shadows.iter().map(|k| k.name()).collect::<Vec<_>>().join(", "))
+            };
+            println!("{:<20} {:<9} {}{}", e.name, e.kind.name(), place, shadows);
+        }
+    }
+    0
+}
+
+fn theme_export_cmd(name: Option<&str>) -> i32 {
+    let Some(name) = name else {
+        eprintln!("usage: minimal-terminal config theme-export <name>");
+        return 2;
+    };
+    let Some((dir, dirs)) = theme_search_setup() else {
+        eprintln!("no config file path (HOME is not set)");
+        return 2;
+    };
+    match themes::resolve_text(name, &dir, &dirs) {
+        Some((_, _, text)) => {
+            print!("{text}");
+            0
+        }
+        None => {
+            eprintln!("minimal-terminal config: theme `{name}` not found (see `minimal-terminal config themes`)");
+            1
+        }
+    }
 }
 
 // --- keys / actions -----------------------------------------------------------------
@@ -218,7 +293,7 @@ fn key_path_in(msg: &str) -> Option<String> {
     let tok = &msg[start..end];
     let ok = !tok.is_empty() && tok.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '[' | ']' | '-'));
     let top = tok.split(['.', '[']).next().unwrap_or("");
-    let known = ["font", "window", "terminal", "theme", "ui", "editor", "startup", "session", "filetree", "keybindings"];
+    let known = ["font", "window", "terminal", "theme", "theme_dirs", "ui", "editor", "startup", "session", "filetree", "keybindings"];
     (ok && known.contains(&top)).then(|| tok.to_string())
 }
 
@@ -419,6 +494,7 @@ pub fn effective_json(cfg: &Config, raw_startup: Option<&Value>) -> Value {
                 "muted": hex(t.filetree.muted),
             },
         },
+        "theme_dirs": cfg.theme_dirs.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
         "ui": { "sidebar_width": num(cfg.ui.sidebar_width) },
         "font": {
             "family": cfg.font.family, "fallback": cfg.font.fallback,

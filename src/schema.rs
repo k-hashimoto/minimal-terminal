@@ -38,13 +38,20 @@ use crate::keymap;
 pub struct ConfigFile {
     /// Theme file to use as the base profile, or an inline colour override map.
     /// A string names a theme file: a bare name (`dark`, `light`, `dark.yaml`) is looked up in
-    /// `themes/` next to config.yaml (the built-in dark/light are used when the file is missing);
-    /// `./x.yaml` / `../x.yaml` are relative to config.yaml; `~/x.yaml` and absolute paths are used
+    /// `theme_dirs`, then `themes/` next to config.yaml, then `themes/builtin/` (written by the app),
+    /// then the copy built into the app; the first hit wins. `./x.yaml` / `../x.yaml` are relative to config.yaml; `~/x.yaml` and absolute paths are used
     /// as is. A theme file takes every setting config.yaml takes. Precedence: built-in defaults <
     /// theme file < keys written in config.yaml. When this is a map it is applied as an override
     /// of the colours (same keys as `theme.*`).
     #[schemars(extend("x-apply" = "immediate"))]
     pub theme: Option<ThemeSetting>,
+    /// Extra directories searched for theme names, before `themes/` (the order written decides
+    /// which same-named theme wins). `~` is expanded; relative paths are relative to config.yaml.
+    /// A directory that does not exist is skipped with a warning. Only config.yaml reads this key
+    /// (theme files do not). The lookup order is `theme_dirs` > `themes/` > `themes/builtin/` >
+    /// built into the app; list what is available with `minimal-terminal config themes`.
+    #[schemars(extend("x-apply" = "immediate"))]
+    pub theme_dirs: Option<Vec<String>>,
     /// Layout of the window chrome.
     #[schemars(extend("x-apply" = "immediate"))]
     pub ui: Option<UiSection>,

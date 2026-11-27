@@ -19,6 +19,7 @@ mod session;
 mod syntax;
 mod startup;
 mod terminal;
+mod themes;
 mod workspace;
 
 use std::borrow::Cow;
