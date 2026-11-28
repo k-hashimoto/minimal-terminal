@@ -378,21 +378,97 @@ pub fn intro(name: &str, home: &Path) -> String {
     )
 }
 
-/// AGENTS.md (rules), ROLE.md (role), then MEMORY.md (memory) of the bot home, each under a heading. Read at call time (latest content);
-/// a missing or empty file is skipped. Printed by `bot context` for the SessionStart hook.
-pub fn context(home: &Path) -> String {
-    let mut out = String::new();
-    for f in ["AGENTS.md", "ROLE.md", "MEMORY.md"] {
-        let text = std::fs::read_to_string(home.join(f)).unwrap_or_default();
-        if text.trim().is_empty() {
-            continue;
+/// claude caps one hook's stdout at 10,000 characters and keeps only a preview of the rest, so each hook prints at most
+/// this many characters of a file (the rest of the cap is for the heading and the overflow warning).
+pub const HOOK_CHARS: usize = 9000;
+
+/// The SessionStart hooks, in order: which file each prints and how many hooks it gets. The hook list is fixed when
+/// the session starts, so a file that grows afterwards can only use the slots reserved here. MEMORY.md grows by
+/// appending, hence the most slots (4 x 9,000 = 36,000 chars; the bots measured in #60 were ~1,350 chars in total).
+pub const CONTEXT_SLOTS: [(&str, usize); 3] = [("AGENTS.md", 2), ("ROLE.md", 1), ("MEMORY.md", 4)];
+/// `--part` value of the hook that prints the unread messages.
+pub const UNREAD_PART: &str = "unread";
+
+/// Splits `text` into pieces of at most `max` chars, at line boundaries (a longer line is cut).
+pub fn split_chunks(text: &str, max: usize) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut n = 0;
+    for line in text.split_inclusive('\n') {
+        let mut rest = line;
+        loop {
+            let len = rest.chars().count();
+            if n + len <= max {
+                cur.push_str(rest);
+                n += len;
+                break;
+            }
+            if n > 0 {
+                out.push(std::mem::take(&mut cur));
+                n = 0;
+                continue;
+            }
+            let at = rest.char_indices().nth(max).map(|(i, _)| i).unwrap_or(rest.len());
+            out.push(rest[..at].to_string());
+            rest = &rest[at..];
         }
-        out.push_str(&format!("# {f} ({})\n\n{}\n\n", home.join(f).display(), text.trim_end()));
     }
-    if claude_available() {
-        out.push_str(&unread_section(home));
+    if !cur.is_empty() {
+        out.push(cur);
     }
     out
+}
+
+/// Hook `part` of `file` (1-based): its heading, the text, and, in the file's last slot, a warning with the full path
+/// when the file does not fit. Empty when the file is missing/empty or has fewer pieces than `part`.
+pub fn context_part(home: &Path, file: &str, part: usize, slots: usize) -> String {
+    let path = home.join(file);
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let chunks = split_chunks(text.trim(), HOOK_CHARS);
+    let Some(chunk) = chunks.get(part.wrapping_sub(1)) else { return String::new() };
+    let total = chunks.len();
+    let shown = total.min(slots);
+    let mut out = if total > 1 {
+        format!("# {file} ({}) [{part}/{shown}]\n\n{}\n\n", path.display(), chunk.trim_end())
+    } else {
+        format!("# {file} ({})\n\n{}\n\n", path.display(), chunk.trim_end())
+    };
+    if part == slots && total > slots {
+        out.push_str(&format!(
+            "⚠ {file} は長すぎて、ここまでしか注入できていない(全 {total} 部のうち {slots} 部まで)。続きは {} を直接読むこと。長くなった内容は memory/<topic>.md に移して MEMORY.md を短く保つ。\n\n",
+            path.display()
+        ));
+    }
+    out
+}
+
+/// What the SessionStart hook for `part` prints: `AGENTS.md:1`, `MEMORY.md:3`, ... or `unread`.
+pub fn context_for(home: &Path, part: &str) -> String {
+    if part == UNREAD_PART {
+        return if claude_available() { unread_section(home) } else { String::new() };
+    }
+    let Some((file, n)) = part.rsplit_once(':') else { return String::new() };
+    let (Some((_, slots)), Ok(n)) = (CONTEXT_SLOTS.iter().find(|(f, _)| *f == file), n.parse::<usize>()) else { return String::new() };
+    context_part(home, file, n, *slots)
+}
+
+/// Every part in hook order (what the hooks print together). `bot context` without `--part`.
+pub fn context(home: &Path) -> String {
+    let mut out = String::new();
+    for (f, slots) in CONTEXT_SLOTS {
+        for n in 1..=slots {
+            out.push_str(&context_part(home, f, n, slots));
+        }
+    }
+    out.push_str(&context_for(home, UNREAD_PART));
+    out
+}
+
+/// The `--part` values of the SessionStart hooks, in order.
+pub fn context_parts() -> Vec<String> {
+    let mut v: Vec<String> = CONTEXT_SLOTS.iter().flat_map(|(f, k)| (1..=*k).map(move |n| format!("{f}:{n}"))).collect();
+    v.push(UNREAD_PART.to_string());
+    v
 }
 
 // ---- bot 間メッセージ (docs/bot-spec.md「bot 間メッセージ」) ----
@@ -786,20 +862,24 @@ pub fn aggregate(sessions: impl IntoIterator<Item = Option<Activity>>) -> Option
     out
 }
 
-/// `--settings` JSON: a SessionStart hook (startup/resume/clear/compact) running `<exe> bot context --home <home>`,
+/// `--settings` JSON: SessionStart hooks (startup/resume/clear/compact), one per `context_parts()` entry, each running
+/// `<exe> bot context --home <home> --part <part>` (one hook's output is capped at 10,000 chars, so the text is split),
 /// plus activity hooks that run `<exe> bot state --home <home> --session <session> <state>` (UserPromptSubmit and
 /// PostToolUse = working, a permission Notification = waiting, Stop and SessionEnd = idle).
 /// claude merges it with user/project settings; nothing is overwritten.
 pub fn settings_json(exe: &Path, home: &Path, session: &str) -> String {
     let (exe_q, home_q) = (shell_quote(&exe.to_string_lossy()), shell_quote(&home.to_string_lossy()));
-    let command = format!("{exe_q} bot context --home {home_q}");
+    let session_start: Vec<_> = context_parts()
+        .iter()
+        .map(|p| serde_json::json!({ "type": "command", "command": format!("{exe_q} bot context --home {home_q} --part {p}") }))
+        .collect();
     let state = |s: &str| format!("{exe_q} bot state --home {home_q} --session {} {s}", shell_quote(session));
     let hook = |c: String| serde_json::json!([{ "hooks": [ { "type": "command", "command": c } ] }]);
     serde_json::json!({
         "hooks": {
             "SessionStart": [ {
                 "matcher": "startup|resume|clear|compact",
-                "hooks": [ { "type": "command", "command": command } ]
+                "hooks": session_start
             } ],
             "UserPromptSubmit": hook(state("working")),
             "PostToolUse": hook(state("working")),
@@ -1228,7 +1308,8 @@ mod tests {
         let e = &v["hooks"]["SessionStart"][0];
         assert_eq!(e["matcher"], "startup|resume|clear|compact");
         assert_eq!(e["hooks"][0]["type"], "command");
-        assert_eq!(e["hooks"][0]["command"], r"'/app/Mini Terminal/it'\''s' bot context --home '/h/my bot'");
+        assert_eq!(e["hooks"][0]["command"], r"'/app/Mini Terminal/it'\''s' bot context --home '/h/my bot' --part AGENTS.md:1");
+        assert_eq!(e["hooks"].as_array().unwrap().len(), context_parts().len());
         // the whole --settings argument survives one level of shell quoting
         assert!(run_command(&BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default() }, home, exe, Resume::New, "mt-bot-b-01")
             .contains(&shell_quote(&settings_json(exe, home, "mt-bot-b-01"))));
@@ -1249,6 +1330,52 @@ mod tests {
         assert!(!context(&d).contains("AGENTS.md"));
         assert!(c.contains("Reviewer") && c.contains("- 2026-01-01 fact"));
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn long_files_are_split_across_hooks_without_loss() {
+        let d = tmp("ctx-long");
+        // 30 lines of 1,000 chars: 3 hooks' worth (9 lines per piece)
+        let lines: Vec<String> = (0..30).map(|i| format!("{i:03}{}", "x".repeat(996))).collect();
+        std::fs::write(d.join("MEMORY.md"), lines.join("\n") + "\n").unwrap();
+        let mut got = String::new();
+        for n in 1..=4 {
+            let part = context_for(&d, &format!("MEMORY.md:{n}"));
+            assert!(part.chars().count() < 10_000, "part {n} is {}", part.chars().count());
+            if n <= 4 && !part.is_empty() {
+                assert!(part.contains(&format!("[{n}/4]")));
+            }
+            got.push_str(&part);
+        }
+        for l in &lines {
+            assert!(got.contains(l.as_str()));
+        }
+        assert!(!got.contains("⚠"));
+        assert_eq!(context_for(&d, "AGENTS.md:1"), "");
+        assert_eq!(context_for(&d, "bogus"), "");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn overflow_warns_in_the_last_slot_with_the_path() {
+        let d = tmp("ctx-over");
+        let lines: Vec<String> = (0..50).map(|i| format!("{i:03}{}", "y".repeat(996))).collect();
+        std::fs::write(d.join("MEMORY.md"), lines.join("\n")).unwrap();
+        for n in 1..=3 {
+            assert!(!context_for(&d, &format!("MEMORY.md:{n}")).contains("⚠"));
+        }
+        let last = context_for(&d, "MEMORY.md:4");
+        assert!(last.contains("⚠") && last.contains(&d.join("MEMORY.md").display().to_string()));
+        assert!(last.chars().count() < 10_000);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn split_chunks_cuts_at_lines_and_hard_cuts_long_lines() {
+        assert_eq!(split_chunks("a\nb\nc", 4), vec!["a\nb\n", "c"]);
+        assert_eq!(split_chunks("あいうえお", 2), vec!["あい", "うえ", "お"]);
+        assert!(split_chunks("", 5).is_empty());
+        assert_eq!(split_chunks("abc\n", 3), vec!["abc", "\n"]);
     }
 
     #[test]
@@ -1361,7 +1488,7 @@ mod tests {
         assert_eq!(v["hooks"]["Notification"][0]["matcher"], "permission_prompt");
         assert_eq!(cmd("Stop"), format!("{base} idle"));
         assert_eq!(cmd("SessionEnd"), format!("{base} idle"));
-        assert_eq!(v["hooks"]["SessionStart"][0]["hooks"][0]["command"], r"'/app/it'\''s/minimal-terminal' bot context --home '/h/my bot'");
+        assert!(v["hooks"]["SessionStart"][0]["hooks"][0]["command"].as_str().unwrap().starts_with(r"'/app/it'\''s/minimal-terminal' bot context --home '/h/my bot' --part "));
     }
 
     #[test]

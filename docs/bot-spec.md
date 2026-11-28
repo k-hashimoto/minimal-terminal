@@ -39,7 +39,11 @@ minimal-terminal bot delete <name> [--yes]
   ```
   導入文は run のたびに生成する短い文: 「あなたは bot <name>。home は <絶対パス>。AGENTS.md (規則)・ROLE.md・MEMORY.md は SessionStart フックで注入される (されていなければ自分で読む)。memory は <home>/memory/ に絶対パスで書く」。
   - **作業状況 hook**: 同じ `--settings` に UserPromptSubmit / PostToolUse / Notification / Stop / SessionEnd の hook も入る (「作業状況の表示」)。
-  - **AGENTS.md / ROLE.md / MEMORY.md の注入**: `--settings` で SessionStart フック (matcher `startup|resume|clear|compact`) を渡す。フックのコマンドは `'<minimal-terminal の絶対パス>' bot context --home '<bot home>'` (各パスはシングルクォート)。`bot context` が AGENTS.md (規則) → ROLE.md (役割) → MEMORY.md (記憶) の順に見出し付きで標準出力し、claude はこの標準出力を会話のコンテキストに追加する。起動・resume・`/clear`・`/compact` のたびに発火するので、会話が空になった後も規則・役割・記憶が戻る。毎回ファイルを読むため常に最新で、固定コピーは持たない。空・欠落のファイルは出力しない。
+  - **AGENTS.md / ROLE.md / MEMORY.md の注入**: `--settings` で SessionStart フック (matcher `startup|resume|clear|compact`) を渡す。claude はフック 1 つの標準出力を 10,000 文字までしか文脈に入れず、超えた分は先頭約 2,000 文字のプレビューとファイル退避になる (#60)。そのため出力を切り詰めず、**フックを分けて** 全文を渡す。フックは `'<minimal-terminal の絶対パス>' bot context --home '<bot home>' --part <PART>` (パスはシングルクォート) で、`<PART>` は順に `AGENTS.md:1` `AGENTS.md:2` `ROLE.md:1` `MEMORY.md:1`〜`MEMORY.md:4` `unread` の 8 本。各フックは見出し (`# <ファイル> (<絶対パス>)`) を付けてそのファイルの行境界で切った 9,000 文字までを出力する (1 行が 9,000 文字を超える場合のみ行の途中で切る)。複数部に分かれたファイルは見出しに `[n/m]` を付ける。起動・resume・`/clear`・`/compact` のたびに発火し、毎回ファイルを読むので常に最新。空・欠落のファイルや、部数が足りず出番のない枠は何も出力しない。
+  - **フック数の根拠**: フック一覧は起動時に確定するので、起動後に増える分は予約した枠でしか受けられない。MEMORY.md は追記で増えるため 4 枠 (36,000 文字)、AGENTS.md は 2 枠 (18,000)、ROLE.md は 1 枠 (9,000)。実測の bot は MEMORY.md 94 文字・AGENTS.md 718 文字・ROLE.md 541 文字で、枠は十分に余る。
+  - **枠を超えたとき**: そのファイルの最後の枠のフックが `⚠ <ファイル> は長すぎて…続きは <絶対パス> を直接読むこと` と全文のパスを出す (出力は 10,000 文字未満に収まる)。内容は切り詰めない。
+  - **未読メッセージ**: `unread` フックだけが出す。1 回のセッション開始につき 1 回 (ほかのフックは出さない)。
+  - **順序**: 複数フックの出力が文脈に並ぶ順序は公式ドキュメントで保証されていない (未確認)。順序に依存しないよう、分割した部には `[n/m]` を付け、各部の見出しにファイル名を含める。
   - AGENTS.md を注入する理由: bot の cwd は workdir で bot home はその祖先でも子でもないため、`CLAUDE.md` (`@AGENTS.md`) は claude に自動では読まれない。注入しないと journal や MEMORY.md の書式の規則が届かない (#54)。
   - `--settings` はユーザー/プロジェクトの settings・hooks を上書きせず、フックは併用される。
   - 「最初に読む」を導入文に置かない理由: 導入文 (システムプロンプト) は残るが、指示としての「最初のターンに読む」は `/clear`・`/compact` 後に実行されないため。

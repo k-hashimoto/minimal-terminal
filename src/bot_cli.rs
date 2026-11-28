@@ -17,7 +17,7 @@ commands:
                                   (--resume ID: pick up one of the sessions shown by `sessions`)
   sessions <name>                 the bot's past Claude sessions (id, age, summary), newest first
   delete <name> [--yes]           move the bot home to the Trash (asks first); the workdir is never touched
-  context --home DIR              print AGENTS.md, ROLE.md and MEMORY.md of a bot home (used by the SessionStart hook of `run`)
+  context --home DIR [--part P]   print AGENTS.md, ROLE.md and MEMORY.md of a bot home (SessionStart hooks of `run`, one per --part)
   state --home DIR --session NAME working|waiting|idle
                                   record what a session is doing (used by the activity hooks of `run`; the sidebar reads it)
   send --from NAME <to> <message...>
@@ -225,8 +225,12 @@ fn context_cmd(args: &[String]) -> i32 {
             print!("{}", bot::context(Path::new(home)));
             0
         }
+        [flag, home, pf, part] if flag == "--home" && pf == "--part" => {
+            print!("{}", bot::context_for(Path::new(home), part));
+            0
+        }
         _ => {
-            eprintln!("usage: minimal-terminal bot context --home DIR");
+            eprintln!("usage: minimal-terminal bot context --home DIR [--part PART]");
             2
         }
     }
