@@ -581,6 +581,7 @@ pub fn effective_json(cfg: &Config, raw_startup: Option<&Value>) -> Value {
         "ui": {
             "sidebar_width": num(cfg.ui.sidebar_width),
             "show_group_icons": cfg.ui.show_group_icons,
+            "show_bots": cfg.ui.show_bots,
             "group_icons": cfg.ui.group_icons.iter().map(|r| json!({
                 "name": r.name,
                 "match": r.matchers.iter().map(|m| m.to_text()).collect::<Vec<_>>(),

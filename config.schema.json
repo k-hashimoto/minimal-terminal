@@ -1663,6 +1663,15 @@
           "x-apply": "immediate",
           "default": true
         },
+        "show_bots": {
+          "description": "List the bots (experimental; `~/.minimal-terminal/bots/<name>/bot.yaml`, see docs/bot-spec.md) in a\ncollapsible BOTS section under the group list; clicking one runs `bot run <name>`. The section is\nhidden while there are no bots. The list is re-read at launch, on config reload and when the section\nis opened.",
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "x-apply": "immediate",
+          "default": true
+        },
         "group_icons": {
           "description": "Agent detection rules; the first rule that matches wins. A group shows the icon of the first of its\nterminal panes (active pane first) that runs a matching process. An empty list disables the icons.\nAn entry that only has a built-in `name` (claude, antigravity) uses that built-in's `match`/`icon`.\nInvalid entries are warned about and skipped one by one.",
           "type": [

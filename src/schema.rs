@@ -143,6 +143,12 @@ pub struct UiSection {
     /// polled about once a second; nothing is polled while this is false or the group list is hidden.
     #[schemars(extend("x-apply" = "immediate"))]
     pub show_group_icons: Option<bool>,
+    /// List the bots (experimental; `~/.minimal-terminal/bots/<name>/bot.yaml`, see docs/bot-spec.md) in a
+    /// collapsible BOTS section under the group list; clicking one runs `bot run <name>`. The section is
+    /// hidden while there are no bots. The list is re-read at launch, on config reload and when the section
+    /// is opened.
+    #[schemars(extend("x-apply" = "immediate"))]
+    pub show_bots: Option<bool>,
     /// Agent detection rules; the first rule that matches wins. A group shows the icon of the first of its
     /// terminal panes (active pane first) that runs a matching process. An empty list disables the icons.
     /// An entry that only has a built-in `name` (claude, antigravity) uses that built-in's `match`/`icon`.
@@ -1021,6 +1027,7 @@ theme:
 ui:
   sidebar_width: 250
   show_group_icons: false
+  show_bots: false
   group_icons:
     - name: claude
     - {{ name: mine, match: ["my-agent", "args:my-agent", "re:^agent[0-9]$"], icon: antigravity }}
@@ -1096,6 +1103,7 @@ startup:
         let cases = [
             ("ui: { sidebar_width: 50 }", "ui.sidebar_width"),
             ("ui: { show_group_icons: 1 }", "ui.show_group_icons"),
+            ("ui: { show_bots: 1 }", "ui.show_bots"),
             ("ai: { claude_skill: { install: maybe } }", "ai.claude_skill.install"),
             ("ai: { claude_skill: { install: true } }", "ai.claude_skill.install"),
             ("ui: { group_icons: [ { name: x, match: [], icon: claude } ] }", "ui.group_icons[0]"),

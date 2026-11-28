@@ -453,6 +453,11 @@ pub struct Workspace {
     session_err_logged: bool,
     /// What the sidebar lists (groups or the file tree).
     sidebar_mode: session::SidebarMode,
+    /// Bots listed in the sidebar (name, workdir): re-read at launch, config reload and when opening the section.
+    bots: Vec<(String, String)>,
+    bots_open: bool,
+    /// The pane a sidebar click started per bot, so the next click switches to it while it lives.
+    bot_panes: std::collections::HashMap<String, EntityId>,
     tree: filetree::Tree,
     /// `tree.rows()` of the last change (rebuilt lazily; `None` = stale).
     tree_rows: Option<Rc<Vec<Row>>>,
@@ -490,6 +495,9 @@ impl Workspace {
             session_last: None,
             session_err_logged: false,
             sidebar_mode: session::SidebarMode::Groups,
+            bots: Vec::new(),
+            bots_open: true,
+            bot_panes: Default::default(),
             tree: filetree::Tree::new(PathBuf::from("/"), Self::tree_opts()),
             tree_rows: None,
             tree_focus: cx.focus_handle(),
@@ -511,6 +519,7 @@ impl Workspace {
         }
         let root = this.compute_root(cx);
         this.tree.set_root(root);
+        this.refresh_bots();
         this.watch_tree(window, cx);
         this.watch_config(window, cx);
         this.watch_agents(window, cx);
@@ -557,6 +566,7 @@ impl Workspace {
                 // Drops the old bindings and installs the new ones (+ menu hints).
                 crate::keymap::apply(cx);
                 self.apply_filetree_config();
+                self.refresh_bots();
                 let mut panes = Vec::new();
                 for t in self.groups.iter().flat_map(|g| &g.tabs) {
                     t.root.leaves(&mut panes);
@@ -1994,6 +2004,44 @@ impl Workspace {
         self.open_files(files, anchor, req.wait, reply, window, cx);
     }
 
+    /// Re-read the bot list for the sidebar (cheap: a few small files).
+    fn refresh_bots(&mut self) {
+        self.bots = if config::get().ui.show_bots {
+            crate::bot::default_root()
+                .map(|r| crate::bot::list(&r).into_iter().map(|(c, _)| (c.name, c.workdir)).collect())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+    }
+
+    /// Sidebar click on a bot: switch to its pane if the earlier run is still open, else run it in a new tab
+    /// (same command as `bot run <name>`).
+    fn run_bot(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.bot_panes.get(name).copied() {
+            if self.all_panes().iter().any(|p| p.id() == id) {
+                self.reveal_pane(id);
+                self.focus_active(window, cx);
+                cx.notify();
+                return;
+            }
+            self.bot_panes.remove(name);
+        }
+        let Some(root) = crate::bot::default_root() else { return };
+        let cfg = match crate::bot::load(&root, name) {
+            Ok(c) => c,
+            Err(e) => return self.set_notice(e, cx),
+        };
+        let cwd = PathBuf::from(&cfg.workdir);
+        if !cwd.is_dir() {
+            return self.set_notice(format!("Bot {name}: workdir does not exist: {}", cwd.display()), cx);
+        }
+        let command = crate::bot::run_command(&cfg, &root.join(name), false);
+        let pane = self.new_pane(window, cx, Some(cwd), Some(command));
+        self.bot_panes.insert(name.to_string(), pane.entity_id());
+        self.new_tab_with(Pane::Term(pane), window, cx);
+    }
+
     /// `bot run`: a new terminal pane next to the calling pane, in `cwd`, with `command` typed in.
     fn open_term(&mut self, req: &Request, reply: smol::channel::Sender<Reply>, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(cwd), Some(command)) = (req.cwd.as_ref(), req.command.as_ref()) else {
@@ -2812,6 +2860,62 @@ impl Workspace {
                     )
                 })
         });
+        let bots_el = (groups_mode && !self.bots.is_empty()).then(|| {
+            let open = self.bots_open;
+            let tg = this.clone();
+            let head = div()
+                .id("bots-head")
+                .flex_none()
+                .h(px(24.))
+                .px(px(8.))
+                .mt(px(6.))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(4.))
+                .rounded(px(5.))
+                .text_size(px(11.))
+                .text_color(fg_dim)
+                .hover(|h| h.bg(hover))
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    tg.update(cx, |t, cx| {
+                        t.bots_open = !t.bots_open;
+                        if t.bots_open {
+                            t.refresh_bots();
+                        }
+                        cx.notify();
+                    });
+                })
+                .child(if open { "▾" } else { "▸" })
+                .child(format!("BOTS {}", self.bots.len()));
+            let rows = self.bots.iter().enumerate().filter(|_| open).map(|(i, (name, _))| {
+                let run = this.clone();
+                let n = name.clone();
+                let live = self.bot_panes.get(name).is_some_and(|id| self.all_panes().iter().any(|p| p.id() == *id));
+                div()
+                    .id(ElementId::Integer(4000 + i as u64))
+                    .w_full()
+                    .h(px(26.))
+                    .flex_none()
+                    .px(px(8.))
+                    .rounded(px(6.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_size(px(12.))
+                    .text_color(if live { fg } else { fg_dim })
+                    .hover(|h| h.bg(hover))
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        run.update(cx, |t, cx| t.run_bot(&n, window, cx));
+                    })
+                    .child(div().flex_none().text_size(px(9.)).child(if live { "●" } else { "○" }))
+                    .child(div().flex_1().min_w(px(0.)).truncate().child(name.clone()))
+            });
+            div().flex().flex_col().gap(px(2.)).child(head).children(rows)
+        });
         let sidebar = div()
             .id("sidebar")
             .flex_none()
@@ -2859,6 +2963,7 @@ impl Workspace {
                 )
                     .children(items)
             })
+            .children(bots_el)
             .children(files_el)
             .child(
                 // Drag handle on the right edge.

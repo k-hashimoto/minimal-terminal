@@ -36,6 +36,29 @@ minimal-terminal bot list
   導入文は run のたびに生成: 「あなたは bot <name>。home は <絶対パス>。最初に SOUL.md と MEMORY.md を読む。memory は <home>/memory/ に絶対パスで書く」。SOUL.md/MEMORY.md の中身は埋め込まない。
 - `list`: 名前・workdir・SOUL.md の最初の非空行を表示 (アプリ外でも可)。
 
+## サイドバー連携 (段階2)
+
+Groups 表示のグループ一覧の下に折りたたみ可能な `BOTS <件数>` セクションを出す (bot が 0 件、または `ui.show_bots: false` のときは出さない)。
+
+- 一覧は `bot list` と同じ (`~/.minimal-terminal/bots` または `$MINIMAL_TERMINAL_BOTS_DIR`)。更新は起動時・設定リロード時・セクションを開いたとき (ファイル監視なし)。
+- 行をクリックすると `bot run <name>` と同じコマンド (workdir を cwd、導入文付き `claude`) を新規タブで実行する。`--continue` 相当はサイドバーからは出せない (端末から `bot run <name> --continue`)。
+- その bot をサイドバーから起動したペインがまだ開いていれば、再クリックは新規起動せずそのペインへ切り替える。起動中は行頭が `●` (閉じていれば `○`)。`bot run` を端末から打った場合は対象外 (別ペインになる)。
+- 実行中の `claude` は既存のグループアイコン (`ui.show_group_icons`) でそのまま分かる。追加実装なし。
+- 設定: `ui.show_bots` (既定 `true`、即時反映)。
+
+### startup.yaml からの自動起動
+
+追加実装なしで書ける。startup のペイン `command` は PTY 起動直後に対話シェルへ入力されるだけで、`minimal-terminal` はペインの PATH に入っている (アプリと同じディレクトリが先頭)。`bot run` は IPC 経由で呼び出し元ペインの隣に新規ペインを開くので、そのタブは「シェルのペイン + bot のペイン」の2分割になる。
+
+```yaml
+startup:
+  groups:
+    - name: Bots
+      tabs:
+        - cwd: ~
+          command: minimal-terminal bot run alpha
+```
+
 ## 今後 (今回はやらない)
 
-サイドバー連携、startup.yaml からの bot 起動、常駐・メッセージ受信。
+常駐・メッセージ受信。startup から bot を単独ペイン (シェルを挟まない) で起動したくなった場合は、startup に bot 専用の指定 (例 `bot: <name>`) を足す必要がある。
