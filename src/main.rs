@@ -21,6 +21,7 @@ mod prompt;
 mod search;
 mod schema;
 mod session;
+mod sqllex;
 mod syntax;
 mod startup;
 mod terminal;

@@ -170,6 +170,7 @@ editor:
 - JSON (`.json` `.jsonc`)、YAML (`.yml` `.yaml`)、TOML (`.toml`)、Markdown (`.md` `.markdown` `.mdx`)
 - シェル (`.sh` `.bash` `.zsh`、`.bashrc` `.zshrc` など)、HTML、CSS、Go、C (`.c` `.h`)、C++、Java、Ruby (`.rb`、`Gemfile` `Rakefile` など)
 - Dockerfile (ファイル名 `Dockerfile` / `Dockerfile.*` / `*.dockerfile` / `Containerfile`)
+- SQL (`.sql`。BigQuery 優先、dbt の Jinja 対応。tree-sitter ではなく自前の字句解析。下の「SQL」を参照)
 
 Markdown は見出し・リスト・引用などのブロックに加えて、行内の強調 (`*em*`、`emphasis`)・太字 (`**strong**`、`strong`)・インラインコード (`code`)・リンクと画像 (テキストと URL、`link`)・取り消し線 (`comment` 色) を色分けします。コードフェンス (```` ```rust ````) は、言語名が上の対応言語 (`rust` `py` `js` `ts` `json` `yaml` `toml` `sh` `html` `css` `go` `c` `cpp` `java` `ruby` `dockerfile` など) ならその言語で色が付き、言語指定なし・未対応の言語は `code` 色になります。フェンスの中身が 64KB を超える場合や、1 ファイルで 65 個目以降のフェンスは `code` 色のままです。
 
@@ -177,7 +178,16 @@ Markdown は見出し・リスト・引用などのブロックに加えて、�
 - `editor.syntax_highlight: false` で全体を無効にできます。バッファが `editor.syntax_max_bytes` (既定 1048576 = 1 MB) を超えると自動で無効になり、ステータスバーに `(highlight off: over 1 MB)` と出ます (小さくなれば再び有効になります)。
 - 解析に失敗してもエディタは動作し続けます (その場合は色が付かないだけです)。
 - 言語ごとの色分けは各 grammar 付属のハイライト定義に従います。たとえば Rust の数値は `constant`、TOML のキーは `type` に分類され、Rust の演算子の多くは色が付きません。
-- 未対応: SQL (grammar がバイナリを約 13 MB 増やすため見送り)、Markdown 内の HTML・数式、HTML 内の CSS/JS の入れ子ハイライト、拡張子のない shebang 判定。
+- 未対応: Markdown コードフェンスの ` ```sql `、Markdown 内の HTML・数式、HTML 内の CSS/JS の入れ子ハイライト、拡張子のない shebang 判定。
+
+### SQL
+
+`.sql` は自前の軽量な字句解析で色を付けます (依存・バイナリサイズの増加なし)。BigQuery を優先し、dbt の Jinja も扱います。
+
+- 色: キーワード=`keyword`、型 (`INT64` `STRING` `STRUCT` など)=`type`、関数呼び出し (識別子 + `(`)=`function`、`TRUE` / `FALSE` / `NULL`=`constant`、文字列=`string`、数値=`number`、コメント=`comment`、演算子=`operator`、`( ) , ; .`=`punctuation`、`@param` とバッククォート識別子 (`` `proj-1.ds.tbl` ``)=`variable`。大文字小文字は区別しません。
+- BigQuery: `"..."` は文字列、`#` は行末までのコメント、`/* */` は複数行 (入れ子なし)、`\'` `\"` のバックスラッシュエスケープ、三連引用符 (`'''...'''` `"""..."""`)、`r'..'` `b'..'` `rb'..'` などの接頭辞つき文字列 (`r` 付きはエスケープ無効)。
+- Jinja (常に有効): `{{ }}` `{% %}` `{# #}` を SQL より先に認識します。dbt は Jinja を先に展開するので、SQL の文字列・コメント・バッククォート識別子の中にあっても Jinja として扱います (Jinja の後は元の文字列/コメントの色に戻ります)。`{# #}` は区切りも含めて全体が `comment`。`{{ }}` `{% %}` の区切り (`{{-` `-%}` など空白制御を含む) は `punctuation`、`{% %}` の最初の語 (`if` `for` `set` `macro` `materialization` など) と `in` `not` `and` などは `keyword`、`ref(` `source(` `var(` `is_incremental(` などの呼び出しと `|` の後のフィルタ名は `function`、中の文字列/数値は `string` / `number`。`{% raw %}...{% endraw %}` の中は Jinja が無効になり、普通の SQL として色が付きます。閉じていない Jinja は末尾までその色になります。
+- 制限: キーワードは標準 SQL・BigQuery・PostgreSQL の和集合で、方言の切り替えはありません。関数は文脈ルール (識別子の直後が `(`) で判定するので、`INSERT INTO t (a, b)` の `t` も関数色になります。引用符 1 つの文字列とバッククォート識別子は行末で終わります (複数行の文字列は三連引用符)。PostgreSQL の `$$...$$` と入れ子の `/* */` は未対応です。Markdown コードフェンスの ` ```sql ` は未対応です (後続)。言語を拡張子以外で指定する設定もありません。
 
 ## ファイルの扱い
 

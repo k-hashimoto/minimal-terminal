@@ -165,12 +165,14 @@ pub enum Lang {
     Java,
     Ruby,
     Dockerfile,
+    /// Highlighted by the hand-written lexer in `sqllex.rs` (SQL + dbt Jinja), not tree-sitter.
+    Sql,
     /// Internal: the inline grammar of Markdown (parsed over the block tree's `inline` ranges).
     MarkdownInline,
 }
 
 #[cfg(test)]
-pub const LANGS: [Lang; 19] = [
+pub const LANGS: [Lang; 20] = [
     Lang::Rust,
     Lang::Python,
     Lang::JavaScript,
@@ -189,6 +191,7 @@ pub const LANGS: [Lang; 19] = [
     Lang::Java,
     Lang::Ruby,
     Lang::Dockerfile,
+    Lang::Sql,
     Lang::MarkdownInline,
 ];
 
@@ -225,6 +228,7 @@ impl Lang {
             "cpp" | "cc" | "cxx" | "c++" | "hpp" | "hh" | "hxx" | "h++" => Lang::Cpp,
             "java" => Lang::Java,
             "rb" | "rake" | "gemspec" => Lang::Ruby,
+            "sql" => Lang::Sql,
             _ => return None,
         })
     }
@@ -273,6 +277,7 @@ impl Lang {
             Lang::Java => "Java",
             Lang::Ruby => "Ruby",
             Lang::Dockerfile => "Dockerfile",
+            Lang::Sql => "SQL",
             Lang::MarkdownInline => "Markdown (inline)",
         }
     }
@@ -298,6 +303,7 @@ impl Lang {
             Lang::Ruby => tree_sitter_ruby::LANGUAGE.into(),
             Lang::Dockerfile => tree_sitter_containerfile::LANGUAGE.into(),
             Lang::MarkdownInline => tree_sitter_md::INLINE_LANGUAGE.into(),
+            Lang::Sql => unreachable!("SQL is lexed by sqllex, it has no tree-sitter grammar"),
         }
     }
 
@@ -327,6 +333,7 @@ impl Lang {
             Lang::Ruby => vec![tree_sitter_ruby::HIGHLIGHTS_QUERY],
             Lang::Dockerfile => vec![tree_sitter_containerfile::HIGHLIGHTS_QUERY],
             Lang::MarkdownInline => vec![tree_sitter_md::HIGHLIGHT_QUERY_INLINE, "(strikethrough) @markup.strikethrough"],
+            Lang::Sql => unreachable!("SQL is lexed by sqllex"),
         };
         parts.join("\n")
     }
@@ -342,6 +349,9 @@ struct Compiled {
 
 /// Compiled queries, built on first use of a language and kept for the process.
 fn compiled(lang: Lang) -> Option<&'static Compiled> {
+    if lang == Lang::Sql {
+        return None;
+    }
     static CACHE: OnceLock<Mutex<HashMap<Lang, Option<&'static Compiled>>>> = OnceLock::new();
     let mut cache = CACHE.get_or_init(Default::default).lock().ok()?;
     *cache.entry(lang).or_insert_with(|| {
@@ -363,6 +373,16 @@ const WINDOW_LIMIT: usize = 256 * 1024;
 
 pub struct Syntax {
     pub lang: Lang,
+    engine: Engine,
+}
+
+enum Engine {
+    TreeSitter(TsEngine),
+    /// Hand-written lexer (SQL): the whole text is lexed again when the revision changes.
+    Lexer { toks: Vec<crate::sqllex::Tok>, revision: Option<u64> },
+}
+
+struct TsEngine {
     parser: Parser,
     tree: Option<Tree>,
     revision: Option<u64>,
@@ -515,24 +535,64 @@ fn paint(h: &mut Highlights, caps: Vec<Cap>) {
 impl Syntax {
     /// `None` when the language's query/grammar cannot be set up.
     pub fn new(lang: Lang) -> Option<Self> {
+        if lang == Lang::Sql {
+            return Some(Self { lang, engine: Engine::Lexer { toks: Vec::new(), revision: None } });
+        }
         compiled(lang)?;
         let mut parser = Parser::new();
         parser.set_language(&lang.language()).ok()?;
         let md = if lang == Lang::Markdown { MdLayers::new() } else { None };
-        Some(Self { lang, parser, tree: None, revision: None, md })
+        Some(Self { lang, engine: Engine::TreeSitter(TsEngine { parser, tree: None, revision: None, md }) })
     }
 
     #[cfg(test)]
     pub fn has_tree(&self) -> bool {
-        self.tree.is_some()
+        match &self.engine {
+            Engine::TreeSitter(e) => e.tree.is_some(),
+            Engine::Lexer { revision, .. } => revision.is_some(),
+        }
     }
 
-    /// Bring the tree up to date with the buffer: apply the logged edits to the
-    /// old tree and re-parse incrementally. A failed/aborted parse leaves no tree
-    /// (no highlighting) but never panics. Markdown's inline / fence layers are
-    /// re-derived from the new block tree within the same time budget.
+    /// Bring the highlighting state up to date with the buffer. Tree-sitter: apply
+    /// the logged edits to the old tree and re-parse incrementally; a failed/aborted
+    /// parse leaves no tree (no highlighting) but never panics, and Markdown's inline
+    /// / fence layers are re-derived from the new block tree within the same time
+    /// budget. Lexer: lex the whole text again when the revision changed.
     pub fn update(&mut self, buf: &mut Buffer) {
         let edits = buf.take_edits();
+        match &mut self.engine {
+            Engine::Lexer { toks, revision } => {
+                if *revision != Some(buf.revision()) {
+                    *toks = crate::sqllex::lex(&buf.contents());
+                    *revision = Some(buf.revision());
+                }
+            }
+            Engine::TreeSitter(e) => e.update(buf, edits),
+        }
+    }
+
+    /// Categories of the bytes in `range` (clipped to `WINDOW_LIMIT` bytes).
+    pub fn highlights(&self, buf: &Buffer, range: Range<usize>) -> Highlights {
+        let range = range.start..range.end.min(range.start + WINDOW_LIMIT);
+        let mut h = Highlights { start: range.start, cats: vec![0; range.len()] };
+        if range.is_empty() {
+            return h;
+        }
+        match &self.engine {
+            Engine::Lexer { toks, .. } => {
+                let first = toks.partition_point(|t| t.1 <= range.start);
+                for &(s, e, cat) in toks[first..].iter().take_while(|t| t.0 < range.end) {
+                    h.cats[s.max(range.start) - range.start..e.min(range.end) - range.start].fill(cat.index() as u8 + 1);
+                }
+            }
+            Engine::TreeSitter(e) => e.highlights(self.lang, buf, range, &mut h),
+        }
+        h
+    }
+}
+
+impl TsEngine {
+    fn update(&mut self, buf: &mut Buffer, edits: Vec<crate::buffer::TextEdit>) {
         if self.revision == Some(buf.revision()) && self.tree.is_some() {
             return;
         }
@@ -558,18 +618,12 @@ impl Syntax {
         self.revision = Some(buf.revision());
     }
 
-    /// Categories of the bytes in `range` (clipped to `WINDOW_LIMIT` bytes).
-    pub fn highlights(&self, buf: &Buffer, range: Range<usize>) -> Highlights {
-        let range = range.start..range.end.min(range.start + WINDOW_LIMIT);
-        let mut h = Highlights { start: range.start, cats: vec![0; range.len()] };
-        let (Some(tree), Some(c)) = (&self.tree, compiled(self.lang)) else { return h };
-        if range.is_empty() {
-            return h;
-        }
-        paint(&mut h, collect(c, tree, buf, &range));
+    fn highlights(&self, lang: Lang, buf: &Buffer, range: Range<usize>, h: &mut Highlights) {
+        let (Some(tree), Some(c)) = (&self.tree, compiled(lang)) else { return };
+        paint(h, collect(c, tree, buf, &range));
         if let Some(md) = &self.md {
             if let (Some(t), Some(ic)) = (&md.inline, compiled(Lang::MarkdownInline)) {
-                paint(&mut h, collect(ic, t, buf, &range));
+                paint(h, collect(ic, t, buf, &range));
             }
             for f in &md.fences {
                 let (s, e) = (f.range.start.max(range.start), f.range.end.min(range.end));
@@ -579,10 +633,9 @@ impl Syntax {
                 }
                 // the injected language owns the block: reset the plain-code color first
                 h.cats[s - range.start..e - range.start].fill(0);
-                paint(&mut h, collect(fc, &f.tree, buf, &(s..e)));
+                paint(h, collect(fc, &f.tree, buf, &(s..e)));
             }
         }
-        h
     }
 }
 
@@ -647,8 +700,8 @@ mod tests {
         );
         assert_eq!(lang("Dockerfiles"), None);
         assert_eq!(lang("docker-compose.yml"), Some(Lang::Yaml));
-        // SQL is not supported (its grammar alone would add ~13 MB to the binary)
-        assert_eq!(lang("q.sql"), None);
+        assert_eq!((lang("q.sql"), lang("Q.SQL"), lang("a/b.Sql")), (Some(Lang::Sql), Some(Lang::Sql), Some(Lang::Sql)));
+        assert_eq!(lang("sql"), None);
         // unknown / no extension => plain text
         assert_eq!(lang("notes.txt"), None);
         assert_eq!(lang("Makefile"), None);
@@ -712,6 +765,28 @@ mod tests {
         // the whole needle is one category
         assert!((at..at + needle.len()).all(|i| h.cat_at(i) == c), "{needle}: mixed categories in {}", l.name());
         c
+    }
+
+    #[test]
+    fn sql_through_syntax() {
+        let src = "-- c\nSELECT `p.d.t`, COUNT(*) FROM {{ ref('x') }}\n/* a\nb */ WHERE y = 'z'";
+        assert_eq!(cat_of(Lang::Sql, src, "-- c"), Some(Cat::Comment));
+        assert_eq!(cat_of(Lang::Sql, src, "SELECT"), Some(Cat::Keyword));
+        assert_eq!(cat_of(Lang::Sql, src, "COUNT"), Some(Cat::Function));
+        assert_eq!(cat_of(Lang::Sql, src, "ref"), Some(Cat::Function));
+        assert_eq!(cat_of(Lang::Sql, src, "'z'"), Some(Cat::String));
+        // a window that starts inside a multi-line comment is still a comment
+        let mut b = Buffer::from_text(src);
+        let mut s = Syntax::new(Lang::Sql).unwrap();
+        s.update(&mut b);
+        let at = src.find("b */").unwrap();
+        let h = s.highlights(&b, at..src.len());
+        assert_eq!(h.cat_at(at), Some(Cat::Comment));
+        assert_eq!(h.cat_at(src.find("WHERE").unwrap()), Some(Cat::Keyword));
+        // an edit re-lexes
+        b.replace_range(0..0, "-- ");
+        s.update(&mut b);
+        assert_eq!(s.highlights(&b, 0..3).cat_at(0), Some(Cat::Comment));
     }
 
     #[test]
