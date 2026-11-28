@@ -216,7 +216,7 @@ window:
 | `session.restore_window` | boolean | - | `true` | immediate | true: also restore the window size/position/maximized state and the sidebar (needs `restore`). false: open at window.columns/rows. |
 | `session.save_interval_secs` | integer | 1..3600 | `2` | immediate | While the state changes it is written at most this often, in seconds (1-3600). |
 | `ai.claude_skill.install` | string | ask \| always \| never | `"ask"` | restart | Whether the app installs the `minimal-terminal-config` Claude Code skill (lets Claude change these settings) into ~/.claude/skills/ (or $CLAUDE_CONFIG_DIR/skills/). ask: at the first launch, when that directory exists, a terminal tab asks once (yes / not now = ask again in 7 days / never). always: install at launch without asking. never: neither ask nor install. A directory you made or edited is never overwritten and a skill you deleted is not reinstalled. Manual install: `minimal-terminal config skill install` or the menu. Read only at launch. |
-| `filetree.root` | string | pattern ^\s*([aA][uU][tT][oO]\|~.*\|/.*)\s*$ | `"auto"` | immediate | `auto` = the focused terminal pane's directory, or an absolute path (`~` allowed). |
+| `filetree.root` | string | pattern ^\s*([aA][uU][tT][oO]\|~.*\|/.*)\s*$ | `"auto"` | immediate | `auto` = the focused terminal pane's directory (the tree follows `cd` within ~2s), or an absolute path (`~` allowed). |
 | `filetree.show_hidden` | boolean | - | `false` | immediate | Show dotfiles. |
 | `filetree.respect_gitignore` | boolean | - | `true` | immediate | Hide what .gitignore / .ignore / global ignore files exclude. |
 | `filetree.max_entries` | integer | 1..1000000 | `5000` | immediate | Entries shown per directory; the rest becomes "...and N more" (1-1000000). |

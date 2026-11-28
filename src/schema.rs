@@ -301,7 +301,7 @@ pub struct SessionSection {
 #[serde(deny_unknown_fields)]
 #[allow(dead_code)]
 pub struct FiletreeSection {
-    /// `auto` = the focused terminal pane's directory, or an absolute path (`~` allowed).
+    /// `auto` = the focused terminal pane's directory (the tree follows `cd` within ~2s), or an absolute path (`~` allowed).
     #[schemars(extend("pattern" = "^\\s*([aA][uU][tT][oO]|~.*|/.*)\\s*$"))]
     pub root: Option<String>,
     /// Show dotfiles.

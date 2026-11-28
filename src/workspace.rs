@@ -2563,9 +2563,15 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| loop {
             smol::Timer::after(std::time::Duration::from_secs(2)).await;
             let alive = this.update_in(cx, |this, _, cx| {
-                if this.tree_showing() && this.tree.poll() {
-                    this.tree_rows = None;
-                    cx.notify();
+                if this.tree_showing() {
+                    // `filetree.root: auto`: follow the focused pane's cwd (a `cd` shows up
+                    // within one tick; the process cwd needs no shell integration). A fixed
+                    // root and an unchanged cwd are no-ops, so nothing reloads needlessly.
+                    this.refresh_root_on_show(cx);
+                    if this.tree.poll() || this.tree_rows.is_none() {
+                        this.tree_rows = None;
+                        cx.notify();
+                    }
                 }
             });
             if alive.is_err() {

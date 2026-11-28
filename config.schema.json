@@ -1998,7 +1998,7 @@
       "type": "object",
       "properties": {
         "root": {
-          "description": "`auto` = the focused terminal pane's directory, or an absolute path (`~` allowed).",
+          "description": "`auto` = the focused terminal pane's directory (the tree follows `cd` within ~2s), or an absolute path (`~` allowed).",
           "type": [
             "string",
             "null"
