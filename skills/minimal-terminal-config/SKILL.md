@@ -18,8 +18,8 @@ minimal-terminal は `config` サブコマンドで、設定の場所・項目�
 
 `minimal-terminal --version` ではなく `minimal-terminal config path` が通るかで確認する。PATH に無ければ次を順に探し、見つかったパスを以降 `minimal-terminal` の代わりに使う:
 
-1. `/Applications/minimal-terminal.app/Contents/MacOS/minimal-terminal`
-2. `~/Library/Mobile Documents/com~apple~CloudDocs/minimal-terminal/` 配下の `*.app/Contents/MacOS/minimal-terminal`
+1. `/Applications/minimal-terminal.app/Contents/MacOS/MinimalTerminal`(`scripts/bundle.sh` は実行ファイルを `MinimalTerminal` という名前で入れる。中身は `minimal-terminal` と同一。`Contents/MacOS/minimal-terminal` の場合もある)。旧名 `/Applications/MinimalTerminal.app/Contents/MacOS/MinimalTerminal` も試す
+2. `~/Library/Mobile Documents/com~apple~CloudDocs/minimal-terminal/` 配下の `*.app/Contents/MacOS/MinimalTerminal`(同じく `minimal-terminal` の場合もある)
 3. cargo build したリポジトリの `target/release/minimal-terminal`
 4. 起動中のプロセス: `ps -axo command | grep '[m]inimal-terminal'` で出るパス
 
