@@ -98,12 +98,17 @@ const MEMORY_MD: &str = "# Memory\n\n<!-- one line per fact: `- YYYY-MM-DD fact 
 
 /// Create the bot directory and its files. Fails if the bot exists.
 pub fn create(root: &Path, name: &str, workdir: &Path) -> Result<PathBuf, String> {
+    create_with(root, name, workdir, ClaudeOpts::default())
+}
+
+/// [`create`] with the `claude:` section of bot.yaml given (shared with `team create`).
+pub fn create_with(root: &Path, name: &str, workdir: &Path, claude: ClaudeOpts) -> Result<PathBuf, String> {
     validate_name(name)?;
     let home = root.join(name);
     if home.exists() {
         return Err(format!("bot `{name}` already exists: {}", home.display()));
     }
-    let cfg = BotConfig { name: name.into(), workdir: workdir.to_string_lossy().into_owned(), claude: ClaudeOpts::default() };
+    let cfg = BotConfig { name: name.into(), workdir: workdir.to_string_lossy().into_owned(), claude };
     let yaml = serde_yaml_ng::to_string(&cfg).map_err(|e| e.to_string())?;
     let io = |e: std::io::Error| format!("cannot write {}: {e}", home.display());
     std::fs::create_dir_all(home.join("memory/journal")).map_err(io)?;
@@ -158,7 +163,7 @@ peers:
 pub const SAMPLE_WORKDIR_BASE: &str = "/tmp/minimal-terminal/bots";
 
 /// 8 lowercase alphanumerics, different per call (std hasher keys + time + pid + counter; no extra crate).
-fn random_suffix() -> String {
+pub fn random_suffix() -> String {
     use std::hash::{BuildHasher, Hasher};
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();

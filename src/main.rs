@@ -1,6 +1,7 @@
 mod agent_icons;
 mod bot;
 mod bot_cli;
+mod team;
 mod bot_sessions;
 mod buffer;
 mod claude_skill;
@@ -58,6 +59,10 @@ fn main() {
     // `minimal-terminal bot ...`: experimental bots (docs/bot-spec.md); never opens a window.
     if args.first().map(String::as_str) == Some("bot") {
         std::process::exit(bot_cli::run(&args[1..]));
+    }
+    // `minimal-terminal team ...`: bot teams (docs/bot-spec.md); never opens a window.
+    if args.first().map(String::as_str) == Some("team") {
+        std::process::exit(team::run(&args[1..]));
     }
     config::init();
     let cfg = config::get();

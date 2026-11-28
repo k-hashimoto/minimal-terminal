@@ -72,7 +72,7 @@ pub fn run(args: &[String]) -> i32 {
     }
 }
 
-fn ask(label: &str) -> Result<String, String> {
+pub(crate) fn ask(label: &str) -> Result<String, String> {
     print!("{label}: ");
     let _ = std::io::stdout().flush();
     let mut s = String::new();

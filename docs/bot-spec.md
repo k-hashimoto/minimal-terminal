@@ -226,6 +226,23 @@ minimal-terminal bot peers remove <from> <to>
 - 相手の claude が権限確認などで入力待ちの間は、入力した行が別の入力として解釈されうる。
 - Channels (案 B) が安定すれば、PTY への入力をやめて置き換えられる (inbox の形式はそのまま使える)。
 
+## チーム (司令塔 bot + 作業 bot の組)
+
+issue #47。段階1は CLI のみ (サイドバーのチーム表示・作成・削除は段階2・3)。
+
+- 置き場: `~/.minimal-terminal/teams/<name>.yaml` (bots ルートの隣の `teams/`。`$MINIMAL_TERMINAL_BOTS_DIR=/x/bots` なら `/x/teams/`)。中身は `name` / `lead` / `worker` (bot 名) のみ。`bot.yaml` に `team:` は足さない。
+- 名前: チーム名は bot 名と同じ規則で、`<name>-lead` が 64 文字に収まること。司令塔 `<name>-lead`、作業 `<name>-w1` (1体固定)。チーム・bot のどちらかが既存なら拒否する。
+
+```
+minimal-terminal team create <name> [--permission-mode P]
+minimal-terminal team list
+minimal-terminal team delete <name> [--yes]
+```
+
+- `create`: `bot create` と同じ手順で 2 体を作る (`bot::create_with`)。workdir は bot ごとに別 (サンプル bot と同じ `/tmp/minimal-terminal/bots/<random>`)。`--permission-mode` は両方の `bot.yaml` の `claude.permission_mode` に同じ値を入れる (省略時は未設定 = `bot create` と同じ)。司令塔の `peers.yaml` に作業、作業の `peers.yaml` に司令塔を description 付きで登録する。`SOUL.md` は司令塔用・作業用の雛形 (作業の雛形に「報告先は司令塔」と書く)。途中で失敗したら作りかけの bot home・workdir・チームファイルを片付ける。アプリ外でも使える。
+- `list`: チーム名・司令塔・作業を表示する。
+- `delete`: 確認 (y/N、`--yes` で省略) のあと、所属 bot 2 体 (「削除」節と同じ: macOS は Trash へ移動、他は完全削除) と `teams/<name>.yaml` を消す。**workdir には触れない**。名前はパストラバーサルを拒否し、チームファイル内の bot 名も同じ規則で検証する。既に無い bot はスキップする。
+
 ## 今後 (今回はやらない)
 
 常駐。startup から bot を単独ペイン (シェルを挟まない) で起動したくなった場合は、startup に bot 専用の指定 (例 `bot: <name>`) を足す必要がある。
