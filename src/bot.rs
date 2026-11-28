@@ -583,15 +583,28 @@ fn full_intro(cfg: &BotConfig, home: &Path, exe: &Path) -> String {
 /// Every run is named `session_name` (`--name`, `mt-bot-<name>-NN`), which is how the bot's sessions are told apart
 /// from other sessions in the same workdir (bot_sessions).
 pub fn run_command(cfg: &BotConfig, home: &Path, exe: &Path, resume: Resume, session_name: &str) -> String {
-    let mut parts = vec![
-        "claude".to_string(),
-        "--name".into(),
-        shell_quote(session_name),
-        "--append-system-prompt".into(),
-        shell_quote(&full_intro(cfg, home, exe)),
-        "--settings".into(),
-        shell_quote(&settings_json(exe, home)),
-    ];
+    // The line goes through the pty's canonical-mode line buffer (MAX_CANON, 1024 bytes on macOS); anything beyond
+    // is dropped, which left the shell at a `quote>` prompt. So the long texts live in files under `<home>/.run/`
+    // and the line only references them. If the files cannot be written, fall back to inline arguments.
+    let intro_text = full_intro(cfg, home, exe);
+    let settings = settings_json(exe, home);
+    let dir = home.join(".run");
+    let intro_file = dir.join(format!("{session_name}.intro.md"));
+    let settings_file = dir.join(format!("{session_name}.settings.json"));
+    let files_ok = std::fs::create_dir_all(&dir).is_ok()
+        && std::fs::write(&intro_file, &intro_text).is_ok()
+        && std::fs::write(&settings_file, &settings).is_ok();
+    let (intro_args, settings_arg) = if files_ok {
+        (
+            ["--append-system-prompt-file".to_string(), shell_quote(&intro_file.to_string_lossy())],
+            shell_quote(&settings_file.to_string_lossy()),
+        )
+    } else {
+        (["--append-system-prompt".to_string(), shell_quote(&intro_text)], shell_quote(&settings))
+    };
+    let mut parts = vec!["claude".to_string(), "--name".into(), shell_quote(session_name)];
+    parts.extend(intro_args);
+    parts.extend(["--settings".into(), settings_arg]);
     if let Some(m) = &cfg.claude.model {
         parts.extend(["--model".into(), shell_quote(m)]);
     }
@@ -855,6 +868,25 @@ mod tests {
         let c = run_command(&cfg, home, exe, Resume::Id("abc-1"), "mt-bot-b-01");
         assert!(c.ends_with(" --resume 'abc-1'") && !c.contains("--continue"));
         assert_eq!(shell_quote("it's"), r"'it'\''s'");
+    }
+
+    #[test]
+    fn run_command_stays_short_with_odd_paths() {
+        // Unicode, spaces and a quote in the home/exe paths; many peers make the intro long.
+        let root = tmp("runline");
+        let home = root.join("ボット it's 家").join("b");
+        std::fs::create_dir_all(&home).unwrap();
+        let exe = Path::new("/app/Mini Terminal/日本語's/minimal-terminal");
+        let peers: Vec<String> =
+            (0..30).map(|i| format!("  - bot: peer{i}\n    alias: [呼び名{i}]\n    description: 長めの説明文{i}\n")).collect();
+        std::fs::write(home.join("peers.yaml"), format!("peers:\n{}", peers.concat())).unwrap();
+        let cfg = BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default() };
+        let c = run_command(&cfg, &home, exe, Resume::Id("abc-1"), "mt-bot-b-01");
+        assert!(c.len() < 1024, "command line is {} bytes", c.len());
+        assert!(c.contains("--append-system-prompt-file '") && !c.contains("SessionStart"));
+        assert!(std::fs::read_to_string(home.join(".run/mt-bot-b-01.intro.md")).unwrap().contains("bot send"));
+        assert!(std::fs::read_to_string(home.join(".run/mt-bot-b-01.settings.json")).unwrap().contains("SessionStart"));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
