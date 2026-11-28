@@ -64,6 +64,8 @@ fn main() {
     ipc::start();
     // Write the user docs in the background; never delays the window.
     docs::spawn_write();
+    // First-run sample bots (mt-pdm / mt-dev); once only (docs/bot-spec.md).
+    bot::spawn_seed_samples();
     // config.schema.json next to config.yaml (editor completion / AI tooling); background too.
     let _ = std::thread::Builder::new().name("write-schema".into()).spawn(config::write_schema_file);
     gpui_kit::application().with_assets(agent_icons::IconAssets).run(|cx: &mut App| {

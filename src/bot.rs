@@ -116,6 +116,77 @@ pub fn create(root: &Path, name: &str, workdir: &Path) -> Result<PathBuf, String
     Ok(home)
 }
 
+/// Marker in the bots root: sample bots were seeded once; never seed again (even if the user deleted them).
+pub const SAMPLES_MARKER: &str = ".samples-seeded";
+
+const SOUL_PDM: &str = "\
+# mt-pdm (プロダクトマネージャー)
+
+サンプル bot。自由に書き換えてよい。作業ディレクトリ (workdir) は bot.yaml の `workdir` で変更できる (初期値は HOME)。
+
+## 役割
+- ユーザーの要望を聞き、要件・背景・受け入れ条件を整理する。
+- GitHub issue を作成し、優先度を付ける。
+- 実装はしない。実装は mt-dev に依頼する: `minimal-terminal bot send --from mt-pdm mt-dev '<依頼内容>'`
+";
+
+const SOUL_DEV: &str = "\
+# mt-dev (開発者)
+
+サンプル bot。自由に書き換えてよい。作業ディレクトリ (workdir) は bot.yaml の `workdir` で変更できる (初期値は HOME)。
+
+## 役割
+- 依頼された issue を実装し、テストを書いて、PR を作成する。
+- 仕様が曖昧なときは推測せず mt-pdm に質問する: `minimal-terminal bot send --from mt-dev mt-pdm '<質問>'`
+";
+
+const PEERS_PDM: &str = "\
+peers:
+  - bot: mt-dev
+    alias: [開発者, dev]
+    description: 開発者。実装・テスト・PR 作成を担当
+";
+
+const PEERS_DEV: &str = "\
+peers:
+  - bot: mt-pdm
+    alias: [PM, プロダクトマネージャー, pdm]
+    description: プロダクトマネージャー。要件・仕様の確認、issue 作成、優先度付けを担当
+";
+
+/// First-run sample bots `mt-pdm` / `mt-dev` (messaging pre-wired). Does nothing if the marker exists.
+/// Never overwrites: a bot whose directory already exists is skipped (and left untouched). Returns the names created.
+pub fn seed_samples(root: &Path, workdir: &Path) -> Result<Vec<String>, String> {
+    let marker = root.join(SAMPLES_MARKER);
+    if marker.exists() {
+        return Ok(Vec::new());
+    }
+    std::fs::create_dir_all(root).map_err(|e| format!("cannot create {}: {e}", root.display()))?;
+    let mut made = Vec::new();
+    for (name, soul, peers) in [("mt-pdm", SOUL_PDM, PEERS_PDM), ("mt-dev", SOUL_DEV, PEERS_DEV)] {
+        if root.join(name).exists() {
+            continue;
+        }
+        let home = create(root, name, workdir)?;
+        let io = |e: std::io::Error| format!("cannot write {}: {e}", home.display());
+        std::fs::write(home.join("SOUL.md"), soul).map_err(io)?;
+        std::fs::write(home.join("peers.yaml"), peers).map_err(io)?;
+        made.push(name.to_string());
+    }
+    std::fs::write(&marker, "").map_err(|e| format!("cannot write {}: {e}", marker.display()))?;
+    Ok(made)
+}
+
+/// App start: seed the samples in the background (workdir = `$HOME`). Failures only warn.
+pub fn spawn_seed_samples() {
+    let (Some(root), Some(home)) = (default_root(), std::env::var_os("HOME").map(PathBuf::from)) else { return };
+    let _ = std::thread::Builder::new().name("seed-bots".into()).spawn(move || {
+        if let Err(e) = seed_samples(&root, &home) {
+            eprintln!("minimal-terminal: bots: cannot seed sample bots: {e}");
+        }
+    });
+}
+
 pub fn load(root: &Path, name: &str) -> Result<BotConfig, String> {
     validate_name(name)?;
     let p = root.join(name).join("bot.yaml");
@@ -816,6 +887,68 @@ mod tests {
         assert!(resolve_workdir("  ", Some(&d), Path::new("/")).is_err());
         assert!(resolve_workdir("~/x", None, Path::new("/")).is_err());
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn seed_samples_creates_wired_bots_once() {
+        let root = tmp("seed");
+        let wd = tmp("seedwd");
+        let made = seed_samples(&root, &wd).unwrap();
+        assert_eq!(made, ["mt-pdm", "mt-dev"]);
+        for n in ["mt-pdm", "mt-dev"] {
+            let h = root.join(n);
+            for f in ["bot.yaml", "CLAUDE.md", "AGENTS.md", "SOUL.md", "MEMORY.md", "peers.yaml"] {
+                assert!(h.join(f).is_file(), "{n}/{f}");
+            }
+            assert!(h.join("memory/journal").is_dir());
+            assert!(!std::fs::read_to_string(h.join("SOUL.md")).unwrap().trim().is_empty());
+            assert_eq!(load(&root, n).unwrap().workdir, wd.to_string_lossy());
+        }
+        let p = load_peers(&root.join("mt-pdm")).unwrap();
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].bot, "mt-dev");
+        assert!(p[0].description.is_some() && !p[0].alias.is_empty());
+        assert_eq!(load_peers(&root.join("mt-dev")).unwrap()[0].bot, "mt-pdm");
+        assert!(find_peer(&load_peers(&root.join("mt-dev")).unwrap(), "pm").is_some());
+        // deleted by the user: not resurrected
+        std::fs::remove_dir_all(root.join("mt-dev")).unwrap();
+        assert!(seed_samples(&root, &wd).unwrap().is_empty());
+        assert!(!root.join("mt-dev").exists());
+        std::fs::remove_dir_all(&root).unwrap();
+        std::fs::remove_dir_all(&wd).unwrap();
+    }
+
+    #[test]
+    fn seed_on_missing_root_shows_up_in_stamp_and_list() {
+        // First launch: the bots root does not exist yet when the sidebar first reads it (0 bots, empty stamp).
+        let base = tmp("seed-sidebar");
+        let root = base.join("nested/bots");
+        let wd = tmp("seed-sidebar-wd");
+        let before = stamp(&root);
+        assert!(before.is_empty() && list(&root).is_empty());
+        seed_samples(&root, &wd).unwrap();
+        // The 500ms poll compares stamps: it must differ, and the refreshed list must have both bots.
+        assert_ne!(stamp(&root), before);
+        let names: Vec<String> = list(&root).into_iter().map(|(c, _)| c.name).collect();
+        assert_eq!(names, ["mt-dev", "mt-pdm"]);
+        std::fs::remove_dir_all(&base).unwrap();
+        std::fs::remove_dir_all(&wd).unwrap();
+    }
+
+    #[test]
+    fn seed_samples_never_overwrites_existing_bots() {
+        let root = tmp("seedkeep");
+        let wd = tmp("seedkeepwd");
+        let mine = create(&root, "mt-dev", &wd).unwrap();
+        std::fs::write(mine.join("SOUL.md"), "mine").unwrap();
+        create(&root, "other", &wd).unwrap();
+        let made = seed_samples(&root, &wd).unwrap();
+        assert_eq!(made, ["mt-pdm"]);
+        assert_eq!(std::fs::read_to_string(mine.join("SOUL.md")).unwrap(), "mine");
+        assert!(!mine.join("peers.yaml").exists());
+        assert!(root.join("other").is_dir());
+        std::fs::remove_dir_all(&root).unwrap();
+        std::fs::remove_dir_all(&wd).unwrap();
     }
 
     #[test]

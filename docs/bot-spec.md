@@ -44,6 +44,16 @@ minimal-terminal bot delete <name> [--yes]
 - `delete <name> [--yes]`: bot home を削除する。確認 (y/N、`--yes` で省略)。詳細は「削除」節。
 - `list`: 名前・workdir・SOUL.md の最初の非空行を表示 (アプリ外でも可)。
 
+## サンプル bot (初回起動時)
+
+アプリの初回起動時に、サンプル bot `mt-pdm` (プロダクトマネージャー: 要件整理・issue 作成・優先度付け。実装は mt-dev に依頼) と `mt-dev` (開発者: 実装・テスト・PR 作成。仕様は mt-pdm に質問) をバックグラウンドで配置する。
+
+- 構成は `bot create` と同じ。`SOUL.md` に役割を日本語で書き、`peers.yaml` で mt-pdm→mt-dev (alias `開発者`, `dev`) / mt-dev→mt-pdm (alias `PM`, `プロダクトマネージャー`, `pdm`) を description 付きで登録済み。すぐ `bot send` で送り合える (`claude` が PATH に必要)。
+- workdir は既定で `$HOME`。サンプルなので `bot.yaml` の `workdir` や `SOUL.md` は自由に編集してよい。
+- 配置は **1 回きり**: bots ルートに空のマーカー `.samples-seeded` を作る。マーカーがあれば何もしないので、ユーザーが bot を削除しても復活しない。再配置したいときはマーカーを消す。
+- **既存は上書きしない**: 同名のディレクトリがあればその bot は飛ばす (中身も触らない)。他の bot があっても、同名がなければ追加する。
+- ルートは `$MINIMAL_TERMINAL_BOTS_DIR` に従う。失敗は stderr の警告のみ。
+
 ## サイドバー連携 (段階2)
 
 Groups 表示のグループ一覧の下に折りたたみ可能な `BOTS <件数>` セクションを出す (bot が 0 件、または `ui.show_bots: false` のときは出さない)。

@@ -68,3 +68,7 @@ theme: dark.yaml    # themes/ → themes/builtin/ → 組み込みの順に探�
 ## これらのドキュメントについて
 
 `~/.config/minimal-terminal/docs/` 以下のファイルは minimal-terminal の起動時に自動生成されます。内容が更新された場合のみ上書きされるため、**ここを編集しても保持されません**。メモなどは別の場所に置いてください (docs/ 内に置いた他のファイルは削除・変更されません)。
+
+## サンプル bot
+
+初回起動時に、サンプル bot `mt-pdm` (プロダクトマネージャー役) と `mt-dev` (開発者役) が `~/.minimal-terminal/bots/` (`$MINIMAL_TERMINAL_BOTS_DIR` で変更可) に 1 回だけ配置されます。互いの `peers.yaml` が設定済みで、すぐ `bot send` で送り合えます (`claude` が必要)。workdir は `$HOME` で、`bot.yaml` / `SOUL.md` は自由に編集できます。削除しても復活しません (配置済みマーカー `.samples-seeded`。消すと再配置)。同名の既存 bot は上書きされません。詳細は docs/bot-spec.md。
