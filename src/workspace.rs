@@ -2101,10 +2101,19 @@ impl Workspace {
         };
     }
 
-    /// Sidebar click on a bot: switch to one of its open sidebar-started panes, else run it in a new tab
-    /// (same command as `bot run <name>`).
+    /// Sidebar click on a bot row: activate its most recently used open session, else start a new one.
     fn run_bot(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.start_bot(name, None, window, cx)
+        let live: Vec<EntityId> = self.all_panes().iter().map(|p| p.id()).collect();
+        match self.bot_panes.latest(name, |id| live.contains(&id)) {
+            Some(id) => self.activate_pane(id, window, cx),
+            None => self.launch_bot(name, crate::bot::Resume::New, window, cx),
+        }
+    }
+
+    fn activate_pane(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        self.reveal_pane(id);
+        self.focus_active(window, cx);
+        cx.notify();
     }
 
     /// Always a new tab with a fresh session, even when the bot already has open panes.
@@ -2147,22 +2156,14 @@ impl Workspace {
         self.set_notice(msg, cx);
     }
 
-    /// `resume` = a session id from the expanded list: always a new tab running `claude --resume <id>`.
-    /// Without it, an earlier sidebar run that is still open is switched to instead.
-    fn start_bot(&mut self, name: &str, resume: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(id) = resume {
-            return self.launch_bot(name, crate::bot::Resume::Id(id), window, cx);
-        }
+    /// A session from the bot's list: when it is open (same session name), just activate its tab (a session is never
+    /// duplicated); otherwise resume it in a new tab.
+    fn open_bot_session(&mut self, bot: &str, session: &crate::bot_sessions::Session, window: &mut Window, cx: &mut Context<Self>) {
         let live: Vec<EntityId> = self.all_panes().iter().map(|p| p.id()).collect();
-        let g = self.group();
-        let active = g.tabs.get(g.active_tab).map(|t| t.active.id());
-        if let Some(id) = self.bot_panes.pick(name, |id| live.contains(&id), active) {
-            self.reveal_pane(id);
-            self.focus_active(window, cx);
-            cx.notify();
-            return;
+        if let Some(id) = self.bot_panes.activate(bot, &session.name, |id| live.contains(&id)) {
+            return self.activate_pane(id, window, cx);
         }
-        self.launch_bot(name, crate::bot::Resume::New, window, cx)
+        self.launch_bot(bot, crate::bot::Resume::Id(&session.id), window, cx)
     }
 
     fn launch_bot(&mut self, name: &str, how: crate::bot::Resume<'_>, window: &mut Window, cx: &mut Context<Self>) {
@@ -2176,9 +2177,15 @@ impl Workspace {
             return self.set_notice(format!("Bot {name}: workdir does not exist: {}", cwd.display()), cx);
         }
         let Ok(exe) = std::env::current_exe() else { return self.set_notice("cannot locate the minimal-terminal executable".into(), cx) };
-        let command = crate::bot::run_command(&cfg, &root.join(name), &exe, how);
+        let live: Vec<EntityId> = self.all_panes().iter().map(|p| p.id()).collect();
+        let open = self.bot_panes.open_names(name, |id| live.contains(&id));
+        let session = crate::bot::pick_session_name(&cfg, how, &open);
+        let command = crate::bot::run_command(&cfg, &root.join(name), &exe, how, &session);
         let pane = self.new_pane(window, cx, Some(cwd), Some(command));
-        self.bot_panes.add(name, pane.entity_id());
+        self.bot_panes.add(name, &session, pane.entity_id());
+        if self.bot_sessions_open.contains(name) {
+            self.load_bot_sessions(name);
+        }
         self.commit_rename();
         let pane = Pane::Term(pane);
         let tab = TabState { title: None, root: Node::Leaf(pane.clone()), active: pane };
@@ -3166,25 +3173,26 @@ impl Workspace {
                             Box::new(move |t, w, cx| t.new_bot_session(&n, w, cx)),
                         ));
                     }
-                    if live {
-                        let n = name.clone();
-                        col = col.child(sess_row(
-                            ElementId::Name(format!("bot-live-{i}").into()),
-                            "● 開いているペインへ切替".into(),
-                            Box::new(move |t, w, cx| t.run_bot(&n, w, cx)),
-                        ));
+                    let open_names = self.bot_panes.open_names(name, |id| all_ids.contains(&id));
+                    let mut list: Vec<crate::bot_sessions::Session> = self.bot_sessions.get(name).cloned().unwrap_or_default();
+                    // Open sessions Claude has not written to disk yet still get a row.
+                    for n in &open_names {
+                        if !list.iter().any(|s| &s.name == n) {
+                            list.insert(0, crate::bot_sessions::Session { id: String::new(), modified: now, summary: String::new(), name: n.clone() });
+                        }
                     }
-                    let list = self.bot_sessions.get(name).map(Vec::as_slice).unwrap_or(&[]);
                     if list.is_empty() {
                         col = col.child(div().h(px(22.)).pl(px(24.)).flex().items_center().text_size(px(11.)).text_color(fg_dim).child("セッションなし"));
                     }
-                    for (j, s) in list.iter().enumerate() {
-                        let (n, id) = (name.clone(), s.id.clone());
-                        let label = format!("{:>3}  {}", crate::bot_sessions::ago(s.modified, now), if s.summary.is_empty() { &s.id[..s.id.len().min(8)] } else { &s.summary });
+                    for (j, s) in list.into_iter().enumerate() {
+                        let is_open = open_names.contains(&s.name);
+                        let n = name.clone();
+                        let title = if s.summary.is_empty() { s.id[..s.id.len().min(8)].to_string() } else { s.summary.clone() };
+                        let label = format!("{} {}  {:>3}  {}", if is_open { "●" } else { "○" }, crate::bot_sessions::session_number(name, &s.name).map(|n| format!("{n:02}")).unwrap_or_default(), crate::bot_sessions::ago(s.modified, now), title);
                         col = col.child(sess_row(
                             ElementId::Name(format!("bot-sess-{i}-{j}").into()),
                             label,
-                            Box::new(move |t, w, cx| t.start_bot(&n, Some(&id), w, cx)),
+                            Box::new(move |t, w, cx| t.open_bot_session(&n, &s, w, cx)),
                         ));
                     }
                 }

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 /// Files inspected (newest first) and sessions returned at most.
-const SCAN_MAX: usize = 40;
+pub const SCAN_MAX: usize = 40;
 pub const LIST_MAX: usize = 10;
 const HEAD: u64 = 64 * 1024;
 const TAIL: u64 = 32 * 1024;
@@ -22,11 +22,46 @@ pub struct Session {
     pub id: String,
     pub modified: SystemTime,
     pub summary: String,
+    /// The claude session name (`mt-bot-<bot>-NN`, or the legacy unnumbered `mt-bot-<bot>`).
+    pub name: String,
 }
 
-/// The `--name` given to claude for this bot.
+/// The unnumbered name older versions gave every run (still recognised as the bot's, counted as number 1).
 pub fn session_name(bot: &str) -> String {
     format!("mt-bot-{bot}")
+}
+
+/// The `--name` of the `n`th session of a bot: `mt-bot-<bot>-01`, `-02` ...
+pub fn numbered_name(bot: &str, n: u32) -> String {
+    format!("mt-bot-{bot}-{n:02}")
+}
+
+/// `Some(n)` when `name` is a session name of `bot`: `mt-bot-<bot>-<digits>` is `n`, the legacy `mt-bot-<bot>` is 1.
+pub fn session_number(bot: &str, name: &str) -> Option<u32> {
+    if name == session_name(bot) {
+        return Some(1);
+    }
+    let rest = name.strip_prefix(&session_name(bot))?.strip_prefix('-')?;
+    if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    rest.parse().ok()
+}
+
+/// The next free name: one past the highest number among `used` names (legacy counts as 1; none used -> `-01`).
+pub fn next_name<'a>(bot: &str, used: impl IntoIterator<Item = &'a str>) -> String {
+    let max = used.into_iter().filter_map(|n| session_number(bot, n)).max().unwrap_or(0);
+    numbered_name(bot, max + 1)
+}
+
+/// The name a resumed session runs under: its own when numbered, else (legacy) a fresh number so the
+/// old unnumbered sessions stop sharing one name.
+pub fn resume_name<'a>(bot: &str, current: &str, used: impl IntoIterator<Item = &'a str>) -> String {
+    if current != session_name(bot) && session_number(bot, current).is_some() {
+        current.to_string()
+    } else {
+        next_name(bot, used)
+    }
 }
 
 /// `$CLAUDE_CONFIG_DIR/projects`, else `~/.claude/projects`.
@@ -64,15 +99,14 @@ pub fn list(projects: &Path, workdir: &Path, bot: &str, limit: usize) -> Vec<Ses
         .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
         .collect();
     files.sort_by(|a, b| b.0.cmp(&a.0));
-    let want = session_name(bot);
     let mut out = Vec::new();
     for (modified, path) in files.into_iter().take(SCAN_MAX) {
         if out.len() >= limit {
             break;
         }
         let Some(id) = path.file_stem().and_then(|s| s.to_str()).filter(|s| valid_id(s)) else { continue };
-        if let Some(summary) = inspect(&path, &want) {
-            out.push(Session { id: id.to_string(), modified, summary });
+        if let Some((name, summary)) = inspect(&path, bot) {
+            out.push(Session { id: id.to_string(), modified, summary, name });
         }
     }
     out
@@ -86,25 +120,29 @@ fn read_range(f: &mut std::fs::File, start: u64, len: u64) -> String {
     String::from_utf8_lossy(&buf).into_owned()
 }
 
-/// `Some(summary)` when the file is a session named `want`; `None` otherwise.
-fn inspect(path: &Path, want: &str) -> Option<String> {
+/// `Some((name, summary))` when the file is a session of `bot` (its last matching name); `None` otherwise.
+fn inspect(path: &Path, bot: &str) -> Option<(String, String)> {
     let mut f = std::fs::File::open(path).ok()?;
     let size = f.metadata().ok()?.len();
     let head = read_range(&mut f, 0, HEAD);
     let tail = if size > HEAD { read_range(&mut f, size.saturating_sub(TAIL).max(HEAD), TAIL) } else { String::new() };
-    let (mut named, mut title, mut prompt) = (false, None, None);
+    let (mut named, mut title, mut prompt) = (None::<String>, None, None);
     for line in head.lines().chain(tail.lines()) {
         // The first/last line of a window can be cut in the middle; those fail to parse and are skipped.
         let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
         match v["type"].as_str() {
-            Some("custom-title") if v["customTitle"].as_str() == Some(want) => named = true,
-            Some("agent-name") if v["agentName"].as_str() == Some(want) => named = true,
+            Some("custom-title") => named = own(bot, v["customTitle"].as_str()).or(named),
+            Some("agent-name") => named = own(bot, v["agentName"].as_str()).or(named),
             Some("ai-title") => title = v["aiTitle"].as_str().map(str::to_string),
             Some("user") if prompt.is_none() => prompt = user_text(&v),
             _ => {}
         }
     }
-    named.then(|| one_line(&title.or(prompt).unwrap_or_default()))
+    named.map(|n| (n, one_line(&title.or(prompt).unwrap_or_default())))
+}
+
+fn own(bot: &str, name: Option<&str>) -> Option<String> {
+    name.filter(|n| session_number(bot, n).is_some()).map(str::to_string)
 }
 
 /// Text of a real user prompt (not a system-injected `<...>` block).
@@ -185,10 +223,42 @@ mod tests {
         assert_eq!(l[0].summary, "Nice title");
         assert_eq!(l[1].summary, "fix the bug");
         assert_eq!(l[2].summary, "");
+        assert_eq!(l[0].name, "mt-bot-alpha");
         assert_eq!(list(&root, wd, "alpha", 2).len(), 2);
         assert!(list(&root, wd, "gamma", 10).is_empty());
         assert!(list(&root, Path::new("/w/other"), "alpha", 10).is_empty());
         assert!(list(&root.join("missing"), wd, "alpha", 10).is_empty());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn numbering() {
+        assert_eq!(numbered_name("a", 3), "mt-bot-a-03");
+        assert_eq!(session_number("a", "mt-bot-a"), Some(1));
+        assert_eq!(session_number("a", "mt-bot-a-07"), Some(7));
+        assert_eq!(session_number("a", "mt-bot-a-x"), None);
+        assert_eq!(session_number("a", "mt-bot-a-"), None);
+        assert_eq!(session_number("a", "mt-bot-ab-01"), None);
+        assert_eq!(session_number("a", "mt-bot-b-01"), None);
+        assert_eq!(next_name("a", []), "mt-bot-a-01");
+        assert_eq!(next_name("a", ["mt-bot-a"]), "mt-bot-a-02"); // legacy first session
+        assert_eq!(next_name("a", ["mt-bot-a-01", "mt-bot-a-04", "mt-bot-b-09", "other"]), "mt-bot-a-05");
+        assert_eq!(next_name("a", ["mt-bot-a-99"]), "mt-bot-a-100");
+        assert_eq!(resume_name("a", "mt-bot-a-02", ["mt-bot-a-02", "mt-bot-a-03"]), "mt-bot-a-02");
+        assert_eq!(resume_name("a", "mt-bot-a", ["mt-bot-a", "mt-bot-a-03"]), "mt-bot-a-04");
+    }
+
+    #[test]
+    fn numbered_and_renamed_sessions_are_listed_with_their_last_name() {
+        let root = tmp("num");
+        let wd = Path::new("/w/n");
+        let dir = root.join(project_dir_name(wd));
+        let t = |n: &str| format!(r#"{{"type":"custom-title","customTitle":"{n}"}}"#);
+        write(&dir, "s1", &[&t("mt-bot-a-01")], 30);
+        write(&dir, "s2", &[&t("mt-bot-a"), &t("mt-bot-a-03")], 20);
+        write(&dir, "s3", &[&t("mt-bot-a-02"), &t("my own name")], 10);
+        let l = list(&root, wd, "a", 10);
+        assert_eq!(l.iter().map(|s| (s.id.as_str(), s.name.as_str())).collect::<Vec<_>>(), [("s3", "mt-bot-a-02"), ("s2", "mt-bot-a-03"), ("s1", "mt-bot-a-01")]);
         std::fs::remove_dir_all(&root).unwrap();
     }
 

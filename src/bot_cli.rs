@@ -152,7 +152,8 @@ fn run_cmd(root: &Path, args: &[String]) -> Result<(), String> {
         (None, true) => bot::Resume::Last,
         _ => bot::Resume::New,
     };
-    let command = bot::run_command(&cfg, &home, &exe, resume);
+    let session = bot::pick_session_name(&cfg, resume, &[]);
+    let command = bot::run_command(&cfg, &home, &exe, resume, &session);
     let (_, pane) = app()?;
     send(&Request::term(cfg.workdir.clone(), command, pane))
 }
@@ -167,7 +168,7 @@ fn sessions_cmd(root: &Path, args: &[String]) -> Result<(), String> {
     }
     let now = std::time::SystemTime::now();
     for s in list {
-        println!("{}\t{}\t{}", s.id, crate::bot_sessions::ago(s.modified, now), s.summary);
+        println!("{}\t{}\t{}\t{}", s.id, s.name, crate::bot_sessions::ago(s.modified, now), s.summary);
     }
     Ok(())
 }

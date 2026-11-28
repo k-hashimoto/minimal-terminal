@@ -281,14 +281,31 @@ pub enum Resume<'a> {
     Id(&'a str),
 }
 
+/// The `--name` for a run: a fresh `mt-bot-<bot>-NN` (next number after the sessions on disk and the `open` names),
+/// or, resuming a numbered session, its own name (a legacy unnumbered one gets a fresh number).
+pub fn pick_session_name(cfg: &BotConfig, resume: Resume, open: &[String]) -> String {
+    use crate::bot_sessions as bs;
+    let on_disk = bs::projects_dir()
+        .map(|p| bs::list(&p, Path::new(&cfg.workdir), &cfg.name, bs::SCAN_MAX))
+        .unwrap_or_default();
+    let used: Vec<&str> = on_disk.iter().map(|s| s.name.as_str()).chain(open.iter().map(String::as_str)).collect();
+    match resume {
+        Resume::Id(id) => match on_disk.iter().find(|s| s.id == id) {
+            Some(s) => bs::resume_name(&cfg.name, &s.name, used),
+            None => bs::next_name(&cfg.name, used),
+        },
+        _ => bs::next_name(&cfg.name, used),
+    }
+}
+
 /// Command line typed into the new pane's shell (cwd = workdir). `exe` is this binary (hook runner).
-/// Every run is named `mt-bot-<name>` (`--name`), which is how the bot's sessions are told apart from other
-/// sessions in the same workdir (bot_sessions).
-pub fn run_command(cfg: &BotConfig, home: &Path, exe: &Path, resume: Resume) -> String {
+/// Every run is named `session_name` (`--name`, `mt-bot-<name>-NN`), which is how the bot's sessions are told apart
+/// from other sessions in the same workdir (bot_sessions).
+pub fn run_command(cfg: &BotConfig, home: &Path, exe: &Path, resume: Resume, session_name: &str) -> String {
     let mut parts = vec![
         "claude".to_string(),
         "--name".into(),
-        shell_quote(&crate::bot_sessions::session_name(&cfg.name)),
+        shell_quote(session_name),
         "--append-system-prompt".into(),
         shell_quote(&intro(&cfg.name, home)),
         "--settings".into(),
@@ -309,11 +326,11 @@ pub fn run_command(cfg: &BotConfig, home: &Path, exe: &Path, resume: Resume) -> 
     parts.join(" ")
 }
 
-/// Panes the sidebar started per bot, oldest first (the last one is the most recently launched or switched to).
-/// Generic over the pane id so the logic is unit-testable.
+/// Panes the sidebar started per bot, with the claude session name each runs; oldest first (the last one is the
+/// most recently launched or activated). Generic over the pane id so the logic is unit-testable.
 #[derive(Debug)]
 pub struct PaneTracker<T: Copy + PartialEq> {
-    panes: std::collections::HashMap<String, Vec<T>>,
+    panes: std::collections::HashMap<String, Vec<(String, T)>>,
 }
 
 impl<T: Copy + PartialEq> Default for PaneTracker<T> {
@@ -323,8 +340,8 @@ impl<T: Copy + PartialEq> Default for PaneTracker<T> {
 }
 
 impl<T: Copy + PartialEq> PaneTracker<T> {
-    pub fn add(&mut self, bot: &str, id: T) {
-        self.panes.entry(bot.to_string()).or_default().push(id);
+    pub fn add(&mut self, bot: &str, session: &str, id: T) {
+        self.panes.entry(bot.to_string()).or_default().push((session.to_string(), id));
     }
 
     pub fn forget(&mut self, bot: &str) {
@@ -333,31 +350,32 @@ impl<T: Copy + PartialEq> PaneTracker<T> {
 
     /// Does the bot have at least one pane for which `alive` holds?
     pub fn any_live(&self, bot: &str, alive: impl Fn(T) -> bool) -> bool {
-        self.panes.get(bot).is_some_and(|v| v.iter().any(|id| alive(*id)))
+        self.panes.get(bot).is_some_and(|v| v.iter().any(|(_, id)| alive(*id)))
     }
 
     pub fn contains(&self, id: T) -> bool {
-        self.panes.values().any(|v| v.contains(&id))
+        self.panes.values().any(|v| v.iter().any(|(_, i)| *i == id))
     }
 
-    /// Pane to switch to on a plain click / "switch" row. Closed panes are dropped. When the focused pane
-    /// (`active`) is one of the bot's and there are others, go to the next one (cycling, so repeated clicks walk
-    /// through them); otherwise the most recently used. The chosen pane becomes the most recent.
-    pub fn pick(&mut self, bot: &str, alive: impl Fn(T) -> bool, active: Option<T>) -> Option<T> {
+    /// Names of the bot's open sessions (panes for which `alive` holds), oldest first.
+    pub fn open_names(&self, bot: &str, alive: impl Fn(T) -> bool) -> Vec<String> {
+        self.panes.get(bot).map(|v| v.iter().filter(|(_, id)| alive(*id)).map(|(n, _)| n.clone()).collect()).unwrap_or_default()
+    }
+
+    /// The pane running session `name`, if open. It becomes the most recent.
+    pub fn activate(&mut self, bot: &str, name: &str, alive: impl Fn(T) -> bool) -> Option<T> {
         let v = self.panes.get_mut(bot)?;
-        v.retain(|id| alive(*id));
-        if v.is_empty() {
-            self.panes.remove(bot);
-            return None;
-        }
-        let idx = match active.and_then(|a| v.iter().position(|id| *id == a)) {
-            Some(i) if v.len() > 1 => (i + v.len() - 1) % v.len(), // previous in recency order = next older
-            Some(i) => i,
-            None => v.len() - 1,
-        };
-        let id = v.remove(idx);
-        v.push(id);
-        Some(id)
+        v.retain(|(_, id)| alive(*id));
+        let i = v.iter().position(|(n, _)| n == name)?;
+        let e = v.remove(i);
+        v.push(e.clone());
+        Some(e.1)
+    }
+
+    /// The most recently used open pane (closed ones dropped), which becomes the most recent.
+    pub fn latest(&mut self, bot: &str, alive: impl Fn(T) -> bool) -> Option<T> {
+        let name = self.open_names(bot, &alive).pop()?;
+        self.activate(bot, &name, alive)
     }
 }
 
@@ -526,7 +544,7 @@ mod tests {
         assert_eq!(e["hooks"][0]["type"], "command");
         assert_eq!(e["hooks"][0]["command"], r"'/app/Mini Terminal/it'\''s' bot context --home '/h/my bot'");
         // the whole --settings argument survives one level of shell quoting
-        assert!(run_command(&BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default() }, home, exe, Resume::New)
+        assert!(run_command(&BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default() }, home, exe, Resume::New, "mt-bot-b-01")
             .contains(&shell_quote(&settings_json(exe, home))));
 
         let d = tmp("ctx");
@@ -544,40 +562,40 @@ mod tests {
         let mut cfg = BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default() };
         let home = Path::new("/h/b");
         let exe = Path::new("/app/Mini Terminal/minimal-terminal");
-        let c = run_command(&cfg, home, exe, Resume::New);
-        assert!(c.starts_with("claude --name 'mt-bot-b' --append-system-prompt '"));
+        let c = run_command(&cfg, home, exe, Resume::New, "mt-bot-b-01");
+        assert!(c.starts_with("claude --name 'mt-bot-b-01' --append-system-prompt '"));
         assert!(c.contains("/h/b/SOUL.md") && c.contains("/h/b/memory/") && !c.contains("--continue"));
         assert!(c.contains(" --settings '") && c.contains("SessionStart") && c.contains("bot context --home"));
         cfg.claude = ClaudeOpts { model: Some("opus".into()), permission_mode: None, extra_args: vec!["--verbose".into()] };
-        let c = run_command(&cfg, home, exe, Resume::Last);
+        let c = run_command(&cfg, home, exe, Resume::Last, "mt-bot-b-01");
         assert!(c.contains(" --model 'opus'") && c.contains(" '--verbose'") && c.ends_with(" --continue"));
-        assert!(c.contains(" --name 'mt-bot-b' "));
-        let c = run_command(&cfg, home, exe, Resume::Id("abc-1"));
+        assert!(c.contains(" --name 'mt-bot-b-01' "));
+        let c = run_command(&cfg, home, exe, Resume::Id("abc-1"), "mt-bot-b-01");
         assert!(c.ends_with(" --resume 'abc-1'") && !c.contains("--continue"));
         assert_eq!(shell_quote("it's"), r"'it'\''s'");
     }
 
     #[test]
-    fn pane_tracker_picks_and_cycles() {
+    fn pane_tracker_activates_by_session_name() {
         let mut t = PaneTracker::<u32>::default();
-        assert_eq!(t.pick("a", |_| true, None), None);
-        t.add("a", 1);
-        t.add("a", 2);
-        t.add("b", 9);
+        assert_eq!(t.latest("a", |_| true), None);
+        t.add("a", "mt-bot-a-01", 1);
+        t.add("a", "mt-bot-a-02", 2);
+        t.add("b", "mt-bot-b-01", 9);
         assert!(t.any_live("a", |id| id == 1));
         assert!(!t.any_live("a", |id| id == 7));
         assert!(t.contains(9));
-        // not focused on any: most recently launched
-        assert_eq!(t.pick("a", |_| true, None), Some(2));
-        // focused on 2: walk to the other one, and back
-        assert_eq!(t.pick("a", |_| true, Some(2)), Some(1));
-        assert_eq!(t.pick("a", |_| true, Some(1)), Some(2));
-        // closed panes are dropped; a lone pane is picked even if focused
-        assert_eq!(t.pick("a", |id| id == 1, Some(1)), Some(1));
+        assert_eq!(t.open_names("a", |_| true), ["mt-bot-a-01", "mt-bot-a-02"]);
+        assert_eq!(t.latest("a", |_| true), Some(2));
+        // activating a specific session never creates or duplicates one
+        assert_eq!(t.activate("a", "mt-bot-a-01", |_| true), Some(1));
+        assert_eq!(t.latest("a", |_| true), Some(1));
+        assert_eq!(t.open_names("a", |_| true).len(), 2);
+        assert_eq!(t.activate("a", "mt-bot-a-03", |_| true), None);
+        // closed panes are dropped
+        assert_eq!(t.activate("a", "mt-bot-a-02", |id| id == 1), None);
         assert!(!t.contains(2));
-        // all closed
-        assert_eq!(t.pick("a", |_| false, None), None);
-        assert!(!t.any_live("a", |_| true));
+        assert!(t.open_names("a", |_| false).is_empty());
         t.forget("b");
         assert!(!t.contains(9));
     }
