@@ -469,8 +469,8 @@ pub struct Workspace {
     bots_open: bool,
     /// `bot::stamp` at the last `refresh_bots`; the config poller compares it to pick up bots created/removed outside the app.
     bots_stamp: Vec<(String, Option<std::time::SystemTime>, Option<std::time::SystemTime>, Option<std::time::SystemTime>)>,
-    /// The pane a sidebar click started per bot, so the next click switches to it while it lives.
-    bot_panes: std::collections::HashMap<String, EntityId>,
+    /// The panes sidebar launches started per bot, so a click can switch to one while any lives.
+    bot_panes: crate::bot::PaneTracker<EntityId>,
     /// Bots whose session list is expanded in the sidebar (not persisted; default collapsed).
     bot_sessions_open: std::collections::HashSet<String>,
     /// Sessions read when a bot's list was expanded (bot_sessions::list; capped, refreshed on each expand).
@@ -896,7 +896,7 @@ impl Workspace {
             Node::Leaf(Pane::Term(t)) => {
                 let term = t.read(cx);
                 // A Claude Code session running in this pane (not a bot's: `bot run` rebuilds those) is resumed at restore.
-                let claude = (config::get().session.resume_claude && !self.bot_panes.values().any(|id| *id == t.entity_id()))
+                let claude = (config::get().session.resume_claude && !self.bot_panes.contains(t.entity_id()))
                     .then(|| term.probe.as_ref().zip(config::home()))
                     .flatten()
                     .and_then(|(p, home)| crate::agent_icons::claude_session(&p.scan(), &home));
@@ -2083,10 +2083,15 @@ impl Workspace {
         };
     }
 
-    /// Sidebar click on a bot: switch to its pane if the earlier run is still open, else run it in a new tab
+    /// Sidebar click on a bot: switch to one of its open sidebar-started panes, else run it in a new tab
     /// (same command as `bot run <name>`).
     fn run_bot(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.start_bot(name, None, window, cx)
+    }
+
+    /// Always a new tab with a fresh session, even when the bot already has open panes.
+    fn new_bot_session(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.launch_bot(name, crate::bot::Resume::New, window, cx)
     }
 
     /// Expand/collapse a bot's session list; expanding reads it (newest few only).
@@ -2119,7 +2124,7 @@ impl Workspace {
         };
         self.bot_sessions_open.remove(name);
         self.bot_sessions.remove(name);
-        self.bot_panes.remove(name);
+        self.bot_panes.forget(name);
         self.refresh_bots();
         self.set_notice(msg, cx);
     }
@@ -2127,15 +2132,22 @@ impl Workspace {
     /// `resume` = a session id from the expanded list: always a new tab running `claude --resume <id>`.
     /// Without it, an earlier sidebar run that is still open is switched to instead.
     fn start_bot(&mut self, name: &str, resume: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
-        if let (None, Some(id)) = (resume, self.bot_panes.get(name).copied()) {
-            if self.all_panes().iter().any(|p| p.id() == id) {
-                self.reveal_pane(id);
-                self.focus_active(window, cx);
-                cx.notify();
-                return;
-            }
-            self.bot_panes.remove(name);
+        if let Some(id) = resume {
+            return self.launch_bot(name, crate::bot::Resume::Id(id), window, cx);
         }
+        let live: Vec<EntityId> = self.all_panes().iter().map(|p| p.id()).collect();
+        let g = self.group();
+        let active = g.tabs.get(g.active_tab).map(|t| t.active.id());
+        if let Some(id) = self.bot_panes.pick(name, |id| live.contains(&id), active) {
+            self.reveal_pane(id);
+            self.focus_active(window, cx);
+            cx.notify();
+            return;
+        }
+        self.launch_bot(name, crate::bot::Resume::New, window, cx)
+    }
+
+    fn launch_bot(&mut self, name: &str, how: crate::bot::Resume<'_>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = crate::bot::default_root() else { return };
         let cfg = match crate::bot::load(&root, name) {
             Ok(c) => c,
@@ -2146,10 +2158,9 @@ impl Workspace {
             return self.set_notice(format!("Bot {name}: workdir does not exist: {}", cwd.display()), cx);
         }
         let Ok(exe) = std::env::current_exe() else { return self.set_notice("cannot locate the minimal-terminal executable".into(), cx) };
-        let how = resume.map_or(crate::bot::Resume::New, crate::bot::Resume::Id);
         let command = crate::bot::run_command(&cfg, &root.join(name), &exe, how);
         let pane = self.new_pane(window, cx, Some(cwd), Some(command));
-        self.bot_panes.insert(name.to_string(), pane.entity_id());
+        self.bot_panes.add(name, pane.entity_id());
         self.new_tab_with(Pane::Term(pane), window, cx);
     }
 
@@ -3005,10 +3016,11 @@ impl Workspace {
                 .child("BOTS")
                 .child(div().size(px(20.)).flex().items_center().justify_center().child(if open { "▾" } else { "▸" }));
             let now = std::time::SystemTime::now();
+            let all_ids: Vec<EntityId> = self.all_panes().iter().map(|p| p.id()).collect();
             let rows = self.bots.iter().enumerate().filter(|_| open).map(|(i, (name, _, icon))| {
                 let run = this.clone();
                 let n = name.clone();
-                let live = self.bot_panes.get(name).is_some_and(|id| self.all_panes().iter().any(|p| p.id() == *id));
+                let live = self.bot_panes.any_live(name, |id| all_ids.contains(&id));
                 let expanded = self.bot_sessions_open.contains(name);
                 let asking = self.bot_delete_ask.as_deref() == Some(name.as_str());
                 let (tog, ask, yes, no) = (this.clone(), this.clone(), this.clone(), this.clone());
@@ -3032,8 +3044,10 @@ impl Workspace {
                     .text_color(if live { fg } else { fg_dim })
                     .hover(|h| h.bg(hover))
                     .cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                        run.update(cx, |t, cx| t.run_bot(&n, window, cx));
+                    .on_mouse_down(MouseButton::Left, move |e, window, cx| {
+                        // Shift+click: always a new session; plain click: switch to an open pane, else launch.
+                        let shift = e.modifiers.shift;
+                        run.update(cx, |t, cx| if shift { t.new_bot_session(&n, window, cx) } else { t.run_bot(&n, window, cx) });
                     })
                     .child(match icon {
                         // Image icon replaces the running dot: full colour while the bot runs, dimmed otherwise.
@@ -3094,6 +3108,14 @@ impl Workspace {
                             })
                             .child(div().flex_1().min_w(px(0.)).truncate().child(text))
                     };
+                    {
+                        let n = name.clone();
+                        col = col.child(sess_row(
+                            ElementId::Name(format!("bot-new-{i}").into()),
+                            "＋ 新規セッション".into(),
+                            Box::new(move |t, w, cx| t.new_bot_session(&n, w, cx)),
+                        ));
+                    }
                     if live {
                         let n = name.clone();
                         col = col.child(sess_row(

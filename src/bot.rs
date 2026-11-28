@@ -309,6 +309,58 @@ pub fn run_command(cfg: &BotConfig, home: &Path, exe: &Path, resume: Resume) -> 
     parts.join(" ")
 }
 
+/// Panes the sidebar started per bot, oldest first (the last one is the most recently launched or switched to).
+/// Generic over the pane id so the logic is unit-testable.
+#[derive(Debug)]
+pub struct PaneTracker<T: Copy + PartialEq> {
+    panes: std::collections::HashMap<String, Vec<T>>,
+}
+
+impl<T: Copy + PartialEq> Default for PaneTracker<T> {
+    fn default() -> Self {
+        Self { panes: Default::default() }
+    }
+}
+
+impl<T: Copy + PartialEq> PaneTracker<T> {
+    pub fn add(&mut self, bot: &str, id: T) {
+        self.panes.entry(bot.to_string()).or_default().push(id);
+    }
+
+    pub fn forget(&mut self, bot: &str) {
+        self.panes.remove(bot);
+    }
+
+    /// Does the bot have at least one pane for which `alive` holds?
+    pub fn any_live(&self, bot: &str, alive: impl Fn(T) -> bool) -> bool {
+        self.panes.get(bot).is_some_and(|v| v.iter().any(|id| alive(*id)))
+    }
+
+    pub fn contains(&self, id: T) -> bool {
+        self.panes.values().any(|v| v.contains(&id))
+    }
+
+    /// Pane to switch to on a plain click / "switch" row. Closed panes are dropped. When the focused pane
+    /// (`active`) is one of the bot's and there are others, go to the next one (cycling, so repeated clicks walk
+    /// through them); otherwise the most recently used. The chosen pane becomes the most recent.
+    pub fn pick(&mut self, bot: &str, alive: impl Fn(T) -> bool, active: Option<T>) -> Option<T> {
+        let v = self.panes.get_mut(bot)?;
+        v.retain(|id| alive(*id));
+        if v.is_empty() {
+            self.panes.remove(bot);
+            return None;
+        }
+        let idx = match active.and_then(|a| v.iter().position(|id| *id == a)) {
+            Some(i) if v.len() > 1 => (i + v.len() - 1) % v.len(), // previous in recency order = next older
+            Some(i) => i,
+            None => v.len() - 1,
+        };
+        let id = v.remove(idx);
+        v.push(id);
+        Some(id)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -503,5 +555,30 @@ mod tests {
         let c = run_command(&cfg, home, exe, Resume::Id("abc-1"));
         assert!(c.ends_with(" --resume 'abc-1'") && !c.contains("--continue"));
         assert_eq!(shell_quote("it's"), r"'it'\''s'");
+    }
+
+    #[test]
+    fn pane_tracker_picks_and_cycles() {
+        let mut t = PaneTracker::<u32>::default();
+        assert_eq!(t.pick("a", |_| true, None), None);
+        t.add("a", 1);
+        t.add("a", 2);
+        t.add("b", 9);
+        assert!(t.any_live("a", |id| id == 1));
+        assert!(!t.any_live("a", |id| id == 7));
+        assert!(t.contains(9));
+        // not focused on any: most recently launched
+        assert_eq!(t.pick("a", |_| true, None), Some(2));
+        // focused on 2: walk to the other one, and back
+        assert_eq!(t.pick("a", |_| true, Some(2)), Some(1));
+        assert_eq!(t.pick("a", |_| true, Some(1)), Some(2));
+        // closed panes are dropped; a lone pane is picked even if focused
+        assert_eq!(t.pick("a", |id| id == 1, Some(1)), Some(1));
+        assert!(!t.contains(2));
+        // all closed
+        assert_eq!(t.pick("a", |_| false, None), None);
+        assert!(!t.any_live("a", |_| true));
+        t.forget("b");
+        assert!(!t.contains(9));
     }
 }
