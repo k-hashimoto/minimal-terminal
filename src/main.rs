@@ -1,4 +1,6 @@
 mod agent_icons;
+mod bot;
+mod bot_cli;
 mod buffer;
 mod claude_skill;
 mod cli;
@@ -50,6 +52,10 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("config") {
         std::process::exit(cli::run(&args[1..]));
+    }
+    // `minimal-terminal bot ...`: experimental bots (docs/bot-spec.md); never opens a window.
+    if args.first().map(String::as_str) == Some("bot") {
+        std::process::exit(bot_cli::run(&args[1..]));
     }
     config::init();
     let cfg = config::get();

@@ -23,6 +23,7 @@ pub const PROTOCOL_VERSION: u32 = 1;
 pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
 pub const MAX_FILES: usize = 8;
 pub const MAX_PATH_BYTES: usize = 4096;
+pub const MAX_COMMAND_BYTES: usize = 8 * 1024;
 pub const MAX_LINE: u32 = 10_000_000;
 /// Environment variables set in the shells of terminal panes.
 pub const ENV_IPC: &str = "MINIMAL_TERMINAL_IPC";
@@ -48,12 +49,24 @@ pub struct Request {
     pub pane: Option<u64>,
     #[serde(default)]
     pub wait: bool,
+    #[serde(default)]
     pub files: Vec<FileSpec>,
+    /// `term` only: absolute working directory of the new pane.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// `term` only: command line typed into the new pane's shell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
 }
 
 impl Request {
     pub fn open(files: Vec<FileSpec>, pane: Option<u64>, wait: bool) -> Self {
-        Request { v: PROTOCOL_VERSION, op: "open".into(), pane, wait, files }
+        Request { v: PROTOCOL_VERSION, op: "open".into(), pane, wait, files, cwd: None, command: None }
+    }
+
+    /// Open a new terminal pane (split next to `pane`) in `cwd` running `command` (used by `bot run`).
+    pub fn term(cwd: String, command: String, pane: Option<u64>) -> Self {
+        Request { v: PROTOCOL_VERSION, op: "term".into(), pane, wait: false, files: Vec::new(), cwd: Some(cwd), command: Some(command) }
     }
 
     /// One JSON line (with the trailing newline).
@@ -73,8 +86,13 @@ pub fn parse_request(line: &[u8]) -> Result<Request, String> {
     if r.v != PROTOCOL_VERSION {
         return Err(format!("unsupported protocol version {}", r.v));
     }
-    if r.op != "open" {
-        return Err(format!("unknown op `{}`", r.op));
+    match r.op.as_str() {
+        "open" => {}
+        "term" => return validate_term(r),
+        other => return Err(format!("unknown op `{other}`")),
+    }
+    if r.cwd.is_some() || r.command.is_some() {
+        return Err("`cwd` / `command` are only valid for op `term`".into());
     }
     if r.files.is_empty() || r.files.len() > MAX_FILES {
         return Err(format!("`files` must contain 1..={MAX_FILES} entries"));
@@ -89,6 +107,21 @@ pub fn parse_request(line: &[u8]) -> Result<Request, String> {
         if f.line.is_some_and(|l| l == 0 || l > MAX_LINE) {
             return Err(format!("line must be within 1..={MAX_LINE}"));
         }
+    }
+    Ok(r)
+}
+
+fn validate_term(r: Request) -> Result<Request, String> {
+    if !r.files.is_empty() || r.wait {
+        return Err("op `term` takes no `files` and cannot `wait`".into());
+    }
+    let cwd = r.cwd.as_deref().unwrap_or("");
+    if cwd.is_empty() || cwd.len() > MAX_PATH_BYTES || cwd.contains('\0') || !Path::new(cwd).is_absolute() {
+        return Err("`cwd` must be an absolute path".into());
+    }
+    let cmd = r.command.as_deref().unwrap_or("");
+    if cmd.trim().is_empty() || cmd.len() > MAX_COMMAND_BYTES || cmd.contains(['\0', '\n', '\r']) {
+        return Err("`command` must be a non-empty single line".into());
     }
     Ok(r)
 }
@@ -265,6 +298,23 @@ mod tests {
         }
         let huge = vec![b' '; MAX_REQUEST_BYTES + 1];
         assert_eq!(parse_request(&huge), Err("request too large".into()));
+    }
+
+    #[test]
+    fn term_requests() {
+        let r = Request::term("/w".into(), "claude --continue".into(), Some(3));
+        assert_eq!(parse_request(r.to_line().as_bytes()).unwrap(), r);
+        for bad in [
+            r#"{"v":1,"op":"term","cwd":"rel","command":"x"}"#,
+            r#"{"v":1,"op":"term","cwd":"/w"}"#,
+            r#"{"v":1,"op":"term","cwd":"/w","command":"  "}"#,
+            r#"{"v":1,"op":"term","cwd":"/w","command":"a\nb"}"#,
+            r#"{"v":1,"op":"term","cwd":"/w","command":"x","wait":true}"#,
+            r#"{"v":1,"op":"term","cwd":"/w","command":"x","files":[{"path":"/a"}]}"#,
+            r#"{"v":1,"op":"open","cwd":"/w","files":[{"path":"/a"}]}"#,
+        ] {
+            assert!(parse_request(bad.as_bytes()).is_err(), "should reject: {bad}");
+        }
     }
 
     #[test]

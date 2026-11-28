@@ -17,7 +17,7 @@ use crate::config;
 use crate::editor::{self, EditorPane};
 use crate::filetree::{self, Nav, Row, RowKind};
 use crate::ipc::{self, Incoming};
-use crate::ipc_proto::{canon_key, Reply};
+use crate::ipc_proto::{canon_key, Reply, Request};
 use crate::openplan::{self, Dest, Waiters};
 use crate::largefile;
 use crate::prompt::{self, LineInput, SaveTarget};
@@ -1982,12 +1982,42 @@ impl Workspace {
     /// one. `wait` requests are answered again when their files are closed/replaced.
     fn handle_ipc(&mut self, inc: Incoming, window: &mut Window, cx: &mut Context<Self>) {
         let Incoming { req, reply } = inc;
+        if req.op == "term" {
+            self.open_term(&req, reply, window, cx);
+            return;
+        }
         let files = req.files.iter().map(|f| (PathBuf::from(&f.path), f.line)).collect();
         // The calling pane (it may be gone: then the active one).
         let anchor = req
             .pane
             .and_then(|n| self.all_panes().into_iter().map(|p| p.id()).find(|id| id.as_u64() == n));
         self.open_files(files, anchor, req.wait, reply, window, cx);
+    }
+
+    /// `bot run`: a new terminal pane next to the calling pane, in `cwd`, with `command` typed in.
+    fn open_term(&mut self, req: &Request, reply: smol::channel::Sender<Reply>, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(cwd), Some(command)) = (req.cwd.as_ref(), req.command.as_ref()) else {
+            let _ = reply.try_send(Reply::err("cwd and command are required"));
+            return;
+        };
+        let cwd = PathBuf::from(cwd);
+        if !cwd.is_dir() {
+            let _ = reply.try_send(Reply::err(format!("not a directory: {}", cwd.display())));
+            return;
+        }
+        let anchor = req
+            .pane
+            .and_then(|n| self.all_panes().into_iter().map(|p| p.id()).find(|id| id.as_u64() == n));
+        let new = Pane::Term(self.new_pane(window, cx, Some(cwd), Some(command.clone())));
+        match anchor {
+            Some(a) => {
+                self.reveal_pane(a);
+                let state = cx.new(|_| ResizableState::default());
+                self.split_in_tab(a, Axis::Horizontal, new, state, window, cx);
+            }
+            None => self.new_tab_with(new, window, cx),
+        }
+        let _ = reply.try_send(Reply::ack());
     }
 
     /// Open `files` (path, line) in editor panes -- the one routine behind `mt-edit` and the
