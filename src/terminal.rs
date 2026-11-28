@@ -705,9 +705,77 @@ struct Run {
     bold: bool,
     italic: bool,
     underline: bool,
-    /// Holds a double-width char (+ its spacer): never merged with neighbours so the
-    /// glyph is anchored to its own cell, whatever advance the fallback font has.
+    /// Holds a char whose glyph advance may not match one cell (double-width + its spacer,
+    /// PUA / Nerd Font icons, emoji...): never merged with neighbours so that the glyph and
+    /// whatever follows are anchored to their own cell, whatever advance the font has.
     wide: bool,
+}
+
+/// One grid cell, already resolved to colours (cursor / inverse / selection applied).
+#[derive(Clone, Debug)]
+struct CellIn {
+    ch: char,
+    fg: u32,
+    bg: u32,
+    bold: bool,
+    italic: bool,
+    underline: bool,
+    wide: bool,
+    spacer: bool,
+}
+
+/// Chars whose rendered advance can differ from the 1-cell advance of `m`: they are fallback
+/// glyphs (Private Use Area icons such as Nerd Font), emoji, or zero-width joiners / variation
+/// selectors. Rendering them inside a longer run would shift the rest of the run.
+fn unsure_advance(c: char) -> bool {
+    matches!(c as u32,
+        0xE000..=0xF8FF            // PUA (Nerd Font / Powerline / devicons)
+        | 0xF0000..=0x10FFFF       // supplementary PUA (Material Design icons)
+        | 0x2190..=0x23FF          // arrows, math, technical (often fallback)
+        | 0x2500..=0x27BF          // box drawing, geometric, dingbats
+        | 0x2900..=0x2BFF          // supplemental arrows / symbols
+        | 0x200B..=0x200F          // zero-width chars, joiners
+        | 0xFE00..=0xFE0F          // variation selectors
+        | 0x1F000..=0x1FAFF        // emoji / pictographs
+    )
+}
+
+/// Group the cells of one row into runs. Each run is drawn as one text element anchored at its
+/// first column, so every cell whose glyph advance is not trustworthy gets a run of its own
+/// (and the cell after it starts a fresh run): selection, which only changes colours, must
+/// never change where text lands.
+fn build_runs(cells: &[CellIn]) -> Vec<Run> {
+    let mut runs: Vec<Run> = Vec::new();
+    for c in cells {
+        let isolated = c.wide || unsure_advance(c.ch);
+        match runs.last_mut() {
+            Some(r)
+                if !isolated
+                    && !(r.wide && !c.spacer)
+                    && r.fg == c.fg
+                    && r.bg == c.bg
+                    && r.bold == c.bold
+                    && r.italic == c.italic
+                    && r.underline == c.underline =>
+            {
+                if !c.spacer {
+                    r.text.push(c.ch);
+                }
+                r.cols += 1;
+            }
+            _ => runs.push(Run {
+                text: if c.spacer { String::new() } else { c.ch.to_string() },
+                cols: 1,
+                fg: c.fg,
+                bg: c.bg,
+                bold: c.bold,
+                italic: c.italic,
+                underline: c.underline,
+                wide: isolated,
+            }),
+        }
+    }
+    runs
 }
 
 impl Render for TerminalPane {
@@ -726,7 +794,7 @@ impl Render for TerminalPane {
 
             (0..grid.screen_lines())
                 .map(|line| {
-                    let mut runs: Vec<Run> = Vec::new();
+                    let mut cells: Vec<CellIn> = Vec::with_capacity(grid.columns());
                     for col in 0..grid.columns() {
                         let cell = &grid[Point::new(Line(line as i32), Column(col))];
                         let spacer = cell.flags.contains(Flags::WIDE_CHAR_SPACER);
@@ -751,34 +819,9 @@ impl Render for TerminalPane {
                         let underline = cell.flags.contains(Flags::UNDERLINE);
                         let ch = if cell.c == '\0' { ' ' } else { cell.c };
 
-                        match runs.last_mut() {
-                            Some(r)
-                                if !wide
-                                    && !(r.wide && !spacer)
-                                    && r.fg == fg
-                                    && r.bg == bg
-                                    && r.bold == bold
-                                    && r.italic == italic
-                                    && r.underline == underline =>
-                            {
-                                if !spacer {
-                                    r.text.push(ch);
-                                }
-                                r.cols += 1;
-                            }
-                            _ => runs.push(Run {
-                                text: if spacer { String::new() } else { ch.to_string() },
-                                cols: 1,
-                                fg,
-                                bg,
-                                bold,
-                                italic,
-                                underline,
-                                wide,
-                            }),
-                        }
+                        cells.push(CellIn { ch, fg, bg, bold, italic, underline, wide, spacer });
                     }
-                    runs
+                    build_runs(&cells)
                 })
                 .collect()
         };
@@ -893,6 +936,69 @@ impl Render for TerminalPane {
     }
 }
 
+
+#[cfg(test)]
+mod run_tests {
+    use super::*;
+
+    fn row(text: &str, selected: std::ops::Range<usize>) -> Vec<CellIn> {
+        text.chars()
+            .enumerate()
+            .map(|(i, ch)| CellIn {
+                ch,
+                fg: 0xcccccc,
+                bg: if selected.contains(&i) { SELECTION_BG } else { 0x101010 },
+                bold: false,
+                italic: false,
+                underline: false,
+                wide: false,
+                spacer: false,
+            })
+            .collect()
+    }
+
+    /// (start column, text) of every run.
+    fn anchors(runs: &[Run]) -> Vec<(usize, String)> {
+        let mut col = 0;
+        runs.iter()
+            .map(|r| {
+                let a = (col, r.text.clone());
+                col += r.cols;
+                a
+            })
+            .collect()
+    }
+
+    /// Start column of every char, as determined by run anchors (chars inside a run follow
+    /// the font advance, so only isolated-run chars and run starts are trustworthy).
+    #[test]
+    fn icon_is_isolated_and_following_text_is_anchored_after_it() {
+        let runs = build_runs(&row("\u{f15c} config.yaml", 0..0));
+        let a = anchors(&runs);
+        assert_eq!(a[0], (0, "\u{f15c}".to_string()));
+        assert_eq!(a[1], (1, " config.yaml".to_string()));
+    }
+
+    #[test]
+    fn selection_does_not_move_text_anchors() {
+        let line = "\u{f15c} config.yaml  \u{f15c} config.schema.json";
+        let plain = anchors(&build_runs(&row(line, 0..0)));
+        // select "config.schema.json"
+        let sel = anchors(&build_runs(&row(line, 17..35)));
+        // every anchor of the unselected layout is still an anchor when selected
+        for p in &plain {
+            assert!(sel.iter().any(|s| s.0 == p.0), "anchor {p:?} lost: {sel:?}");
+        }
+        // icons stay in their own runs either way
+        assert!(sel.iter().any(|s| s == &(15, "\u{f15c}".to_string())));
+        assert!(sel.iter().any(|s| s == &(17, "config.schema.json".to_string())));
+    }
+
+    #[test]
+    fn plain_ascii_still_merges() {
+        assert_eq!(build_runs(&row("hello world", 0..0)).len(), 1);
+    }
+}
 
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
