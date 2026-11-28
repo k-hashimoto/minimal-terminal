@@ -335,6 +335,9 @@ struct Group {
     name: String,
     tabs: Vec<TabState>,
     active_tab: usize,
+    /// `Some(name)`: this group holds the panes of bot `name` (started from the sidebar). It is not
+    /// listed under GROUPS, skipped by group cycling, and not saved in the session.
+    bot: Option<String>,
 }
 
 /// What is being closed; unsaved editors inside it are confirmed first.
@@ -493,6 +496,7 @@ impl Workspace {
                 name: "Group 1".into(),
                 tabs: Vec::new(),
                 active_tab: 0,
+                bot: None,
             }],
             cur: 0,
             group_seq: 1,
@@ -838,9 +842,12 @@ impl Workspace {
     // ---- session save / restore ----------------------------------------------------
 
     fn snapshot(&self, window: &Window, cx: &App) -> session::Session {
+        // Bot groups are not saved (their panes are rebuilt by `bot run`); `active_group` counts only saved ones.
+        let active_group = self.groups[..self.cur].iter().filter(|g| g.bot.is_none()).count();
         let groups = self
             .groups
             .iter()
+            .filter(|g| g.bot.is_none())
             .map(|g| session::Group {
                 name: g.name.clone(),
                 active_tab: g.active_tab,
@@ -861,7 +868,7 @@ impl Workspace {
             .collect();
         session::Session {
             version: session::VERSION,
-            active_group: self.cur,
+            active_group,
             sidebar: self.sidebar_mode,
             sidebar_open: Some(self.sidebar),
             sidebar_width: self.sidebar_width,
@@ -1002,7 +1009,7 @@ impl Workspace {
                 let active = panes.get(t.active_pane).or(panes.first()).cloned().expect("a tab has a pane");
                 tabs.push(TabState { title: t.title.clone(), root, active });
             }
-            self.groups.push(Group { name: g.name.clone(), tabs, active_tab: g.active_tab });
+            self.groups.push(Group { name: g.name.clone(), tabs, active_tab: g.active_tab, bot: None });
         }
         self.group_seq = self.groups.len();
         self.cur = s.active_group.min(self.groups.len() - 1);
@@ -1102,6 +1109,7 @@ impl Workspace {
                 name: g.name.clone().unwrap_or_else(|| format!("Group {}", gi + 1)),
                 tabs,
                 active_tab: g.active_tab,
+                bot: None,
             });
         }
         self.group_seq = self.groups.len();
@@ -1347,6 +1355,7 @@ impl Workspace {
                         cx.quit();
                         return;
                     }
+                    self.ensure_normal_group(window, cx);
                 } else if g.active_tab >= g.tabs.len() || ti < g.active_tab {
                     g.active_tab = g.active_tab.saturating_sub(1);
                 }
@@ -1354,6 +1363,14 @@ impl Workspace {
         }
         self.focus_active(window, cx);
         cx.notify();
+    }
+
+    /// Only bot groups left (the last normal group went away): add an empty-shell group so GROUPS is never empty.
+    fn ensure_normal_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.groups.iter().any(|g| g.bot.is_none()) {
+            return;
+        }
+        self.new_group(window, cx);
     }
 
     /// Remove group `gi` from the list and keep `cur` / rename state consistent.
@@ -1388,6 +1405,7 @@ impl Workspace {
                 cx.quit();
                 return;
             }
+            self.ensure_normal_group(window, cx);
         } else if g.active_tab >= g.tabs.len() || ti < g.active_tab {
             g.active_tab = g.active_tab.saturating_sub(1);
         }
@@ -1660,7 +1678,7 @@ impl Workspace {
     /// Close something; with unsaved editors inside, ask first.
     fn request_close(&mut self, closing: Closing, window: &mut Window, cx: &mut Context<Self>) {
         if let Closing::Group(ix) = &closing {
-            if self.groups.len() <= 1 || *ix >= self.groups.len() {
+            if !self.can_delete_group(*ix) {
                 return; // the last group cannot be deleted
             }
         }
@@ -2161,7 +2179,23 @@ impl Workspace {
         let command = crate::bot::run_command(&cfg, &root.join(name), &exe, how);
         let pane = self.new_pane(window, cx, Some(cwd), Some(command));
         self.bot_panes.add(name, pane.entity_id());
-        self.new_tab_with(Pane::Term(pane), window, cx);
+        self.commit_rename();
+        let pane = Pane::Term(pane);
+        let tab = TabState { title: None, root: Node::Leaf(pane.clone()), active: pane };
+        // One group per bot (created on first use, at the end); its sessions are that group's tabs.
+        let gi = match self.groups.iter().position(|g| g.bot.as_deref() == Some(name)) {
+            Some(gi) => gi,
+            None => {
+                self.groups.push(Group { name: name.to_string(), tabs: Vec::new(), active_tab: 0, bot: Some(name.to_string()) });
+                self.groups.len() - 1
+            }
+        };
+        let g = &mut self.groups[gi];
+        g.tabs.push(tab);
+        g.active_tab = g.tabs.len() - 1;
+        self.cur = gi;
+        self.focus_active(window, cx);
+        cx.notify();
     }
 
     /// `bot run`: a new terminal pane next to the calling pane, in `cwd`, with `command` typed in.
@@ -2703,6 +2737,7 @@ impl Workspace {
                 active: pane,
             }],
             active_tab: 0,
+            bot: None,
         });
         self.cur = self.groups.len() - 1;
         self.focus_active(window, cx);
@@ -2723,15 +2758,29 @@ impl Workspace {
     }
 
     fn cycle_group(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let n = self.groups.len() as isize;
-        let ix = (self.cur as isize + delta).rem_euclid(n) as usize;
+        // Bot groups are not part of the cycle; from one, step to the first/last normal group.
+        let normal: Vec<usize> = (0..self.groups.len()).filter(|&i| self.groups[i].bot.is_none()).collect();
+        if normal.is_empty() {
+            return;
+        }
+        let ix = match normal.iter().position(|&i| i == self.cur) {
+            Some(p) => normal[(p as isize + delta).rem_euclid(normal.len() as isize) as usize],
+            None if delta >= 0 => normal[0],
+            None => normal[normal.len() - 1],
+        };
         self.commit_rename();
         self.select_group(ix, window, cx);
     }
 
+    /// A bot group can always go; a normal group only while another normal group remains.
+    fn can_delete_group(&self, ix: usize) -> bool {
+        let Some(g) = self.groups.get(ix) else { return false };
+        g.bot.is_some() || self.groups.iter().filter(|g| g.bot.is_none()).count() > 1
+    }
+
     /// Delete a group and terminate every PTY in it. The last group cannot be deleted.
     fn delete_group(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.groups.len() <= 1 || ix >= self.groups.len() {
+        if !self.can_delete_group(ix) {
             return;
         }
         let ids: Vec<EntityId> = self.leaves_of(&Closing::Group(ix)).iter().map(Pane::id).collect();
@@ -2907,7 +2956,8 @@ impl Workspace {
             .bg(btn_bg)
             .child(seg_btn("Groups", session::SidebarMode::Groups))
             .child(seg_btn("Files", session::SidebarMode::Files));
-        let can_delete = self.groups.len() > 1;
+        let normal_count = self.groups.iter().filter(|g| g.bot.is_none()).count();
+        let can_delete = normal_count > 1;
         let icons_on = config::get().ui.show_group_icons;
         let agents: Vec<Option<&'static crate::agent_icons::IconRule>> =
             self.groups.iter().map(|g| if icons_on { self.group_agent(g, cx) } else { None }).collect();
@@ -2915,7 +2965,7 @@ impl Workspace {
         let any_icon = agents.iter().any(|a| a.is_some());
         let new_g = this.clone();
         let grab = this.clone();
-        let items = self.groups.iter().enumerate().map(|(i, g)| {
+        let items = self.groups.iter().enumerate().filter(|(_, g)| g.bot.is_none()).map(|(i, g)| {
             let selected = i == self.cur;
             let sel = this.clone();
             let ren = this.clone();
