@@ -248,6 +248,9 @@ impl TerminalPane {
         let (cols, rows) = (cfg.window.columns, cfg.window.rows);
         let term_config = Config {
             scrolling_history: cfg.terminal.scrollback,
+            // Without this alacritty_terminal ignores CSI > u, so apps like Claude Code never
+            // get the kitty keyboard mode and Shift+Enter can't be told from Enter.
+            kitty_keyboard: true,
             ..Config::default()
         };
         let term = Arc::new(FairMutex::new(Term::new(
@@ -320,6 +323,9 @@ impl TerminalPane {
                         this.title = None;
                         cx.emit(PaneEvent::Changed);
                     }
+                    // Replies to queries the app sent (e.g. CSI ? u kitty keyboard mode, DA, DSR).
+                    // Dropping these made Claude Code think kitty keyboard was unsupported.
+                    TermEvent::PtyWrite(text) => this.write(text.into_bytes()),
                     _ => {}
                 });
                 if result.is_err() {
@@ -1027,5 +1033,24 @@ mod tests {
         let _ = child.kill();
         assert_eq!(got.map(|p| p.canonicalize().unwrap()), Some(std::path::PathBuf::from("/tmp").canonicalize().unwrap()));
         assert_eq!(pid_cwd(u32::MAX - 1), None);
+    }
+
+    #[test]
+    fn kitty_keyboard_push_sets_disambiguate_mode() {
+        use alacritty_terminal::vte::ansi::Processor;
+        let (tx, rx) = smol::channel::unbounded();
+        let mut term = Term::new(
+            Config { kitty_keyboard: true, ..Config::default() },
+            &TermSize { cols: 80, rows: 24 },
+            Listener(tx),
+        );
+        let mut p: Processor = Processor::new();
+        p.advance(&mut term, b"\x1b[?u\x1b[>5u");
+        assert!(term.mode().contains(TermMode::DISAMBIGUATE_ESC_CODES));
+        let mut got = vec![];
+        while let Ok(e) = rx.try_recv() {
+            if let TermEvent::PtyWrite(s) = e { got.push(s); }
+        }
+        assert_eq!(got, vec!["\x1b[?0u".to_string()]);
     }
 }
