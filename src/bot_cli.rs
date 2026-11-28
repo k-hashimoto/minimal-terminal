@@ -13,6 +13,7 @@ usage: minimal-terminal bot <command>
 commands:
   create [NAME] [--workdir DIR]   make a bot (asks for what is not given), then open its SOUL.md in an editor pane
   run <name> [--continue]         open a pane in the bot's workdir and start `claude` with the bot's context
+  context --home DIR              print SOUL.md and MEMORY.md of a bot home (used by the SessionStart hook of `run`)
   list                            bots with their workdir and the first line of SOUL.md
 
 `create` / `run` open panes, so run them inside a minimal-terminal pane. Bots live in
@@ -29,6 +30,7 @@ pub fn run(args: &[String]) -> i32 {
         Some("create") => create_cmd(&root, rest),
         Some("run") => run_cmd(&root, rest),
         Some("list") => list_cmd(&root),
+        Some("context") => return context_cmd(rest),
         Some("help" | "--help" | "-h") => {
             print!("{USAGE}");
             Ok(())
@@ -123,9 +125,24 @@ fn run_cmd(root: &Path, args: &[String]) -> Result<(), String> {
         return Err(format!("workdir does not exist: {} (edit {})", workdir.display(), root.join(name).join("bot.yaml").display()));
     }
     let home = root.join(name);
-    let command = bot::run_command(&cfg, &home, resume);
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let command = bot::run_command(&cfg, &home, &exe, resume);
     let (_, pane) = app()?;
     send(&Request::term(cfg.workdir.clone(), command, pane))
+}
+
+/// SessionStart hook target. Never fails loudly: a hook error must not break the session start.
+fn context_cmd(args: &[String]) -> i32 {
+    match args {
+        [flag, home] if flag == "--home" => {
+            print!("{}", bot::context(Path::new(home)));
+            0
+        }
+        _ => {
+            eprintln!("usage: minimal-terminal bot context --home DIR");
+            2
+        }
+    }
 }
 
 fn list_cmd(root: &Path) -> Result<(), String> {

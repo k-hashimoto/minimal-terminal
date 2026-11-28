@@ -167,16 +167,50 @@ pub fn shell_quote(s: &str) -> String {
 }
 
 /// Short, regenerated at every run; the files stay the source of truth.
+/// SOUL.md / MEMORY.md arrive through the SessionStart hook (`settings_json`), not from this text.
 pub fn intro(name: &str, home: &Path) -> String {
     let h = home.display();
     format!(
-        "あなたは bot {name}。home は {h}。最初に {h}/SOUL.md と {h}/MEMORY.md を読む。memory は {h}/memory/ に絶対パスで書く。"
+        "あなたは bot {name}。home は {h}。{h}/SOUL.md と {h}/MEMORY.md の内容は SessionStart フックで会話の冒頭に注入される(注入されていなければ自分で読む)。memory は {h}/memory/ に絶対パスで書く。"
     )
 }
 
-/// Command line typed into the new pane's shell (cwd = workdir).
-pub fn run_command(cfg: &BotConfig, home: &Path, resume: bool) -> String {
-    let mut parts = vec!["claude".to_string(), "--append-system-prompt".into(), shell_quote(&intro(&cfg.name, home))];
+/// SOUL.md then MEMORY.md of the bot home, each under a heading. Read at call time (latest content);
+/// a missing or empty file is skipped. Printed by `bot context` for the SessionStart hook.
+pub fn context(home: &Path) -> String {
+    let mut out = String::new();
+    for f in ["SOUL.md", "MEMORY.md"] {
+        let text = std::fs::read_to_string(home.join(f)).unwrap_or_default();
+        if text.trim().is_empty() {
+            continue;
+        }
+        out.push_str(&format!("# {f} ({})\n\n{}\n\n", home.join(f).display(), text.trim_end()));
+    }
+    out
+}
+
+/// `--settings` JSON: a SessionStart hook (startup/resume/clear/compact) running `<exe> bot context --home <home>`.
+/// claude merges it with user/project settings; nothing is overwritten.
+pub fn settings_json(exe: &Path, home: &Path) -> String {
+    let command = format!("{} bot context --home {}", shell_quote(&exe.to_string_lossy()), shell_quote(&home.to_string_lossy()));
+    serde_json::json!({
+        "hooks": { "SessionStart": [ {
+            "matcher": "startup|resume|clear|compact",
+            "hooks": [ { "type": "command", "command": command } ]
+        } ] }
+    })
+    .to_string()
+}
+
+/// Command line typed into the new pane's shell (cwd = workdir). `exe` is this binary (hook runner).
+pub fn run_command(cfg: &BotConfig, home: &Path, exe: &Path, resume: bool) -> String {
+    let mut parts = vec![
+        "claude".to_string(),
+        "--append-system-prompt".into(),
+        shell_quote(&intro(&cfg.name, home)),
+        "--settings".into(),
+        shell_quote(&settings_json(exe, home)),
+    ];
     if let Some(m) = &cfg.claude.model {
         parts.extend(["--model".into(), shell_quote(m)]);
     }
@@ -282,14 +316,39 @@ mod tests {
     }
 
     #[test]
+    fn hook_settings_and_context() {
+        let exe = Path::new("/app/Mini Terminal/it's");
+        let home = Path::new("/h/my bot");
+        let v: serde_json::Value = serde_json::from_str(&settings_json(exe, home)).unwrap();
+        let e = &v["hooks"]["SessionStart"][0];
+        assert_eq!(e["matcher"], "startup|resume|clear|compact");
+        assert_eq!(e["hooks"][0]["type"], "command");
+        assert_eq!(e["hooks"][0]["command"], r"'/app/Mini Terminal/it'\''s' bot context --home '/h/my bot'");
+        // the whole --settings argument survives one level of shell quoting
+        assert!(run_command(&BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default() }, home, exe, false)
+            .contains(&shell_quote(&settings_json(exe, home))));
+
+        let d = tmp("ctx");
+        assert_eq!(context(&d), "");
+        std::fs::write(d.join("MEMORY.md"), "- 2026-01-01 fact\n").unwrap();
+        std::fs::write(d.join("SOUL.md"), "Reviewer\n").unwrap();
+        let c = context(&d);
+        assert!(c.find("# SOUL.md").unwrap() < c.find("# MEMORY.md").unwrap());
+        assert!(c.contains("Reviewer") && c.contains("- 2026-01-01 fact"));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
     fn run_command_line() {
         let mut cfg = BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default() };
         let home = Path::new("/h/b");
-        let c = run_command(&cfg, home, false);
+        let exe = Path::new("/app/Mini Terminal/minimal-terminal");
+        let c = run_command(&cfg, home, exe, false);
         assert!(c.starts_with("claude --append-system-prompt '"));
         assert!(c.contains("/h/b/SOUL.md") && c.contains("/h/b/memory/") && !c.contains("--continue"));
+        assert!(c.contains(" --settings '") && c.contains("SessionStart") && c.contains("bot context --home"));
         cfg.claude = ClaudeOpts { model: Some("opus".into()), permission_mode: None, extra_args: vec!["--verbose".into()] };
-        let c = run_command(&cfg, home, true);
+        let c = run_command(&cfg, home, exe, true);
         assert!(c.contains(" --model 'opus'") && c.contains(" '--verbose'") && c.ends_with(" --continue"));
         assert_eq!(shell_quote("it's"), r"'it'\''s'");
     }

@@ -2059,7 +2059,8 @@ impl Workspace {
         if !cwd.is_dir() {
             return self.set_notice(format!("Bot {name}: workdir does not exist: {}", cwd.display()), cx);
         }
-        let command = crate::bot::run_command(&cfg, &root.join(name), false);
+        let Ok(exe) = std::env::current_exe() else { return self.set_notice("cannot locate the minimal-terminal executable".into(), cx) };
+        let command = crate::bot::run_command(&cfg, &root.join(name), &exe, false);
         let pane = self.new_pane(window, cx, Some(cwd), Some(command));
         self.bot_panes.insert(name.to_string(), pane.entity_id());
         self.new_tab_with(Pane::Term(pane), window, cx);

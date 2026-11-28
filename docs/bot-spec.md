@@ -31,9 +31,13 @@ minimal-terminal bot list
 - `create`: NAME、続けて workdir を対話入力 (引数で省略可)。workdir は `~` 展開し、存在するディレクトリのみ許可して絶対パスで保存。ファイル生成後、新規ペインのエディタで `SOUL.md` を開く。
 - `run`: workdir を cwd とする新規ペインで下記を実行 (IPC op `term`)。`--continue` は `claude --continue` を付け前回会話を再開する。
   ```
-  claude --append-system-prompt '<導入文>' [--model M] [--permission-mode P] [extra_args...] [--continue]
+  claude --append-system-prompt '<導入文>' --settings '<SessionStart フックの JSON>' [--model M] [--permission-mode P] [extra_args...] [--continue]
   ```
-  導入文は run のたびに生成: 「あなたは bot <name>。home は <絶対パス>。最初に SOUL.md と MEMORY.md を読む。memory は <home>/memory/ に絶対パスで書く」。SOUL.md/MEMORY.md の中身は埋め込まない。
+  導入文は run のたびに生成する短い文: 「あなたは bot <name>。home は <絶対パス>。SOUL.md と MEMORY.md は SessionStart フックで注入される (されていなければ自分で読む)。memory は <home>/memory/ に絶対パスで書く」。
+  - **SOUL.md / MEMORY.md の注入**: `--settings` で SessionStart フック (matcher `startup|resume|clear|compact`) を渡す。フックのコマンドは `'<minimal-terminal の絶対パス>' bot context --home '<bot home>'` (各パスはシングルクォート)。`bot context` が SOUL.md → MEMORY.md の順に見出し付きで標準出力し、claude はこの標準出力を会話のコンテキストに追加する。起動・resume・`/clear`・`/compact` のたびに発火するので、会話が空になった後も役割と記憶が戻る。毎回ファイルを読むため常に最新で、固定コピーは持たない。空・欠落のファイルは出力しない。
+  - `--settings` はユーザー/プロジェクトの settings・hooks を上書きせず、フックは併用される。
+  - 「最初に読む」を導入文に置かない理由: 導入文 (システムプロンプト) は残るが、指示としての「最初のターンに読む」は `/clear`・`/compact` 後に実行されないため。
+- `context --home DIR`: 上記フックが呼ぶ内部用。bot home の SOUL.md と MEMORY.md を見出し付きで標準出力する (アプリ外でも可)。
 - `list`: 名前・workdir・SOUL.md の最初の非空行を表示 (アプリ外でも可)。
 
 ## サイドバー連携 (段階2)
