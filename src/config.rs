@@ -1583,7 +1583,8 @@ mod tests {
         assert!(c.theme_source.is_none());
         assert_eq!((c.theme.foreground, c.theme.background), (0xd4d4d4, 0x1e1e1e));
         // dark/light files are complete: every section and key is present
-        for (name, y) in [("dark", DARK_THEME_YAML), ("light", LIGHT_THEME_YAML)] {
+        for (file, y) in crate::themes::BUILTIN_THEMES {
+            let name = *file;
             let v: Value = serde_yaml_ng::from_str(y).unwrap();
             let m = v.as_mapping().unwrap();
             for (sec, keys) in [
@@ -1616,6 +1617,18 @@ mod tests {
                 assert!(sy.contains_key(c.key()), "{name}: theme.editor.syntax.{}", c.key());
             }
         }
+        // every embedded theme is selectable by name and carries its own colors/mode
+        for (file, _) in crate::themes::BUILTIN_THEMES {
+            let n = file.trim_end_matches(".yaml");
+            let c = parse(&format!("theme: {n}\n"), "t");
+            assert_eq!((c.font.size, c.window.columns, c.terminal.scrollback), (11.0, 129, 10_000), "{n}");
+            if n != "dark" && n != "dark-glass" {
+                assert_ne!((c.theme.foreground, c.theme.background), (0xd4d4d4, 0x1e1e1e), "{n}");
+            }
+        }
+        let g = parse("theme: dark-glass\n", "t");
+        assert_eq!((g.window.opacity, g.window.blur), (0.6, true));
+        assert_eq!((g.theme.foreground, g.theme.background), (0xd4d4d4, 0x1e1e1e));
         // light = dark except the colors
         let l = parse("theme: light\n", "t");
         assert_eq!(l.theme.mode, ThemeModeSetting::Light);

@@ -771,11 +771,10 @@ mod tests {
 
     #[test]
     fn embedded_files_validate_clean() {
-        for (name, text) in [
-            ("config.example.yaml", config::INITIAL_CONFIG_YAML),
-            ("dark.yaml", config::DARK_THEME_YAML),
-            ("light.yaml", config::LIGHT_THEME_YAML),
-        ] {
+        let mut files = vec![("config.example.yaml", config::INITIAL_CONFIG_YAML)];
+        files.extend(crate::themes::BUILTIN_THEMES.iter().copied());
+        assert!(files.len() >= 10, "all built-in themes are embedded");
+        for (name, text) in files {
             let (issues, cfg) = validate_text(text, name, Path::new("/nonexistent-dir"));
             // The default layout's `${config_dir}` cwd only exists where minimal-terminal was run.
             let issues: Vec<_> = issues.iter().filter(|i| i.path.as_deref() != Some("startup.groups[1].tabs[0].layout.panes[0].cwd")).collect();

@@ -51,6 +51,7 @@ minimal-terminal は `config` サブコマンドで、設定の場所・項目�
 
 - テーマ切替は config.yaml の `theme: light.yaml`(または `dark.yaml`)の書き換え。キー単位でマージされる。
 - テーマを替えても色が変わらないなら、config.yaml 側に `theme.*` / `font.*` が残っている。`config show --resolved` で `origin: config` の項目を探し、不要なら config.yaml から消す。
+- 組み込みテーマ名: `dark` / `light` / `solarized-dark` / `solarized-light` / `gruvbox-dark` / `gruvbox-light` / `dracula` / `nord` / `tokyo-night` / `dark-glass` (dark の配色に `window.opacity: 0.6` と `blur: true` を足した透過版)。`theme: nord` のように名前で選ぶ(`config themes` で一覧)。
 - 「ダーク時だけ/ライト時だけ」の設定は config.yaml ではなく自作テーマファイル(`config theme-export light > <config dir>/themes/mylight.yaml` で作り、`theme: mylight.yaml`)に書く。
 - **`themes/builtin/` 配下と `config.schema.json`、`docs/` は編集しない**(アプリが起動のたびに書き戻す)。リポジトリの `themes/*.yaml` も個人設定として書き換えない。
 

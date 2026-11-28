@@ -12,6 +12,8 @@ theme: dark.yaml
 
 初回起動 (既定パス) では最小内容の `config.yaml` が生成されます。組み込みテーマ (`dark` / `light` など) は `themes/builtin/` に書き出されます (下記)。light は GitHub Light 風の配色 (背景 `#ffffff`、前景 `#1f2328`) で、他の項目は dark と同じです。
 
+ほかに `solarized-dark` / `solarized-light` / `gruvbox-dark` / `gruvbox-light` / `dracula` / `nord` / `tokyo-night` (いずれも公式パレット準拠で、出典とライセンスは各ファイル先頭のコメントに記載) と、dark の配色で `window.opacity: 0.6`・`blur: true` にした透過テーマ `dark-glass` があります。`theme: nord` のように名前で選べます (`blur` の変更は再起動が必要)。
+
 ## 優先順位
 
 ```

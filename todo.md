@@ -168,3 +168,9 @@
 
 - [x] ファイルツリー表示中、`filetree.root: auto` ならフォーカス中ペインの cwd 変化 (`cd`) に追従 (2 秒ポーラー `watch_tree` から `refresh_root_on_show` を呼ぶ。cwd はプロセスの cwd 取得なのでシェル側設定 (OSC 7 等) は不要。固定 root は追従しない)
   - [ ] GUI 実機確認: ツリー表示中に `cd` → 約 2 秒以内にルート更新、固定 root では不変、展開状態が新ルート外なら破棄
+
+## 組み込みテーマ追加 (solarized-dark/light, gruvbox-dark/light, dracula, nord, tokyo-night, dark-glass)
+- [x] `themes/*.yaml` に追加 (build.rs が自動で埋め込み)。全テーマが `validate_text` でクリーン / 必須キー網羅を単体テストで確認
+- [ ] GUI 実機確認 (実装担当は GUI を起動して見た目を確認できなかった): 各テーマで `theme: <name>` → Cmd+Shift+R。ターミナルの ANSI 16 色 (`ls --color`, `htop`)、エディタの構文色・選択・検索ハイライト・現在行、サイドバー/ファイルツリーの可読性
+- [ ] dark-glass: 透過 0.6 と blur (再起動後) の見た目。背景画像と併用した時の可読性
+- [ ] gruvbox-light の ANSI black/white (0, 7, 8, 15) と、各テーマの editor.selection / search_* (公式値が無く近い色から決めた) の見え方
