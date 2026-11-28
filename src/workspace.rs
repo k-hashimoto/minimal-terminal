@@ -382,6 +382,8 @@ enum PromptKind {
     Open(OpenTarget),
     /// Save destination of an untitled buffer; `then` resumes a pending close.
     SaveAs { pane: EntityId, then: Option<Closing> },
+    /// Name of the team to create (BOTS "＋"): a lead bot and a worker bot.
+    NewTeam,
 }
 
 /// The in-window mini prompt (path input). IME composition text lives in `rename_marked`.
@@ -509,6 +511,8 @@ pub struct Workspace {
     bot_sessions: std::collections::HashMap<String, Vec<crate::bot_sessions::Session>>,
     /// The bot whose row is asking "delete?" (second click confirms).
     bot_delete_ask: Option<String>,
+    /// Team whose delete confirmation is showing in its BOTS header.
+    team_delete_ask: Option<String>,
     /// Activity of the open sessions of each bot, from the hook state files (bot::read_state); refreshed by the poller.
     bot_activity: std::collections::HashMap<(String, String), crate::bot::Activity>,
     tree: filetree::Tree,
@@ -561,6 +565,7 @@ impl Workspace {
             bot_sessions_open: Default::default(),
             bot_sessions: Default::default(),
             bot_delete_ask: None,
+            team_delete_ask: None,
             bot_activity: Default::default(),
             tree: filetree::Tree::new(PathBuf::from("/"), Self::tree_opts()),
             tree_rows: None,
@@ -1532,11 +1537,52 @@ impl Workspace {
         }
     }
 
+    /// BOTS "＋": create the team (same code as `team create`); a bad name stays in the prompt as an error.
+    fn commit_new_team(&mut self, mut p: PromptState, window: &mut Window, cx: &mut Context<Self>) {
+        let made = crate::bot::default_root().and_then(|r| crate::team::teams_root(&r).map(|t| (r, t))).ok_or_else(|| "$HOME is not set".to_string()).and_then(|(r, t)| {
+            crate::team::create_from_input(&r, &t, &p.input.text(), std::path::Path::new(crate::bot::SAMPLE_WORKDIR_BASE))
+        });
+        match made {
+            Ok(cfg) => {
+                self.refresh_bots();
+                self.focus_active(window, cx);
+                self.set_notice(format!("Team {} created: {} / {}", cfg.name, cfg.lead, cfg.worker), cx);
+            }
+            Err(e) => {
+                p.error = Some(e);
+                self.prompt = Some(p);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Delete a team: its bot homes and the team file (workdirs untouched). Open panes are left running, as in `delete_bot`.
+    fn delete_team(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.team_delete_ask = None;
+        let members: Vec<String> = self.teams.iter().filter(|t| t.name == name).flat_map(|t| [t.lead.clone(), t.worker.clone()]).collect();
+        let msg = match crate::bot::default_root().and_then(|r| crate::team::teams_root(&r).map(|t| (r, t))) {
+            Some((r, t)) => crate::team::delete_notice(&r, &t, name, crate::bot::trash_dir().as_deref()),
+            None => "$HOME is not set".to_string(),
+        };
+        for b in &members {
+            self.bot_sessions_open.remove(b);
+            self.bot_sessions.remove(b);
+            self.bot_panes.forget(b);
+        }
+        self.teams_folded.remove(name);
+        self.refresh_bots();
+        self.set_notice(msg, cx);
+    }
+
     fn commit_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(mut p) = self.prompt.take() else { return };
         self.rename_marked = None;
+        if matches!(p.kind, PromptKind::NewTeam) {
+            return self.commit_new_team(p, window, cx);
+        }
         let path = prompt::resolve_input_path(&p.input.text(), &prompt::default_base());
         match &p.kind {
+            PromptKind::NewTeam => {}
             PromptKind::Open(target) => {
                 let target = *target;
                 if let Some((path, size)) = path.as_ref().and_then(|f| Some((f.clone(), self.large_size(f)?))) {
@@ -1906,6 +1952,10 @@ impl Workspace {
                 PromptKind::Open(_) => (
                     "Open file".to_string(),
                     "Enter: 開く (存在しないパスは新規ファイル / 空なら無題)  ·  Esc: 中止".to_string(),
+                ),
+                PromptKind::NewTeam => (
+                    "New team (lead bot `<name>-lead` + worker bot `<name>-w1`)".to_string(),
+                    "Enter: 作成  ·  Esc: 中止".to_string(),
                 ),
                 PromptKind::SaveAs { .. } => (
                     format!("Save as (relative paths: {})", prompt::default_base().display()),
@@ -3206,10 +3256,13 @@ impl Workspace {
                     )
                 })
         });
-        let bots_el = (groups_mode && !self.bots.is_empty()).then(|| {
+        // Shown even with 0 bots (while `ui.show_bots`), so the first team can be made from here.
+        let bots_el = (groups_mode && config::get().ui.show_bots).then(|| {
             let open = self.bots_open;
             let tg = this.clone();
             let cfg_btn = this.clone();
+            let new_team_btn = this.clone();
+            let has_bots = !self.bots.is_empty();
             let head = div()
                 .id("bots-head")
                 .flex_none()
@@ -3240,6 +3293,23 @@ impl Workspace {
                         .items_center()
                         .child(
                             div()
+                                .id("bots-new-team")
+                                .size(px(20.))
+                                .rounded(px(5.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(15.))
+                                .text_color(fg)
+                                .hover(|h| h.bg(hover))
+                                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                    cx.stop_propagation();
+                                    new_team_btn.update(cx, |t, cx| t.open_prompt(PromptKind::NewTeam, window, cx));
+                                })
+                                .child("+"),
+                        )
+                        .when(has_bots, |d| d.child(
+                            div()
                                 .id("bots-config")
                                 .size(px(20.))
                                 .rounded(px(5.))
@@ -3252,7 +3322,7 @@ impl Workspace {
                                     cfg_btn.update(cx, |t, cx| t.open_bot_config(window, cx));
                                 })
                                 .child("⚙"),
-                        )
+                        ))
                         .child(div().size(px(20.)).flex().items_center().justify_center().child(if open { "▾" } else { "▸" })),
                 );
             let now = std::time::SystemTime::now();
@@ -3273,8 +3343,17 @@ impl Workspace {
                     let folded = self.teams_folded.contains(&team);
                     let t = this.clone();
                     let key = team.clone();
-                    return div()
+                    let asking = self.team_delete_ask.as_deref() == Some(team.as_str());
+                    let members: Vec<&String> = self.teams.iter().filter(|c| c.name == team).flat_map(|c| [&c.lead, &c.worker]).collect();
+                    let any_live = members.iter().any(|m| self.bot_panes.any_live(m, |id| all_ids.contains(&id)));
+                    let (ask, yes, no) = (this.clone(), this.clone(), this.clone());
+                    let (n_ask, n_yes) = (team.clone(), team.clone());
+                    let small_btn = |id: ElementId| {
+                        div().id(id).flex_none().size(px(16.)).rounded(px(8.)).flex().items_center().justify_center().hover(|h| h.bg(sel_bg))
+                    };
+                    let head = div()
                         .id(ElementId::Name(format!("team-head-{team}").into()))
+                        .group("team")
                         .w_full()
                         .h(px(24.))
                         .flex_none()
@@ -3298,8 +3377,40 @@ impl Workspace {
                             });
                         })
                         .child(div().flex_none().w(px(12.)).child(if folded { "▸" } else { "▾" }))
-                        .child(div().flex_1().min_w(px(0.)).truncate().child(team))
-                        .into_any_element();
+                        .child(div().flex_1().min_w(px(0.)).truncate().child(if asking { format!("削除? {team}") } else { team.clone() }))
+                        .when(asking, |d| {
+                            d.child(small_btn(ElementId::Name(format!("team-yes-{team}").into())).text_color(fg).on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                cx.stop_propagation();
+                                yes.update(cx, |t, cx| t.delete_team(&n_yes, cx));
+                            }).child("✓"))
+                            .child(small_btn(ElementId::Name(format!("team-no-{team}").into())).on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                cx.stop_propagation();
+                                no.update(cx, |t, cx| {
+                                    t.team_delete_ask = None;
+                                    cx.notify();
+                                });
+                            }).child("✗"))
+                        })
+                        .when(!asking, |d| {
+                            d.child(small_btn(ElementId::Name(format!("team-del-{team}").into())).invisible().group_hover("team", |d| d.visible()).on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                cx.stop_propagation();
+                                ask.update(cx, |t, cx| {
+                                    t.team_delete_ask = Some(n_ask.clone());
+                                    cx.notify();
+                                });
+                            }).child("×"))
+                        });
+                    let mut col = div().flex().flex_col().child(head);
+                    if asking {
+                        let text = format!(
+                            "{} と {} も削除します (workdir は消えません){}",
+                            members.first().map(|s| s.as_str()).unwrap_or(""),
+                            members.get(1).map(|s| s.as_str()).unwrap_or(""),
+                            if any_live { "。実行中のペインは閉じません" } else { "" }
+                        );
+                        col = col.child(div().w_full().px(px(8.)).pl(px(26.)).pb(px(2.)).text_size(px(10.)).text_color(fg_dim).child(text));
+                    }
+                    return col.into_any_element();
                 }
                 let (name, _, icon) = &self.bots[i];
                 let run = this.clone();

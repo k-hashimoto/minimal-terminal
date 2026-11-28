@@ -238,6 +238,27 @@ pub fn delete(root: &Path, teams: &Path, name: &str, trash: Option<&Path>) -> Re
     Ok(done)
 }
 
+/// Sidebar "new team": the typed name (surrounding spaces ignored) goes through the same `create` as the CLI,
+/// with the default permission mode (unset). The error is shown as is in the prompt.
+pub fn create_from_input(root: &Path, teams: &Path, input: &str, workdir_base: &Path) -> Result<TeamConfig, String> {
+    let name = input.trim();
+    if name.is_empty() {
+        return Err("Enter a team name".into());
+    }
+    create(root, teams, name, None, workdir_base)
+}
+
+/// Sidebar delete: the same `delete` as the CLI, and the notice for the toast.
+pub fn delete_notice(root: &Path, teams: &Path, name: &str, trash: Option<&Path>) -> String {
+    match delete(root, teams, name, trash) {
+        Ok(done) => {
+            let trashed = done.iter().any(|(_, d)| matches!(d, bot::Deleted::Trashed(_)));
+            format!("Team {name} {} (workdirs untouched)", if trashed { "moved to the Trash" } else { "deleted" })
+        }
+        Err(e) => e,
+    }
+}
+
 pub fn run(args: &[String]) -> i32 {
     let Some(root) = bot::default_root() else {
         eprintln!("minimal-terminal team: $HOME is not set");
@@ -462,6 +483,33 @@ mod tests {
         let done = delete(&root, &teams, "h", Some(&trash)).unwrap();
         assert!(done.iter().all(|(_, d)| matches!(d, bot::Deleted::Trashed(_))));
         assert!(trash.join("h-lead").is_dir() && trash.join("h-w1").is_dir());
+    }
+
+    #[test]
+    fn sidebar_create_trims_validates_and_reuses_create() {
+        let (root, teams, wd) = setup("ui-create");
+        assert!(create_from_input(&root, &teams, "  ", &wd).unwrap_err().contains("Enter"));
+        for bad in ["a b", "../x", "-a", &"a".repeat(64)] {
+            assert!(create_from_input(&root, &teams, bad, &wd).is_err(), "{bad}");
+        }
+        assert!(!teams.exists() && std::fs::read_dir(&root).unwrap().next().is_none());
+        let cfg = create_from_input(&root, &teams, " alpha ", &wd).unwrap();
+        assert_eq!((cfg.name.as_str(), cfg.lead.as_str(), cfg.worker.as_str()), ("alpha", "alpha-lead", "alpha-w1"));
+        assert!(root.join("alpha-lead/bot.yaml").is_file() && root.join("alpha-w1/bot.yaml").is_file());
+        assert!(create_from_input(&root, &teams, "alpha", &wd).unwrap_err().contains("already exists"));
+    }
+
+    #[test]
+    fn sidebar_delete_notice_removes_team_and_reports() {
+        let (root, teams, wd) = setup("ui-delete");
+        create(&root, &teams, "beta", None, &wd).unwrap();
+        let wds: Vec<_> = std::fs::read_dir(&wd).unwrap().flatten().map(|e| e.path()).collect();
+        assert_eq!(wds.len(), 2);
+        let msg = delete_notice(&root, &teams, "beta", None);
+        assert!(msg.contains("deleted") && msg.contains("workdirs untouched"), "{msg}");
+        assert!(!root.join("beta-lead").exists() && !root.join("beta-w1").exists() && !teams.join("beta.yaml").exists());
+        assert!(wds.iter().all(|p| p.is_dir()));
+        assert!(delete_notice(&root, &teams, "beta", None).contains("no such team"));
     }
 
     #[test]
