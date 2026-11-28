@@ -17,7 +17,8 @@ use crate::config;
 use gpui_kit::{
     actions, canvas, div, font, point, prelude::*, px, rgb, size, App, Bounds, ClipboardItem,
     Context, ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, UTF16Selection, Focusable, FontFallbacks, FontWeight, Hsla, KeyDownEvent,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Rgba, SharedString, Size, Window,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Rgba, ScrollEvent, SharedString, Size,
+    Window,
 };
 
 actions!(terminal_pane, [SendTab, SendBackTab, CopySelection, PasteClipboard, ClearTerminal]);
@@ -25,6 +26,38 @@ actions!(terminal_pane, [SendTab, SendBackTab, CopySelection, PasteClipboard, Cl
 // Key bindings for these actions are installed by `keymap` (Tab/Shift-Tab are fixed there:
 // gpui-base's `Root` binds them to focus movement, so the deeper "Terminal" context
 // rebinds them to the pane).
+
+/// What a wheel event does, given the terminal's mode.
+#[derive(Debug, PartialEq, Eq)]
+enum WheelAction {
+    /// App enabled mouse reporting: send wheel button events.
+    Report,
+    /// Alt screen without mouse reporting (alternate scroll): send arrow keys.
+    Arrows,
+    /// Scroll our own scrollback.
+    Scrollback,
+}
+
+fn wheel_action(mode: TermMode) -> WheelAction {
+    if mode.intersects(TermMode::MOUSE_MODE) {
+        WheelAction::Report
+    } else if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
+        WheelAction::Arrows
+    } else {
+        WheelAction::Scrollback
+    }
+}
+
+/// Accumulate a pixel delta (positive = towards older output) and return whole lines to scroll.
+fn take_wheel_lines(acc: &mut f32, delta_px: f32, line_px: f32) -> i32 {
+    if line_px <= 0.0 {
+        return 0;
+    }
+    *acc += delta_px / line_px;
+    let whole = acc.trunc();
+    *acc -= whole;
+    whole as i32
+}
 
 const SELECTION_BG: u32 = 0x264f78;
 
@@ -100,6 +133,8 @@ pub struct TerminalPane {
     pub size: (usize, usize), // (cols, rows)
     origin: gpui_kit::Point<Pixels>,
     dragging: bool,
+    /// Fractional lines left over from precise (trackpad) scroll deltas.
+    scroll_acc: f32,
     pub title: Option<String>,
     /// Process id of the shell (for its working directory).
     pid: u32,
@@ -347,6 +382,7 @@ impl TerminalPane {
             size: (cols, rows),
             origin: Default::default(),
             dragging: false,
+            scroll_acc: 0.0,
             title: None,
             pid,
             probe,
@@ -402,7 +438,53 @@ impl TerminalPane {
         let col = (fx.floor() as usize).min(cols.saturating_sub(1));
         let line = (fy.floor() as usize).min(rows.saturating_sub(1));
         let side = if fx.fract() < 0.5 { Side::Left } else { Side::Right };
-        (Point::new(Line(line as i32), Column(col)), side)
+        let offset = self.term.lock().grid().display_offset() as i32;
+        (Point::new(Line(line as i32 - offset), Column(col)), side)
+    }
+
+    /// Mouse wheel / trackpad: scroll the scrollback, or forward to the app when it asked for it.
+    fn on_scroll_wheel(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let dy: f32 = e.delta.pixel_delta(self.line_height).y.into();
+        let lines = take_wheel_lines(&mut self.scroll_acc, dy, self.line_height.into());
+        if lines == 0 {
+            return;
+        }
+        let mode = *self.term.lock().mode();
+        match wheel_action(mode) {
+            WheelAction::Report => {
+                let (p, _) = self.grid_point(e.position);
+                let (col, row) = (p.column.0 + 1, p.line.0.max(0) as usize + 1);
+                let button = if lines > 0 { 64 } else { 65 };
+                let one = if mode.contains(TermMode::SGR_MOUSE) {
+                    format!("\x1b[<{button};{col};{row}M").into_bytes()
+                } else {
+                    let enc = |v: usize| (32 + v).min(255) as u8;
+                    vec![0x1b, b'[', b'M', 32 + button as u8, enc(col), enc(row)]
+                };
+                for _ in 0..lines.unsigned_abs() {
+                    self.write(one.clone());
+                }
+            }
+            WheelAction::Arrows => {
+                let app = mode.contains(TermMode::APP_CURSOR);
+                let seq: &[u8] = match (lines > 0, app) {
+                    (true, false) => b"\x1b[A",
+                    (true, true) => b"\x1bOA",
+                    (false, false) => b"\x1b[B",
+                    (false, true) => b"\x1bOB",
+                };
+                for _ in 0..lines.unsigned_abs() {
+                    self.write(seq);
+                }
+            }
+            WheelAction::Scrollback => {
+                self.term
+                    .lock()
+                    .scroll_display(alacritty_terminal::grid::Scroll::Delta(lines));
+                cx.notify();
+            }
+        }
+        cx.stop_propagation();
     }
 
     fn on_mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -479,6 +561,29 @@ impl TerminalPane {
         }
         let ks = &event.keystroke;
         let m = &ks.modifiers;
+
+        // Shift+PageUp/PageDown / Shift+Home/End: browse the scrollback (not sent to the app).
+        if m.shift && !m.platform && !m.control && !m.alt {
+            let rows = self.term.lock().screen_lines() as i32;
+            let scroll = match ks.key.as_str() {
+                "pageup" => Some(alacritty_terminal::grid::Scroll::Delta((rows - 1).max(1))),
+                "pagedown" => Some(alacritty_terminal::grid::Scroll::Delta(-(rows - 1).max(1))),
+                "home" => Some(alacritty_terminal::grid::Scroll::Top),
+                "end" => Some(alacritty_terminal::grid::Scroll::Bottom),
+                _ => None,
+            };
+            if let Some(sc) = scroll {
+                self.term.lock().scroll_display(sc);
+                cx.notify();
+                cx.stop_propagation();
+                return;
+            }
+        }
+        // Typing returns to the live screen (Cmd shortcuts like copy keep the position).
+        if !m.platform && self.term.lock().grid().display_offset() > 0 {
+            self.term.lock().scroll_display(alacritty_terminal::grid::Scroll::Bottom);
+            cx.notify();
+        }
 
         // macOS line-editing conventions (Terminal.app / iTerm2): Opt+arrows move by word,
         // Opt+Backspace deletes a word, Cmd+Left/Right/Backspace go to line start/end / kill the line.
@@ -808,14 +913,16 @@ impl Render for TerminalPane {
             let grid = term.grid();
             let cursor = grid.cursor.point;
             let selection = term.selection.as_ref().and_then(|s| s.to_range(&term));
-            let show_cursor =
-                term.mode().contains(TermMode::SHOW_CURSOR) && self.focus_handle.is_focused(window);
+            let offset = grid.display_offset() as i32;
+            let show_cursor = offset == 0
+                && term.mode().contains(TermMode::SHOW_CURSOR)
+                && self.focus_handle.is_focused(window);
 
             (0..grid.screen_lines())
                 .map(|line| {
                     let mut cells: Vec<CellIn> = Vec::with_capacity(grid.columns());
                     for col in 0..grid.columns() {
-                        let cell = &grid[Point::new(Line(line as i32), Column(col))];
+                        let cell = &grid[Point::new(Line(line as i32 - offset), Column(col))];
                         let spacer = cell.flags.contains(Flags::WIDE_CHAR_SPACER);
                         let mut fg = resolve(cell.fg, default_fg);
                         let mut bg = resolve(cell.bg, default_bg);
@@ -829,7 +936,7 @@ impl Render for TerminalPane {
                         }
                         if selection
                             .as_ref()
-                            .is_some_and(|r| r.contains(Point::new(Line(line as i32), Column(col))))
+                            .is_some_and(|r| r.contains(Point::new(Line(line as i32 - offset), Column(col))))
                         {
                             bg = SELECTION_BG;
                         }
@@ -886,6 +993,7 @@ impl Render for TerminalPane {
             .on_action(cx.listener(|this, _: &CopySelection, _, cx| this.copy_selection(cx)))
             .on_action(cx.listener(|this, _: &PasteClipboard, _, cx| this.paste(cx)))
             .on_action(cx.listener(|this, _: &ClearTerminal, _, cx| this.clear_terminal(cx)))
+            .on_scroll(cx.listener(Self::on_scroll_wheel))
             .on_mouse_down(gpui_kit::MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(gpui_kit::MouseButton::Left, cx.listener(Self::on_mouse_up))
@@ -1052,5 +1160,36 @@ mod tests {
             if let TermEvent::PtyWrite(s) = e { got.push(s); }
         }
         assert_eq!(got, vec!["\x1b[?0u".to_string()]);
+    }
+}
+
+#[cfg(test)]
+mod scroll_tests {
+    use super::*;
+
+    #[test]
+    fn precise_deltas_accumulate_into_whole_lines() {
+        let mut acc = 0.0;
+        assert_eq!(take_wheel_lines(&mut acc, 6.0, 20.0), 0);
+        assert_eq!(take_wheel_lines(&mut acc, 6.0, 20.0), 0);
+        assert_eq!(take_wheel_lines(&mut acc, 10.0, 20.0), 1);
+        assert_eq!(take_wheel_lines(&mut acc, -50.0, 20.0), -2);
+        assert_eq!(take_wheel_lines(&mut acc, 0.0, 0.0), 0);
+    }
+
+    #[test]
+    fn wheel_goes_to_the_right_place() {
+        assert_eq!(wheel_action(TermMode::empty()), WheelAction::Scrollback);
+        // Alt screen alone (no ALTERNATE_SCROLL flag) keeps own scrollback.
+        assert_eq!(wheel_action(TermMode::ALT_SCREEN), WheelAction::Scrollback);
+        assert_eq!(
+            wheel_action(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL),
+            WheelAction::Arrows
+        );
+        assert_eq!(
+            wheel_action(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL | TermMode::MOUSE_REPORT_CLICK),
+            WheelAction::Report
+        );
+        assert_eq!(wheel_action(TermMode::MOUSE_DRAG), WheelAction::Report);
     }
 }
