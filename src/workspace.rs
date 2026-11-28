@@ -471,6 +471,12 @@ pub struct Workspace {
     bots_stamp: Vec<(String, Option<std::time::SystemTime>, Option<std::time::SystemTime>, Option<std::time::SystemTime>)>,
     /// The pane a sidebar click started per bot, so the next click switches to it while it lives.
     bot_panes: std::collections::HashMap<String, EntityId>,
+    /// Bots whose session list is expanded in the sidebar (not persisted; default collapsed).
+    bot_sessions_open: std::collections::HashSet<String>,
+    /// Sessions read when a bot's list was expanded (bot_sessions::list; capped, refreshed on each expand).
+    bot_sessions: std::collections::HashMap<String, Vec<crate::bot_sessions::Session>>,
+    /// The bot whose row is asking "delete?" (second click confirms).
+    bot_delete_ask: Option<String>,
     tree: filetree::Tree,
     /// `tree.rows()` of the last change (rebuilt lazily; `None` = stale).
     tree_rows: Option<Rc<Vec<Row>>>,
@@ -512,6 +518,9 @@ impl Workspace {
             bots_open: true,
             bots_stamp: Vec::new(),
             bot_panes: Default::default(),
+            bot_sessions_open: Default::default(),
+            bot_sessions: Default::default(),
+            bot_delete_ask: None,
             tree: filetree::Tree::new(PathBuf::from("/"), Self::tree_opts()),
             tree_rows: None,
             tree_focus: cx.focus_handle(),
@@ -2077,7 +2086,48 @@ impl Workspace {
     /// Sidebar click on a bot: switch to its pane if the earlier run is still open, else run it in a new tab
     /// (same command as `bot run <name>`).
     fn run_bot(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(id) = self.bot_panes.get(name).copied() {
+        self.start_bot(name, None, window, cx)
+    }
+
+    /// Expand/collapse a bot's session list; expanding reads it (newest few only).
+    fn toggle_bot_sessions(&mut self, name: &str, cx: &mut Context<Self>) {
+        if !self.bot_sessions_open.remove(name) {
+            self.bot_sessions_open.insert(name.to_string());
+            self.load_bot_sessions(name);
+        }
+        cx.notify();
+    }
+
+    fn load_bot_sessions(&mut self, name: &str) {
+        let list = (|| {
+            let root = crate::bot::default_root()?;
+            let cfg = crate::bot::load(&root, name).ok()?;
+            let projects = crate::bot_sessions::projects_dir()?;
+            Some(crate::bot_sessions::list(&projects, std::path::Path::new(&cfg.workdir), name, crate::bot_sessions::LIST_MAX))
+        })();
+        self.bot_sessions.insert(name.to_string(), list.unwrap_or_default());
+    }
+
+    /// Delete a bot home (to the Trash when possible). Its open pane, if any, is left running.
+    fn delete_bot(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.bot_delete_ask = None;
+        let Some(root) = crate::bot::default_root() else { return };
+        let msg = match crate::bot::delete(&root, name, crate::bot::trash_dir().as_deref()) {
+            Ok(crate::bot::Deleted::Trashed(_)) => format!("Bot {name} moved to the Trash (workdir untouched)"),
+            Ok(crate::bot::Deleted::Removed) => format!("Bot {name} deleted (workdir untouched)"),
+            Err(e) => e,
+        };
+        self.bot_sessions_open.remove(name);
+        self.bot_sessions.remove(name);
+        self.bot_panes.remove(name);
+        self.refresh_bots();
+        self.set_notice(msg, cx);
+    }
+
+    /// `resume` = a session id from the expanded list: always a new tab running `claude --resume <id>`.
+    /// Without it, an earlier sidebar run that is still open is switched to instead.
+    fn start_bot(&mut self, name: &str, resume: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        if let (None, Some(id)) = (resume, self.bot_panes.get(name).copied()) {
             if self.all_panes().iter().any(|p| p.id() == id) {
                 self.reveal_pane(id);
                 self.focus_active(window, cx);
@@ -2096,7 +2146,8 @@ impl Workspace {
             return self.set_notice(format!("Bot {name}: workdir does not exist: {}", cwd.display()), cx);
         }
         let Ok(exe) = std::env::current_exe() else { return self.set_notice("cannot locate the minimal-terminal executable".into(), cx) };
-        let command = crate::bot::run_command(&cfg, &root.join(name), &exe, false);
+        let how = resume.map_or(crate::bot::Resume::New, crate::bot::Resume::Id);
+        let command = crate::bot::run_command(&cfg, &root.join(name), &exe, how);
         let pane = self.new_pane(window, cx, Some(cwd), Some(command));
         self.bot_panes.insert(name.to_string(), pane.entity_id());
         self.new_tab_with(Pane::Term(pane), window, cx);
@@ -2953,12 +3004,21 @@ impl Workspace {
                 })
                 .child("BOTS")
                 .child(div().size(px(20.)).flex().items_center().justify_center().child(if open { "▾" } else { "▸" }));
+            let now = std::time::SystemTime::now();
             let rows = self.bots.iter().enumerate().filter(|_| open).map(|(i, (name, _, icon))| {
                 let run = this.clone();
                 let n = name.clone();
                 let live = self.bot_panes.get(name).is_some_and(|id| self.all_panes().iter().any(|p| p.id() == *id));
-                div()
+                let expanded = self.bot_sessions_open.contains(name);
+                let asking = self.bot_delete_ask.as_deref() == Some(name.as_str());
+                let (tog, ask, yes, no) = (this.clone(), this.clone(), this.clone(), this.clone());
+                let (n_tog, n_ask, n_yes) = (name.clone(), name.clone(), name.clone());
+                let small_btn = |id: u64| {
+                    div().id(ElementId::Integer(id)).flex_none().size(px(16.)).rounded(px(8.)).flex().items_center().justify_center().hover(|h| h.bg(sel_bg))
+                };
+                let row = div()
                     .id(ElementId::Integer(4000 + i as u64))
+                    .group("bot")
                     .w_full()
                     .h(px(28.))
                     .flex_none()
@@ -2980,7 +3040,83 @@ impl Workspace {
                         Some(p) => bot_icon_slot(p, if live { fg } else { fg_dim }).opacity(if live { 1.0 } else { 0.5 }),
                         None => div().flex_none().size(px(GROUP_ICON_PX)).flex().items_center().justify_center().text_size(px(9.)).child(if live { "●" } else { "○" }),
                     })
-                    .child(div().flex_1().min_w(px(0.)).truncate().child(name.clone()))
+                    .child(div().flex_1().min_w(px(0.)).truncate().child(if asking {
+                        format!("削除? {name}{}", if live { " (実行中のペインは閉じない)" } else { "" })
+                    } else {
+                        name.clone()
+                    }))
+                    .when(asking, |d| {
+                        d.child(small_btn(8000 + i as u64).text_color(fg).on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            cx.stop_propagation();
+                            yes.update(cx, |t, cx| t.delete_bot(&n_yes, cx));
+                        }).child("✓"))
+                        .child(small_btn(9000 + i as u64).on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            cx.stop_propagation();
+                            no.update(cx, |t, cx| {
+                                t.bot_delete_ask = None;
+                                cx.notify();
+                            });
+                        }).child("✗"))
+                    })
+                    .when(!asking, |d| {
+                        d.child(small_btn(5000 + i as u64).on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            cx.stop_propagation();
+                            tog.update(cx, |t, cx| t.toggle_bot_sessions(&n_tog, cx));
+                        }).child(if expanded { "▾" } else { "▸" }))
+                        .child(small_btn(6000 + i as u64).invisible().group_hover("bot", |d| d.visible()).on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            cx.stop_propagation();
+                            ask.update(cx, |t, cx| {
+                                t.bot_delete_ask = Some(n_ask.clone());
+                                cx.notify();
+                            });
+                        }).child("×"))
+                    });
+                let mut col = div().flex().flex_col().gap(px(2.)).child(row);
+                if expanded {
+                    let sess_row = |id: ElementId, text: String, click: Box<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>| {
+                        let t = this.clone();
+                        div()
+                            .id(id)
+                            .w_full()
+                            .h(px(22.))
+                            .flex_none()
+                            .pl(px(24.))
+                            .pr(px(8.))
+                            .rounded(px(5.))
+                            .flex()
+                            .items_center()
+                            .text_size(px(11.))
+                            .text_color(fg_dim)
+                            .hover(|h| h.bg(hover))
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                t.update(cx, |t, cx| click(t, window, cx));
+                            })
+                            .child(div().flex_1().min_w(px(0.)).truncate().child(text))
+                    };
+                    if live {
+                        let n = name.clone();
+                        col = col.child(sess_row(
+                            ElementId::Name(format!("bot-live-{i}").into()),
+                            "● 開いているペインへ切替".into(),
+                            Box::new(move |t, w, cx| t.run_bot(&n, w, cx)),
+                        ));
+                    }
+                    let list = self.bot_sessions.get(name).map(Vec::as_slice).unwrap_or(&[]);
+                    if list.is_empty() {
+                        col = col.child(div().h(px(22.)).pl(px(24.)).flex().items_center().text_size(px(11.)).text_color(fg_dim).child("セッションなし"));
+                    }
+                    for (j, s) in list.iter().enumerate() {
+                        let (n, id) = (name.clone(), s.id.clone());
+                        let label = format!("{:>3}  {}", crate::bot_sessions::ago(s.modified, now), if s.summary.is_empty() { &s.id[..s.id.len().min(8)] } else { &s.summary });
+                        col = col.child(sess_row(
+                            ElementId::Name(format!("bot-sess-{i}-{j}").into()),
+                            label,
+                            Box::new(move |t, w, cx| t.start_bot(&n, Some(&id), w, cx)),
+                        ));
+                    }
+                }
+                col
             });
             div().flex().flex_col().gap(px(2.)).child(head).children(rows)
         });

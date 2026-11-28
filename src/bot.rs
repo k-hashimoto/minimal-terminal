@@ -162,6 +162,48 @@ pub fn list(root: &Path) -> Vec<(BotConfig, String)> {
     v
 }
 
+/// Where `delete` put the bot home.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Deleted {
+    Trashed(PathBuf),
+    Removed,
+}
+
+/// `~/.Trash` on macOS (where a move is as good as Finder's delete, minus "Put Back"), nowhere else.
+pub fn trash_dir() -> Option<PathBuf> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let t = PathBuf::from(std::env::var_os("HOME")?).join(".Trash");
+    t.is_dir().then_some(t)
+}
+
+/// Delete the bot home `<root>/<name>` and nothing else (the workdir is never touched): moved into `trash`
+/// when given and possible, otherwise removed for good. The name is validated (no path traversal) and the
+/// target must be a real directory (not a symlink) holding a `bot.yaml`.
+pub fn delete(root: &Path, name: &str, trash: Option<&Path>) -> Result<Deleted, String> {
+    validate_name(name)?;
+    let home = root.join(name);
+    let meta = std::fs::symlink_metadata(&home).map_err(|_| format!("no such bot `{name}`"))?;
+    if !meta.is_dir() || !home.join("bot.yaml").is_file() {
+        return Err(format!("{} is not a bot home (no bot.yaml); not deleting", home.display()));
+    }
+    if let Some(t) = trash {
+        for n in 0..100 {
+            let dest = t.join(if n == 0 { name.to_string() } else { format!("{name} {n}") });
+            if dest.symlink_metadata().is_ok() {
+                continue;
+            }
+            if std::fs::rename(&home, &dest).is_ok() {
+                return Ok(Deleted::Trashed(dest));
+            }
+            break; // e.g. another volume: fall back to removing
+        }
+    }
+    std::fs::remove_dir_all(&home).map_err(|e| format!("cannot delete {}: {e}", home.display()))?;
+    Ok(Deleted::Removed)
+}
+
 /// Image shown for the bot in the sidebar: the first of `icon.{svg,png,jpg,jpeg,webp}` in the bot home.
 pub fn icon_path(home: &Path) -> Option<PathBuf> {
     ["svg", "png", "jpg", "jpeg", "webp"].iter().map(|e| home.join(format!("icon.{e}"))).find(|p| p.is_file())
@@ -229,10 +271,24 @@ pub fn settings_json(exe: &Path, home: &Path) -> String {
     .to_string()
 }
 
+/// Which earlier conversation `run_command` picks up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Resume<'a> {
+    New,
+    /// `--continue`: the latest conversation of the workdir.
+    Last,
+    /// `--resume <id>`: one of the bot's sessions (see bot_sessions).
+    Id(&'a str),
+}
+
 /// Command line typed into the new pane's shell (cwd = workdir). `exe` is this binary (hook runner).
-pub fn run_command(cfg: &BotConfig, home: &Path, exe: &Path, resume: bool) -> String {
+/// Every run is named `mt-bot-<name>` (`--name`), which is how the bot's sessions are told apart from other
+/// sessions in the same workdir (bot_sessions).
+pub fn run_command(cfg: &BotConfig, home: &Path, exe: &Path, resume: Resume) -> String {
     let mut parts = vec![
         "claude".to_string(),
+        "--name".into(),
+        shell_quote(&crate::bot_sessions::session_name(&cfg.name)),
         "--append-system-prompt".into(),
         shell_quote(&intro(&cfg.name, home)),
         "--settings".into(),
@@ -245,8 +301,10 @@ pub fn run_command(cfg: &BotConfig, home: &Path, exe: &Path, resume: bool) -> St
         parts.extend(["--permission-mode".into(), shell_quote(m)]);
     }
     parts.extend(cfg.claude.extra_args.iter().map(|a| shell_quote(a)));
-    if resume {
-        parts.push("--continue".into());
+    match resume {
+        Resume::New => {}
+        Resume::Last => parts.push("--continue".into()),
+        Resume::Id(id) => parts.extend(["--resume".into(), shell_quote(id)]),
     }
     parts.join(" ")
 }
@@ -283,6 +341,40 @@ mod tests {
     }
 
     #[test]
+    fn delete_removes_only_the_bot_home() {
+        let root = tmp("del");
+        let wd = tmp("del-wd");
+        std::fs::write(wd.join("keep.txt"), "x").unwrap();
+        let trash = tmp("del-trash");
+        create(&root, "a", &wd).unwrap();
+        create(&root, "b", &wd).unwrap();
+        create(&root, "c", &wd).unwrap();
+        // invalid / traversing / missing names are rejected and nothing is touched
+        for bad in ["..", "../x", "a/b", "", "-a", "nope"] {
+            assert!(delete(&root, bad, Some(&trash)).is_err(), "{bad}");
+        }
+        assert!(root.join("a").is_dir());
+        // trashed: moved, contents intact; the name in the trash is made unique
+        std::fs::create_dir_all(trash.join("a")).unwrap();
+        let Deleted::Trashed(dest) = delete(&root, "a", Some(&trash)).unwrap() else { panic!() };
+        assert_eq!(dest, trash.join("a 1"));
+        assert!(dest.join("bot.yaml").is_file() && !root.join("a").exists());
+        // no trash: removed
+        assert_eq!(delete(&root, "b", None).unwrap(), Deleted::Removed);
+        assert!(!root.join("b").exists() && root.join("c").is_dir());
+        // workdir untouched; list / stamp see the deletion
+        assert!(wd.join("keep.txt").is_file());
+        assert_eq!(list(&root).len(), 1);
+        // a dir without bot.yaml (or a symlink) is not a bot home
+        std::fs::create_dir_all(root.join("plain")).unwrap();
+        assert!(delete(&root, "plain", None).is_err() && root.join("plain").is_dir());
+        std::os::unix::fs::symlink(&wd, root.join("link")).unwrap();
+        assert!(delete(&root, "link", None).is_err() && wd.join("keep.txt").is_file());
+        for d in [root, wd, trash] {
+            std::fs::remove_dir_all(d).unwrap();
+        }
+    }
+
     fn icon_is_found_by_file_name() {
         let root = tmp("icon");
         assert_eq!(icon_path(&root), None);
@@ -382,7 +474,7 @@ mod tests {
         assert_eq!(e["hooks"][0]["type"], "command");
         assert_eq!(e["hooks"][0]["command"], r"'/app/Mini Terminal/it'\''s' bot context --home '/h/my bot'");
         // the whole --settings argument survives one level of shell quoting
-        assert!(run_command(&BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default() }, home, exe, false)
+        assert!(run_command(&BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default() }, home, exe, Resume::New)
             .contains(&shell_quote(&settings_json(exe, home))));
 
         let d = tmp("ctx");
@@ -400,13 +492,16 @@ mod tests {
         let mut cfg = BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default() };
         let home = Path::new("/h/b");
         let exe = Path::new("/app/Mini Terminal/minimal-terminal");
-        let c = run_command(&cfg, home, exe, false);
-        assert!(c.starts_with("claude --append-system-prompt '"));
+        let c = run_command(&cfg, home, exe, Resume::New);
+        assert!(c.starts_with("claude --name 'mt-bot-b' --append-system-prompt '"));
         assert!(c.contains("/h/b/SOUL.md") && c.contains("/h/b/memory/") && !c.contains("--continue"));
         assert!(c.contains(" --settings '") && c.contains("SessionStart") && c.contains("bot context --home"));
         cfg.claude = ClaudeOpts { model: Some("opus".into()), permission_mode: None, extra_args: vec!["--verbose".into()] };
-        let c = run_command(&cfg, home, exe, true);
+        let c = run_command(&cfg, home, exe, Resume::Last);
         assert!(c.contains(" --model 'opus'") && c.contains(" '--verbose'") && c.ends_with(" --continue"));
+        assert!(c.contains(" --name 'mt-bot-b' "));
+        let c = run_command(&cfg, home, exe, Resume::Id("abc-1"));
+        assert!(c.ends_with(" --resume 'abc-1'") && !c.contains("--continue"));
         assert_eq!(shell_quote("it's"), r"'it'\''s'");
     }
 }

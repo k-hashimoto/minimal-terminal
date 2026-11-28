@@ -1,6 +1,7 @@
 mod agent_icons;
 mod bot;
 mod bot_cli;
+mod bot_sessions;
 mod buffer;
 mod claude_skill;
 mod cli;

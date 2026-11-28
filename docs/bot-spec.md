@@ -24,20 +24,24 @@ Orca の bot を参考に、「設定済みの Claude Code セッションを一
 
 ```
 minimal-terminal bot create [NAME] [--workdir DIR]
-minimal-terminal bot run <name> [--continue]
+minimal-terminal bot run <name> [--continue | --resume ID]
 minimal-terminal bot list
+minimal-terminal bot sessions <name>
+minimal-terminal bot delete <name> [--yes]
 ```
 
 - `create`: NAME、続けて workdir を対話入力 (引数で省略可)。workdir は `~` 展開し、存在するディレクトリのみ許可して絶対パスで保存。ファイル生成後、新規ペインのエディタで `SOUL.md` を開く。
 - `run`: workdir を cwd とする新規ペインで下記を実行 (IPC op `term`)。`--continue` は `claude --continue` を付け前回会話を再開する。
   ```
-  claude --append-system-prompt '<導入文>' --settings '<SessionStart フックの JSON>' [--model M] [--permission-mode P] [extra_args...] [--continue]
+  claude --name 'mt-bot-<name>' --append-system-prompt '<導入文>' --settings '<SessionStart フックの JSON>' [--model M] [--permission-mode P] [extra_args...] [--continue | --resume <id>]
   ```
   導入文は run のたびに生成する短い文: 「あなたは bot <name>。home は <絶対パス>。SOUL.md と MEMORY.md は SessionStart フックで注入される (されていなければ自分で読む)。memory は <home>/memory/ に絶対パスで書く」。
   - **SOUL.md / MEMORY.md の注入**: `--settings` で SessionStart フック (matcher `startup|resume|clear|compact`) を渡す。フックのコマンドは `'<minimal-terminal の絶対パス>' bot context --home '<bot home>'` (各パスはシングルクォート)。`bot context` が SOUL.md → MEMORY.md の順に見出し付きで標準出力し、claude はこの標準出力を会話のコンテキストに追加する。起動・resume・`/clear`・`/compact` のたびに発火するので、会話が空になった後も役割と記憶が戻る。毎回ファイルを読むため常に最新で、固定コピーは持たない。空・欠落のファイルは出力しない。
   - `--settings` はユーザー/プロジェクトの settings・hooks を上書きせず、フックは併用される。
   - 「最初に読む」を導入文に置かない理由: 導入文 (システムプロンプト) は残るが、指示としての「最初のターンに読む」は `/clear`・`/compact` 後に実行されないため。
 - `context --home DIR`: 上記フックが呼ぶ内部用。bot home の SOUL.md と MEMORY.md を見出し付きで標準出力する (アプリ外でも可)。
+- `sessions <name>`: その bot の過去セッション (id・経過時間・要約) を新しい順に最大10件表示 (アプリ外でも可)。`run --resume <id>` で再開する。
+- `delete <name> [--yes]`: bot home を削除する。確認 (y/N、`--yes` で省略)。詳細は「削除」節。
 - `list`: 名前・workdir・SOUL.md の最初の非空行を表示 (アプリ外でも可)。
 
 ## サイドバー連携 (段階2)
@@ -50,6 +54,25 @@ Groups 表示のグループ一覧の下に折りたたみ可能な `BOTS <件�
 - アイコン: bot の home に `icon.svg` / `icon.png` / `icon.jpg` / `icon.jpeg` / `icon.webp` (この順で最初に見つかったもの) があればそれを使う。無ければアプリ内蔵の `assets/icons/bots/*.svg` から bot 名で決まる1つを割り当てる (名前の FNV-1a ハッシュ → 添字。ランダムに見えるが、再起動しても同じ bot は同じアイコン。保存はしない)。内蔵アイコンは `build.rs` が `assets/icons/bots/` の SVG を全部埋め込むので、追加は SVG を置くだけでよい (`viewBox="0 0 24 24"`、`currentColor` の単色)。行頭の ○/● の代わりに表示し、実行中は通常の濃さ、停止中は半透明。SVG は文字色で塗られる。内蔵が 0 個で `icon.*` も無い bot だけ従来どおり ○/●。ファイル名の割当は内蔵の追加・削除で変わりうる。`icon.*` を同名で差し替えただけだと反映は次の更新契機 (セクションを開き直す等)。
 - 実行中の `claude` は既存のグループアイコン (`ui.show_group_icons`) でそのまま分かる。追加実装なし。
 - 設定: `ui.show_bots` (既定 `true`、即時反映)。
+
+### 削除
+
+- CLI `bot delete <name>` / サイドバーの行にホバーで出る `×` (押すと行が「削除? ✓ ✗」に変わり、`✓` で実行)。
+- 消すのは bot home (`~/.minimal-terminal/bots/<name>/` または `$MINIMAL_TERMINAL_BOTS_DIR` 配下) だけ。**workdir には一切触れない**。名前は create と同じ規則で検証し (`..`・`/` 等はパストラバーサルとして拒否)、対象は実ディレクトリ (シンボリックリンク不可) かつ `bot.yaml` を持つものに限る。
+- macOS では `~/.Trash/<name>` (重複時は `<name> 1` …) へ移動する (Finder の「戻す」は使えないが中身はそのまま)。移動できない場合 (他ボリューム等)・macOS 以外のみ完全削除。確認文言に「Trash へ移動 / 完全削除」を出す。
+- その bot のペインが開いていても**閉じない** (警告のみ: 行に「実行中のペインは閉じない」と出る)。ペインの claude は SOUL/MEMORY フックが空出力になるだけで動き続ける。サイドバーの紐づけ (●/○) は削除時に外れる。
+- 一覧は削除直後に更新され、外部から消した場合も既存の stamp 監視で反映される (0 件になれば BOTS セクションが消える)。
+
+### 紐づくセッション
+
+「セッション」は次の2つ:
+
+- (a) **開いているペイン**: サイドバーから起動して、まだ開いているペイン。行頭 `●`/`○` と、行クリックでの切替 (既存)。展開した一覧の先頭にも「開いているペインへ切替」を出す。`bot run` を端末から打ったものは追跡しない。
+- (b) **過去の Claude セッション** (再開できるもの)。Claude は会話を cwd 単位で `~/.claude/projects/<cwd をハイフン化>/<session-id>.jsonl` (`$CLAUDE_CONFIG_DIR` があればその下) に保存するので、同じ workdir の他セッションと混ざる。区別のため `bot run` / サイドバー起動は常に `claude --name mt-bot-<name>` を付ける。claude は jsonl の先頭に `custom-title` / `agent-name` 行 (その名前) を書くので、**名前が `mt-bot-<name>` のセッション = その bot のセッション**とする。bot 側に記録は持たない (`--session-id` の管理が不要)。
+  - 判定の限界: セッション内で `/rename` すると bot のセッションから外れる。`--name` 導入前に作られたセッション、`--name` 無しで手動起動した claude は含まれない。claude の jsonl 形式が変われば拾えなくなる (その場合は「セッションなし」になるだけで run には影響しない)。
+  - 要約: `ai-title` (あれば最後のもの)、なければ最初のユーザー発話 (system-reminder 等の `<` 始まりは除く)。80 文字・1 行。
+  - 負荷対策: 展開/`bot sessions` 実行時のみ読む。cwd ディレクトリの jsonl を更新が新しい順に最大 40 ファイル調べ、各ファイルは先頭 64KB と末尾 32KB だけ読み、最大 10 件返す。
+- サイドバー: 各 bot 行の `▸`/`▾` で一覧を開閉 (既定は閉。状態は保存しない)。展開時に読み込む。各行は「経過時間 要約」で、クリックすると新規タブで `claude --resume <id>` (導入文・フック・`--name` は通常の run と同じ)。
 
 ### startup.yaml からの自動起動
 
