@@ -2177,8 +2177,8 @@ impl Workspace {
             Err(e) => return self.set_notice(e, cx),
         };
         let cwd = PathBuf::from(&cfg.workdir);
-        if !cwd.is_dir() {
-            return self.set_notice(format!("Bot {name}: workdir does not exist: {}", cwd.display()), cx);
+        if let Err(e) = crate::bot::ensure_workdir(&cwd) {
+            return self.set_notice(format!("Bot {name}: {e}"), cx);
         }
         let Ok(exe) = std::env::current_exe() else { return self.set_notice("cannot locate the minimal-terminal executable".into(), cx) };
         let live: Vec<EntityId> = self.all_panes().iter().map(|p| p.id()).collect();

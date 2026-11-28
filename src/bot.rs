@@ -122,7 +122,7 @@ pub const SAMPLES_MARKER: &str = ".samples-seeded";
 const SOUL_PDM: &str = "\
 # mt-pdm (プロダクトマネージャー)
 
-サンプル bot。自由に書き換えてよい。作業ディレクトリ (workdir) は bot.yaml の `workdir` で変更できる (初期値は HOME)。
+サンプル bot。自由に書き換えてよい。作業ディレクトリ (workdir) は bot.yaml の `workdir` で変更できる (初期値は /tmp/minimal-terminal/bots/ 配下の専用ディレクトリ。/tmp は消えることがあるが、bot 起動時に自動で作り直される)。
 
 ## 役割
 - ユーザーの要望を聞き、要件・背景・受け入れ条件を整理する。
@@ -133,7 +133,7 @@ const SOUL_PDM: &str = "\
 const SOUL_DEV: &str = "\
 # mt-dev (開発者)
 
-サンプル bot。自由に書き換えてよい。作業ディレクトリ (workdir) は bot.yaml の `workdir` で変更できる (初期値は HOME)。
+サンプル bot。自由に書き換えてよい。作業ディレクトリ (workdir) は bot.yaml の `workdir` で変更できる (初期値は /tmp/minimal-terminal/bots/ 配下の専用ディレクトリ。/tmp は消えることがあるが、bot 起動時に自動で作り直される)。
 
 ## 役割
 - 依頼された issue を実装し、テストを書いて、PR を作成する。
@@ -154,9 +154,49 @@ peers:
     description: プロダクトマネージャー。要件・仕様の確認、issue 作成、優先度付けを担当
 ";
 
+/// Base of the sample bots' workdirs (`<base>/<random>`). Only directories below it are re-created on launch.
+pub const SAMPLE_WORKDIR_BASE: &str = "/tmp/minimal-terminal/bots";
+
+/// 8 lowercase alphanumerics, different per call (std hasher keys + time + pid + counter; no extra crate).
+fn random_suffix() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
+    h.write_u32(std::process::id());
+    h.write_u64(N.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    let mut x = h.finish();
+    (0..8)
+        .map(|_| {
+            let c = b"abcdefghijklmnopqrstuvwxyz0123456789"[(x % 36) as usize] as char;
+            x /= 36;
+            c
+        })
+        .collect()
+}
+
+/// Make sure a bot's workdir exists before launching. A missing directory under [`SAMPLE_WORKDIR_BASE`]
+/// (lost to a reboot / tmp cleanup) is re-created; any other missing workdir is an error as before.
+pub fn ensure_workdir(workdir: &Path) -> Result<(), String> {
+    ensure_workdir_under(workdir, Path::new(SAMPLE_WORKDIR_BASE))
+}
+
+pub fn ensure_workdir_under(workdir: &Path, base: &Path) -> Result<(), String> {
+    if workdir.is_dir() {
+        return Ok(());
+    }
+    use std::path::Component;
+    let inside = workdir.starts_with(base) && workdir != base && !workdir.components().any(|c| matches!(c, Component::ParentDir));
+    if workdir.exists() || !inside {
+        return Err(format!("workdir does not exist: {}", workdir.display()));
+    }
+    std::fs::create_dir_all(workdir).map_err(|e| format!("cannot re-create workdir {}: {e}", workdir.display()))
+}
+
 /// First-run sample bots `mt-pdm` / `mt-dev` (messaging pre-wired). Does nothing if the marker exists.
-/// Never overwrites: a bot whose directory already exists is skipped (and left untouched). Returns the names created.
-pub fn seed_samples(root: &Path, workdir: &Path) -> Result<Vec<String>, String> {
+/// Each bot gets its own workdir `<workdir_base>/<random>` (created here). Never overwrites: a bot whose
+/// directory already exists is skipped (and left untouched). Returns the names created.
+pub fn seed_samples(root: &Path, workdir_base: &Path) -> Result<Vec<String>, String> {
     let marker = root.join(SAMPLES_MARKER);
     if marker.exists() {
         return Ok(Vec::new());
@@ -167,7 +207,9 @@ pub fn seed_samples(root: &Path, workdir: &Path) -> Result<Vec<String>, String> 
         if root.join(name).exists() {
             continue;
         }
-        let home = create(root, name, workdir)?;
+        let workdir = workdir_base.join(random_suffix());
+        std::fs::create_dir_all(&workdir).map_err(|e| format!("cannot create {}: {e}", workdir.display()))?;
+        let home = create(root, name, &workdir)?;
         let io = |e: std::io::Error| format!("cannot write {}: {e}", home.display());
         std::fs::write(home.join("SOUL.md"), soul).map_err(io)?;
         std::fs::write(home.join("peers.yaml"), peers).map_err(io)?;
@@ -177,11 +219,11 @@ pub fn seed_samples(root: &Path, workdir: &Path) -> Result<Vec<String>, String> 
     Ok(made)
 }
 
-/// App start: seed the samples in the background (workdir = `$HOME`). Failures only warn.
+/// App start: seed the samples in the background (workdirs below [`SAMPLE_WORKDIR_BASE`]). Failures only warn.
 pub fn spawn_seed_samples() {
-    let (Some(root), Some(home)) = (default_root(), std::env::var_os("HOME").map(PathBuf::from)) else { return };
+    let Some(root) = default_root() else { return };
     let _ = std::thread::Builder::new().name("seed-bots".into()).spawn(move || {
-        if let Err(e) = seed_samples(&root, &home) {
+        if let Err(e) = seed_samples(&root, Path::new(SAMPLE_WORKDIR_BASE)) {
             eprintln!("minimal-terminal: bots: cannot seed sample bots: {e}");
         }
     });
@@ -902,7 +944,16 @@ mod tests {
             }
             assert!(h.join("memory/journal").is_dir());
             assert!(!std::fs::read_to_string(h.join("SOUL.md")).unwrap().trim().is_empty());
-            assert_eq!(load(&root, n).unwrap().workdir, wd.to_string_lossy());
+            assert!(!std::fs::read_to_string(h.join("SOUL.md")).unwrap().contains("初期値は HOME"));
+        }
+        let (a, b) = (load(&root, "mt-pdm").unwrap().workdir, load(&root, "mt-dev").unwrap().workdir);
+        assert_ne!(a, b);
+        for w in [&a, &b] {
+            let w = Path::new(w);
+            assert!(w.is_dir());
+            assert_eq!(w.parent().unwrap(), wd);
+            let n = w.file_name().unwrap().to_string_lossy();
+            assert!(n.len() == 8 && n.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()), "{n}");
         }
         let p = load_peers(&root.join("mt-pdm")).unwrap();
         assert_eq!(p.len(), 1);
@@ -916,6 +967,30 @@ mod tests {
         assert!(!root.join("mt-dev").exists());
         std::fs::remove_dir_all(&root).unwrap();
         std::fs::remove_dir_all(&wd).unwrap();
+    }
+
+    #[test]
+    fn ensure_workdir_recreates_only_below_base() {
+        let base = tmp("ensure");
+        let gone = base.join("abc12345");
+        assert!(!gone.exists());
+        ensure_workdir_under(&gone, &base).unwrap();
+        assert!(gone.is_dir());
+        ensure_workdir_under(&gone, &base).unwrap(); // already there
+        // outside the base, the base itself, and `..` escapes stay errors
+        let other = tmp("ensure-other").join("x");
+        assert!(ensure_workdir_under(&other, &base).is_err() && !other.exists());
+        std::fs::remove_dir_all(&base).unwrap();
+        assert!(ensure_workdir_under(&base, &base).is_err());
+        let esc = base.join("../mt-escape-x");
+        assert!(ensure_workdir_under(&esc, &base).is_err());
+        // a regular file is not re-created over
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(base.join("f"), "").unwrap();
+        assert!(ensure_workdir_under(&base.join("f"), &base).is_err());
+        // the real base is honoured by the public wrapper
+        assert!(ensure_workdir(Path::new("/nonexistent-mt/x")).is_err());
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

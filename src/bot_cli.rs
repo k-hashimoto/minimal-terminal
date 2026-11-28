@@ -152,9 +152,7 @@ fn run_cmd(root: &Path, args: &[String]) -> Result<(), String> {
     }
     let cfg = bot::load(root, &name)?;
     let workdir = PathBuf::from(&cfg.workdir);
-    if !workdir.is_dir() {
-        return Err(format!("workdir does not exist: {} (edit {})", workdir.display(), root.join(&name).join("bot.yaml").display()));
-    }
+    bot::ensure_workdir(&workdir).map_err(|e| format!("{e} (edit {})", root.join(&name).join("bot.yaml").display()))?;
     let home = root.join(&name);
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let resume = match (&resume_id, resume_last) {

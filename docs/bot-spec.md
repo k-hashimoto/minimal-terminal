@@ -49,10 +49,11 @@ minimal-terminal bot delete <name> [--yes]
 アプリの初回起動時に、サンプル bot `mt-pdm` (プロダクトマネージャー: 要件整理・issue 作成・優先度付け。実装は mt-dev に依頼) と `mt-dev` (開発者: 実装・テスト・PR 作成。仕様は mt-pdm に質問) をバックグラウンドで配置する。
 
 - 構成は `bot create` と同じ。`SOUL.md` に役割を日本語で書き、`peers.yaml` で mt-pdm→mt-dev (alias `開発者`, `dev`) / mt-dev→mt-pdm (alias `PM`, `プロダクトマネージャー`, `pdm`) を description 付きで登録済み。すぐ `bot send` で送り合える (`claude` が PATH に必要)。
-- workdir は既定で `$HOME`。サンプルなので `bot.yaml` の `workdir` や `SOUL.md` は自由に編集してよい。
+- workdir は bot ごとに別々の `/tmp/minimal-terminal/bots/<8 桁の英数字小文字>` (配置時に作成し `bot.yaml` に書く。乱数は標準ライブラリのハッシュキー+時刻+PID+カウンタで生成し、依存は増やさない)。サンプルなので `bot.yaml` の `workdir` や `SOUL.md` は自由に編集してよい。
 - 配置は **1 回きり**: bots ルートに空のマーカー `.samples-seeded` を作る。マーカーがあれば何もしないので、ユーザーが bot を削除しても復活しない。再配置したいときはマーカーを消す。
 - **既存は上書きしない**: 同名のディレクトリがあればその bot は飛ばす (中身も触らない)。他の bot があっても、同名がなければ追加する。
-- ルートは `$MINIMAL_TERMINAL_BOTS_DIR` に従う。失敗は stderr の警告のみ。
+- ルートは `$MINIMAL_TERMINAL_BOTS_DIR` に従う (workdir の置き場 `/tmp/minimal-terminal/bots` は固定。テストでは `seed_samples` の引数で差し替える)。失敗は stderr の警告のみ。
+- **workdir が消えたとき**: `/tmp` は再起動やクリーンアップで消えうる。`bot run` とサイドバー起動は、workdir が無ければ従来エラーだが、`/tmp/minimal-terminal/bots/` 配下 (`..` を含まない絶対パス) の場合に限り `create_dir_all` で再作成して続行する (`bot::ensure_workdir`)。理由: サンプル bot が再起動後に毎回エラーになるのは不便で、再作成しても失うものが無い (中身は元々使い捨ての置き場)。それ以外のパス (ユーザーが指定した workdir) はタイプミスや外付けディスクの未接続を黙って作ってしまわないよう、従来どおりエラーにする。会話履歴は cwd 単位なので、消えた workdir の過去セッションは残らない場合がある。
 
 ## サイドバー連携 (段階2)
 
