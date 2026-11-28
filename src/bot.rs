@@ -84,7 +84,7 @@ const AGENTS_MD: &str = "\
 
 You are {name}, a Claude Code bot. This folder is your home.
 
-- SOUL.md says who you are and how you work. Change it only when your owner asks.
+- ROLE.md says who you are and how you work. Change it only when your owner asks.
 - MEMORY.md is your memory index: one line per fact, each dated (YYYY-MM-DD). Never store secrets (tokens, passwords, keys).
 - Details go in memory/<topic>.md; keep the MEMORY.md line short and point to it.
 - When you finish a piece of work, add one dated line to memory/journal/YYYY-MM-DD.md.
@@ -115,7 +115,7 @@ pub fn create_with(root: &Path, name: &str, workdir: &Path, claude: ClaudeOpts) 
     std::fs::write(home.join("bot.yaml"), yaml).map_err(io)?;
     std::fs::write(home.join("CLAUDE.md"), "@AGENTS.md\n").map_err(io)?;
     std::fs::write(home.join("AGENTS.md"), AGENTS_MD.replace("{name}", name)).map_err(io)?;
-    std::fs::write(home.join("SOUL.md"), "").map_err(io)?;
+    std::fs::write(home.join("ROLE.md"), "").map_err(io)?;
     std::fs::write(home.join("MEMORY.md"), MEMORY_MD).map_err(io)?;
     std::fs::write(home.join("memory/journal/.gitkeep"), "").map_err(io)?;
     Ok(home)
@@ -124,7 +124,7 @@ pub fn create_with(root: &Path, name: &str, workdir: &Path, claude: ClaudeOpts) 
 /// Marker in the bots root: sample bots were seeded once; never seed again (even if the user deleted them).
 pub const SAMPLES_MARKER: &str = ".samples-seeded";
 
-const SOUL_PDM: &str = "\
+const ROLE_PDM: &str = "\
 # mt-pdm (プロダクトマネージャー)
 
 サンプル bot。自由に書き換えてよい。作業ディレクトリ (workdir) は bot.yaml の `workdir` で変更できる (初期値は /tmp/minimal-terminal/bots/ 配下の専用ディレクトリ。/tmp は消えることがあるが、bot 起動時に自動で作り直される)。
@@ -135,7 +135,7 @@ const SOUL_PDM: &str = "\
 - 実装はしない。実装は mt-dev に依頼する: `minimal-terminal bot send --from mt-pdm mt-dev '<依頼内容>'`
 ";
 
-const SOUL_DEV: &str = "\
+const ROLE_DEV: &str = "\
 # mt-dev (開発者)
 
 サンプル bot。自由に書き換えてよい。作業ディレクトリ (workdir) は bot.yaml の `workdir` で変更できる (初期値は /tmp/minimal-terminal/bots/ 配下の専用ディレクトリ。/tmp は消えることがあるが、bot 起動時に自動で作り直される)。
@@ -208,7 +208,7 @@ pub fn seed_samples(root: &Path, workdir_base: &Path) -> Result<Vec<String>, Str
     }
     std::fs::create_dir_all(root).map_err(|e| format!("cannot create {}: {e}", root.display()))?;
     let mut made = Vec::new();
-    for (name, soul, peers) in [("mt-pdm", SOUL_PDM, PEERS_PDM), ("mt-dev", SOUL_DEV, PEERS_DEV)] {
+    for (name, role, peers) in [("mt-pdm", ROLE_PDM, PEERS_PDM), ("mt-dev", ROLE_DEV, PEERS_DEV)] {
         if root.join(name).exists() {
             continue;
         }
@@ -216,7 +216,7 @@ pub fn seed_samples(root: &Path, workdir_base: &Path) -> Result<Vec<String>, Str
         std::fs::create_dir_all(&workdir).map_err(|e| format!("cannot create {}: {e}", workdir.display()))?;
         let home = create(root, name, &workdir)?;
         let io = |e: std::io::Error| format!("cannot write {}: {e}", home.display());
-        std::fs::write(home.join("SOUL.md"), soul).map_err(io)?;
+        std::fs::write(home.join("ROLE.md"), role).map_err(io)?;
         std::fs::write(home.join("peers.yaml"), peers).map_err(io)?;
         made.push(name.to_string());
     }
@@ -245,7 +245,7 @@ pub fn load(root: &Path, name: &str) -> Result<BotConfig, String> {
     Ok(cfg)
 }
 
-/// Cheap change signature of the bots dir (names + mtimes of the dir, `bot.yaml`, `SOUL.md`), so a poller
+/// Cheap change signature of the bots dir (names + mtimes of the dir, `bot.yaml`, `ROLE.md`), so a poller
 /// can tell when the list needs re-reading without parsing anything.
 pub fn stamp(root: &Path) -> Vec<(String, Option<std::time::SystemTime>, Option<std::time::SystemTime>, Option<std::time::SystemTime>)> {
     let mt = |p: PathBuf| std::fs::metadata(p).ok()?.modified().ok();
@@ -255,14 +255,14 @@ pub fn stamp(root: &Path) -> Vec<(String, Option<std::time::SystemTime>, Option<
         .flatten()
         .map(|e| {
             let p = e.path();
-            (e.file_name().to_string_lossy().into_owned(), mt(p.clone()), mt(p.join("bot.yaml")), mt(p.join("SOUL.md")))
+            (e.file_name().to_string_lossy().into_owned(), mt(p.clone()), mt(p.join("bot.yaml")), mt(p.join("ROLE.md")))
         })
         .collect();
     v.sort_by(|a, b| a.0.cmp(&b.0));
     v
 }
 
-/// All readable bots, sorted by name, with the first non-empty line of SOUL.md.
+/// All readable bots, sorted by name, with the first non-empty line of ROLE.md.
 pub fn list(root: &Path) -> Vec<(BotConfig, String)> {
     let mut v: Vec<(BotConfig, String)> = std::fs::read_dir(root)
         .into_iter()
@@ -271,8 +271,8 @@ pub fn list(root: &Path) -> Vec<(BotConfig, String)> {
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
             let cfg = load(root, &name).ok()?;
-            let soul = std::fs::read_to_string(e.path().join("SOUL.md")).unwrap_or_default();
-            let first = soul.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_string();
+            let role = std::fs::read_to_string(e.path().join("ROLE.md")).unwrap_or_default();
+            let first = role.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_string();
             Some((cfg, first))
         })
         .collect();
@@ -370,19 +370,19 @@ pub fn pick_normal_group(is_bot: &[bool], cur: usize, last_normal: Option<usize>
 }
 
 /// Short, regenerated at every run; the files stay the source of truth.
-/// AGENTS.md / SOUL.md / MEMORY.md arrive through the SessionStart hook (`settings_json`), not from this text.
+/// AGENTS.md / ROLE.md / MEMORY.md arrive through the SessionStart hook (`settings_json`), not from this text.
 pub fn intro(name: &str, home: &Path) -> String {
     let h = home.display();
     format!(
-        "あなたは bot {name}。home は {h}。{h}/AGENTS.md(規則)・{h}/SOUL.md・{h}/MEMORY.md の内容は SessionStart フックで会話の冒頭に注入される(注入されていなければ自分で読む)。memory は {h}/memory/ に絶対パスで書く。"
+        "あなたは bot {name}。home は {h}。{h}/AGENTS.md(規則)・{h}/ROLE.md・{h}/MEMORY.md の内容は SessionStart フックで会話の冒頭に注入される(注入されていなければ自分で読む)。memory は {h}/memory/ に絶対パスで書く。"
     )
 }
 
-/// AGENTS.md (rules), SOUL.md (role), then MEMORY.md (memory) of the bot home, each under a heading. Read at call time (latest content);
+/// AGENTS.md (rules), ROLE.md (role), then MEMORY.md (memory) of the bot home, each under a heading. Read at call time (latest content);
 /// a missing or empty file is skipped. Printed by `bot context` for the SessionStart hook.
 pub fn context(home: &Path) -> String {
     let mut out = String::new();
-    for f in ["AGENTS.md", "SOUL.md", "MEMORY.md"] {
+    for f in ["AGENTS.md", "ROLE.md", "MEMORY.md"] {
         let text = std::fs::read_to_string(home.join(f)).unwrap_or_default();
         if text.trim().is_empty() {
             continue;
@@ -981,7 +981,7 @@ mod tests {
     }
 
     #[test]
-    fn stamp_changes_when_bots_appear_or_soul_changes() {
+    fn stamp_changes_when_bots_appear_or_role_changes() {
         let root = tmp("stamp");
         let empty = stamp(&root);
         assert!(empty.is_empty() && list(&root).is_empty());
@@ -990,10 +990,10 @@ mod tests {
         assert_ne!(one, empty);
         assert_eq!(list(&root).len(), 1);
         assert_eq!(stamp(&root), one);
-        // SOUL.md edits show up in the list line, so they must change the stamp too
-        let soul = root.join("a/SOUL.md");
-        std::fs::write(&soul, "x").unwrap();
-        std::fs::File::options().write(true).open(&soul).unwrap()
+        // ROLE.md edits show up in the list line, so they must change the stamp too
+        let role = root.join("a/ROLE.md");
+        std::fs::write(&role, "x").unwrap();
+        std::fs::File::options().write(true).open(&role).unwrap()
             .set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
         assert_ne!(stamp(&root), one);
         std::fs::remove_dir_all(root.join("a")).unwrap();
@@ -1107,12 +1107,12 @@ mod tests {
         assert_eq!(made, ["mt-pdm", "mt-dev"]);
         for n in ["mt-pdm", "mt-dev"] {
             let h = root.join(n);
-            for f in ["bot.yaml", "CLAUDE.md", "AGENTS.md", "SOUL.md", "MEMORY.md", "peers.yaml"] {
+            for f in ["bot.yaml", "CLAUDE.md", "AGENTS.md", "ROLE.md", "MEMORY.md", "peers.yaml"] {
                 assert!(h.join(f).is_file(), "{n}/{f}");
             }
             assert!(h.join("memory/journal").is_dir());
-            assert!(!std::fs::read_to_string(h.join("SOUL.md")).unwrap().trim().is_empty());
-            assert!(!std::fs::read_to_string(h.join("SOUL.md")).unwrap().contains("初期値は HOME"));
+            assert!(!std::fs::read_to_string(h.join("ROLE.md")).unwrap().trim().is_empty());
+            assert!(!std::fs::read_to_string(h.join("ROLE.md")).unwrap().contains("初期値は HOME"));
         }
         let (a, b) = (load(&root, "mt-pdm").unwrap().workdir, load(&root, "mt-dev").unwrap().workdir);
         assert_ne!(a, b);
@@ -1183,11 +1183,11 @@ mod tests {
         let root = tmp("seedkeep");
         let wd = tmp("seedkeepwd");
         let mine = create(&root, "mt-dev", &wd).unwrap();
-        std::fs::write(mine.join("SOUL.md"), "mine").unwrap();
+        std::fs::write(mine.join("ROLE.md"), "mine").unwrap();
         create(&root, "other", &wd).unwrap();
         let made = seed_samples(&root, &wd).unwrap();
         assert_eq!(made, ["mt-pdm"]);
-        assert_eq!(std::fs::read_to_string(mine.join("SOUL.md")).unwrap(), "mine");
+        assert_eq!(std::fs::read_to_string(mine.join("ROLE.md")).unwrap(), "mine");
         assert!(!mine.join("peers.yaml").exists());
         assert!(root.join("other").is_dir());
         std::fs::remove_dir_all(&root).unwrap();
@@ -1200,7 +1200,7 @@ mod tests {
         let wd = tmp("work");
         let home = create(&root, "helper", &wd).unwrap();
         assert_eq!(std::fs::read_to_string(home.join("CLAUDE.md")).unwrap(), "@AGENTS.md\n");
-        assert!(std::fs::read_to_string(home.join("AGENTS.md")).unwrap().contains("SOUL.md"));
+        assert!(std::fs::read_to_string(home.join("AGENTS.md")).unwrap().contains("ROLE.md"));
         assert!(home.join("memory/journal").is_dir() && home.join("MEMORY.md").is_file());
         // duplicate / invalid names are rejected and leave nothing behind
         assert!(create(&root, "helper", &wd).unwrap_err().contains("already exists"));
@@ -1209,7 +1209,7 @@ mod tests {
         let cfg = load(&root, "helper").unwrap();
         assert_eq!(cfg.workdir, wd.to_string_lossy());
         assert!(load(&root, "missing").is_err());
-        std::fs::write(home.join("SOUL.md"), "\n\n  Code reviewer\nmore\n").unwrap();
+        std::fs::write(home.join("ROLE.md"), "\n\n  Code reviewer\nmore\n").unwrap();
         create(&root, "alpha", &wd).unwrap();
         let l = list(&root);
         assert_eq!(l.iter().map(|(c, _)| c.name.as_str()).collect::<Vec<_>>(), ["alpha", "helper"]);
@@ -1236,13 +1236,13 @@ mod tests {
         let d = tmp("ctx");
         assert_eq!(context(&d), "");
         std::fs::write(d.join("MEMORY.md"), "- 2026-01-01 fact\n").unwrap();
-        std::fs::write(d.join("SOUL.md"), "Reviewer\n").unwrap();
+        std::fs::write(d.join("ROLE.md"), "Reviewer\n").unwrap();
         // no AGENTS.md: skipped as before
         assert!(!context(&d).contains("AGENTS.md"));
         std::fs::write(d.join("AGENTS.md"), "- journal は memory/journal/ に書く\n").unwrap();
         let c = context(&d);
-        assert!(c.find("# AGENTS.md").unwrap() < c.find("# SOUL.md").unwrap());
-        assert!(c.find("# SOUL.md").unwrap() < c.find("# MEMORY.md").unwrap());
+        assert!(c.find("# AGENTS.md").unwrap() < c.find("# ROLE.md").unwrap());
+        assert!(c.find("# ROLE.md").unwrap() < c.find("# MEMORY.md").unwrap());
         assert!(c.contains("journal は memory/journal/"));
         // an empty AGENTS.md is skipped
         std::fs::write(d.join("AGENTS.md"), "\n").unwrap();
@@ -1258,7 +1258,7 @@ mod tests {
         let exe = Path::new("/app/Mini Terminal/minimal-terminal");
         let c = run_command(&cfg, home, exe, Resume::New, "mt-bot-b-01");
         assert!(c.starts_with("claude --name 'mt-bot-b-01' --append-system-prompt '"));
-        assert!(c.contains("/h/b/SOUL.md") && c.contains("/h/b/memory/") && !c.contains("--continue"));
+        assert!(c.contains("/h/b/ROLE.md") && c.contains("/h/b/memory/") && !c.contains("--continue"));
         assert!(c.contains(" --settings '") && c.contains("SessionStart") && c.contains("bot context --home"));
         cfg.claude = ClaudeOpts { model: Some("opus".into()), permission_mode: None, extra_args: vec!["--verbose".into()] };
         let c = run_command(&cfg, home, exe, Resume::Last, "mt-bot-b-01");

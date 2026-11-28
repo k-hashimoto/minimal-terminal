@@ -14,7 +14,7 @@ usage: minimal-terminal team <command>
 commands:
   create <name> [--permission-mode P]
                          make the lead bot `<name>-lead` and the worker bot `<name>-w1`, wired to each other
-                         (peers.yaml, SOUL.md); each gets its own workdir
+                         (peers.yaml, ROLE.md); each gets its own workdir
   list                   teams with their lead and worker bots
   delete <name> [--yes]  delete the team file and both bots' homes (asks first); workdirs are never touched
 
@@ -130,7 +130,7 @@ pub fn group(bots: &[String], teams: &[TeamConfig]) -> (Vec<TeamGroup>, Vec<usiz
     (groups, rest, warns)
 }
 
-fn soul_lead(team: &str, lead: &str, worker: &str) -> String {
+fn role_lead(team: &str, lead: &str, worker: &str) -> String {
     format!(
         "\
 # {lead} (チーム {team} の司令塔)
@@ -145,7 +145,7 @@ fn soul_lead(team: &str, lead: &str, worker: &str) -> String {
     )
 }
 
-fn soul_worker(team: &str, lead: &str, worker: &str) -> String {
+fn role_worker(team: &str, lead: &str, worker: &str) -> String {
     format!(
         "\
 # {worker} (チーム {team} の作業)
@@ -160,7 +160,7 @@ fn soul_worker(team: &str, lead: &str, worker: &str) -> String {
     )
 }
 
-/// Make the team: both bots (each with its own workdir `<workdir_base>/<random>`), peers, SOUL.md, team file.
+/// Make the team: both bots (each with its own workdir `<workdir_base>/<random>`), peers, ROLE.md, team file.
 /// Refuses an existing team or bot. On a failure half way, everything made so far is removed again.
 pub fn create(root: &Path, teams: &Path, name: &str, permission_mode: Option<&str>, workdir_base: &Path) -> Result<TeamConfig, String> {
     validate_name(name)?;
@@ -200,15 +200,15 @@ fn build(
     file: &Path,
 ) -> Result<(), String> {
     let claude = bot::ClaudeOpts { permission_mode: permission_mode.map(String::from), ..Default::default() };
-    let souls = [(&cfg.lead, soul_lead(&cfg.name, &cfg.lead, &cfg.worker)), (&cfg.worker, soul_worker(&cfg.name, &cfg.lead, &cfg.worker))];
-    for (b, soul) in souls {
+    let roles = [(&cfg.lead, role_lead(&cfg.name, &cfg.lead, &cfg.worker)), (&cfg.worker, role_worker(&cfg.name, &cfg.lead, &cfg.worker))];
+    for (b, role) in roles {
         let workdir = workdir_base.join(bot::random_suffix());
         std::fs::create_dir_all(&workdir).map_err(|e| format!("cannot create {}: {e}", workdir.display()))?;
         made.push(workdir.clone());
         let home = root.join(b);
         made.push(home.clone()); // before create: a half-written home is removed too
         bot::create_with(root, b, &workdir, claude.clone())?;
-        std::fs::write(home.join("SOUL.md"), soul).map_err(|e| format!("cannot write {}: {e}", home.display()))?;
+        std::fs::write(home.join("ROLE.md"), role).map_err(|e| format!("cannot write {}: {e}", home.display()))?;
     }
     let peer = |bot: &str, alias: &[&str], description: &str| bot::Peer {
         bot: bot.into(),
@@ -400,9 +400,9 @@ mod tests {
         assert_eq!((lp.len(), lp[0].bot.as_str()), (1, "alpha-w1"));
         assert_eq!((wp.len(), wp[0].bot.as_str()), (1, "alpha-lead"));
         assert!(lp[0].description.is_some() && wp[0].description.is_some());
-        let soul = std::fs::read_to_string(root.join("alpha-w1/SOUL.md")).unwrap();
-        assert!(soul.contains("報告先は司令塔") && soul.contains("alpha-lead"));
-        assert!(std::fs::read_to_string(root.join("alpha-lead/SOUL.md")).unwrap().contains("alpha-w1"));
+        let role = std::fs::read_to_string(root.join("alpha-w1/ROLE.md")).unwrap();
+        assert!(role.contains("報告先は司令塔") && role.contains("alpha-lead"));
+        assert!(std::fs::read_to_string(root.join("alpha-lead/ROLE.md")).unwrap().contains("alpha-w1"));
         // bot.yaml has no team key
         assert!(!std::fs::read_to_string(root.join("alpha-lead/bot.yaml")).unwrap().contains("team:"));
     }

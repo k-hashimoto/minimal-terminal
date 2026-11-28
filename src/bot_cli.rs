@@ -11,13 +11,13 @@ const USAGE: &str = "\
 usage: minimal-terminal bot <command>
 
 commands:
-  create [NAME] [--workdir DIR]   make a bot (asks for what is not given), then open its SOUL.md in an editor pane
+  create [NAME] [--workdir DIR]   make a bot (asks for what is not given), then open its ROLE.md in an editor pane
   run <name> [--continue | --resume ID]
                                   open a pane in the bot's workdir and start `claude` with the bot's context
                                   (--resume ID: pick up one of the sessions shown by `sessions`)
   sessions <name>                 the bot's past Claude sessions (id, age, summary), newest first
   delete <name> [--yes]           move the bot home to the Trash (asks first); the workdir is never touched
-  context --home DIR              print AGENTS.md, SOUL.md and MEMORY.md of a bot home (used by the SessionStart hook of `run`)
+  context --home DIR              print AGENTS.md, ROLE.md and MEMORY.md of a bot home (used by the SessionStart hook of `run`)
   state --home DIR --session NAME working|waiting|idle
                                   record what a session is doing (used by the activity hooks of `run`; the sidebar reads it)
   send --from NAME <to> <message...>
@@ -28,7 +28,7 @@ commands:
                                   existing TO is updated: aliases merged); needs `claude` on PATH
   peers remove FROM TO            drop a destination from FROM's peers.yaml
   peers <name>                    the destinations in the bot's peers.yaml and whether each has an open session
-  list                            bots with their workdir and the first line of SOUL.md
+  list                            bots with their workdir and the first line of ROLE.md
 
 `create` / `run` open panes, so run them inside a minimal-terminal pane. Bots live in
 ~/.minimal-terminal/bots/<name>/ (override the root with $MINIMAL_TERMINAL_BOTS_DIR).
@@ -127,10 +127,10 @@ fn create_cmd(root: &Path, args: &[String]) -> Result<(), String> {
     let workdir = bot::resolve_workdir(&workdir, home.as_deref(), &cwd)?;
     let dir = bot::create(root, &name, &workdir)?;
     println!("created {}", dir.display());
-    let soul = dir.join("SOUL.md");
-    send(&Request::open(vec![FileSpec { path: soul.to_string_lossy().into_owned(), line: None }], pane, false))
-        .map_err(|e| format!("created, but cannot open the editor: {e}\nwrite the role in {}", soul.display()))?;
-    println!("write the bot's role in SOUL.md, then: minimal-terminal bot run {name}");
+    let role = dir.join("ROLE.md");
+    send(&Request::open(vec![FileSpec { path: role.to_string_lossy().into_owned(), line: None }], pane, false))
+        .map_err(|e| format!("created, but cannot open the editor: {e}\nwrite the role in {}", role.display()))?;
+    println!("write the bot's role in ROLE.md, then: minimal-terminal bot run {name}");
     Ok(())
 }
 
@@ -252,8 +252,8 @@ fn list_cmd(root: &Path) -> Result<(), String> {
     if bots.is_empty() {
         println!("no bots in {} (create one: minimal-terminal bot create)", root.display());
     }
-    for (cfg, soul) in bots {
-        println!("{}\t{}\t{}", cfg.name, cfg.workdir, soul);
+    for (cfg, role) in bots {
+        println!("{}\t{}\t{}", cfg.name, cfg.workdir, role);
     }
     Ok(())
 }

@@ -11,10 +11,12 @@ Orca の bot を参考に、「設定済みの Claude Code セッションを一
 |---|---|
 | `bot.yaml` | `name`, `workdir` (絶対パス), `claude:` (任意。`model`, `permission_mode`, `extra_args`) |
 | `CLAUDE.md` | `@AGENTS.md` の1行 (bot home を開いたとき用) |
-| `AGENTS.md` | create 時に生成。役割・ルール文 (SOUL.md を読む / MEMORY.md は1行1事実の索引・日付付き・秘密を書かない / 詳細は memory/ / 完了作業は memory/journal/ に日付付き1行) |
-| `SOUL.md` | 役割。ユーザーが書く (create 後にエディタペインで開く) |
+| `AGENTS.md` | create 時に生成。役割・ルール文 (ROLE.md を読む / MEMORY.md は1行1事実の索引・日付付き・秘密を書かない / 詳細は memory/ / 完了作業は memory/journal/ に日付付き1行) |
+| `ROLE.md` | 役割。ユーザーが書く (create 後にエディタペインで開く) |
 | `MEMORY.md` | 索引。create 時は空の雛形 |
 | `memory/`, `memory/journal/` | 詳細メモ / 完了作業ログ |
+
+> 役割ファイルは以前 `SOUL.md` だった (Orca の SOUL.md と紛らわしいため #51 で `ROLE.md` に改名)。**既存 bot は移行しない**: `SOUL.md` の互換読み込み・移行コマンド・警告は無く、`SOUL.md` しか無い bot は `ROLE.md` を作るまで `bot context` が役割を注入しない (`bot list` の役割欄も空)。
 
 名前は英数字・`-`・`_` のみ (先頭は `-` 不可、64 文字まで)。重複は拒否。
 
@@ -30,29 +32,29 @@ minimal-terminal bot sessions <name>
 minimal-terminal bot delete <name> [--yes]
 ```
 
-- `create`: NAME、続けて workdir を対話入力 (引数で省略可)。workdir は `~` 展開し、存在するディレクトリのみ許可して絶対パスで保存。ファイル生成後、新規ペインのエディタで `SOUL.md` を開く。
+- `create`: NAME、続けて workdir を対話入力 (引数で省略可)。workdir は `~` 展開し、存在するディレクトリのみ許可して絶対パスで保存。ファイル生成後、新規ペインのエディタで `ROLE.md` を開く。
 - `run`: workdir を cwd とする新規ペインで下記を実行 (IPC op `term`)。`--continue` は `claude --continue` を付け前回会話を再開する。`NN` は連番 (下記「セッション名」)。
   ```
   claude --name 'mt-bot-<name>-NN' --append-system-prompt '<導入文>' --settings '<SessionStart フックの JSON>' [--model M] [--permission-mode P] [extra_args...] [--continue | --resume <id>]
   ```
-  導入文は run のたびに生成する短い文: 「あなたは bot <name>。home は <絶対パス>。AGENTS.md (規則)・SOUL.md・MEMORY.md は SessionStart フックで注入される (されていなければ自分で読む)。memory は <home>/memory/ に絶対パスで書く」。
+  導入文は run のたびに生成する短い文: 「あなたは bot <name>。home は <絶対パス>。AGENTS.md (規則)・ROLE.md・MEMORY.md は SessionStart フックで注入される (されていなければ自分で読む)。memory は <home>/memory/ に絶対パスで書く」。
   - **作業状況 hook**: 同じ `--settings` に UserPromptSubmit / PostToolUse / Notification / Stop / SessionEnd の hook も入る (「作業状況の表示」)。
-  - **AGENTS.md / SOUL.md / MEMORY.md の注入**: `--settings` で SessionStart フック (matcher `startup|resume|clear|compact`) を渡す。フックのコマンドは `'<minimal-terminal の絶対パス>' bot context --home '<bot home>'` (各パスはシングルクォート)。`bot context` が AGENTS.md (規則) → SOUL.md (役割) → MEMORY.md (記憶) の順に見出し付きで標準出力し、claude はこの標準出力を会話のコンテキストに追加する。起動・resume・`/clear`・`/compact` のたびに発火するので、会話が空になった後も規則・役割・記憶が戻る。毎回ファイルを読むため常に最新で、固定コピーは持たない。空・欠落のファイルは出力しない。
+  - **AGENTS.md / ROLE.md / MEMORY.md の注入**: `--settings` で SessionStart フック (matcher `startup|resume|clear|compact`) を渡す。フックのコマンドは `'<minimal-terminal の絶対パス>' bot context --home '<bot home>'` (各パスはシングルクォート)。`bot context` が AGENTS.md (規則) → ROLE.md (役割) → MEMORY.md (記憶) の順に見出し付きで標準出力し、claude はこの標準出力を会話のコンテキストに追加する。起動・resume・`/clear`・`/compact` のたびに発火するので、会話が空になった後も規則・役割・記憶が戻る。毎回ファイルを読むため常に最新で、固定コピーは持たない。空・欠落のファイルは出力しない。
   - AGENTS.md を注入する理由: bot の cwd は workdir で bot home はその祖先でも子でもないため、`CLAUDE.md` (`@AGENTS.md`) は claude に自動では読まれない。注入しないと journal や MEMORY.md の書式の規則が届かない (#54)。
   - `--settings` はユーザー/プロジェクトの settings・hooks を上書きせず、フックは併用される。
   - 「最初に読む」を導入文に置かない理由: 導入文 (システムプロンプト) は残るが、指示としての「最初のターンに読む」は `/clear`・`/compact` 後に実行されないため。
 - `state --home DIR --session NAME working|waiting|idle`: 作業状況 hook が呼ぶ内部用。状態ファイルを書く。常に exit 0。
-- `context --home DIR`: 上記フックが呼ぶ内部用。bot home の AGENTS.md・SOUL.md・MEMORY.md を見出し付きで標準出力する (アプリ外でも可)。
+- `context --home DIR`: 上記フックが呼ぶ内部用。bot home の AGENTS.md・ROLE.md・MEMORY.md を見出し付きで標準出力する (アプリ外でも可)。
 - `sessions <name>`: その bot の過去セッション (id・セッション名・経過時間・要約) を新しい順に最大10件表示 (アプリ外でも可)。`run --resume <id>` で再開する。
 - `delete <name> [--yes]`: bot home を削除する。確認 (y/N、`--yes` で省略)。詳細は「削除」節。
-- `list`: 名前・workdir・SOUL.md の最初の非空行を表示 (アプリ外でも可)。
+- `list`: 名前・workdir・ROLE.md の最初の非空行を表示 (アプリ外でも可)。
 
 ## サンプル bot (初回起動時)
 
 アプリの初回起動時に、サンプル bot `mt-pdm` (プロダクトマネージャー: 要件整理・issue 作成・優先度付け。実装は mt-dev に依頼) と `mt-dev` (開発者: 実装・テスト・PR 作成。仕様は mt-pdm に質問) をバックグラウンドで配置する。
 
-- 構成は `bot create` と同じ。`SOUL.md` に役割を日本語で書き、`peers.yaml` で mt-pdm→mt-dev (alias `開発者`, `dev`) / mt-dev→mt-pdm (alias `PM`, `プロダクトマネージャー`, `pdm`) を description 付きで登録済み。すぐ `bot send` で送り合える (`claude` が PATH に必要)。
-- workdir は bot ごとに別々の `/tmp/minimal-terminal/bots/<8 桁の英数字小文字>` (配置時に作成し `bot.yaml` に書く。乱数は標準ライブラリのハッシュキー+時刻+PID+カウンタで生成し、依存は増やさない)。サンプルなので `bot.yaml` の `workdir` や `SOUL.md` は自由に編集してよい。
+- 構成は `bot create` と同じ。`ROLE.md` に役割を日本語で書き、`peers.yaml` で mt-pdm→mt-dev (alias `開発者`, `dev`) / mt-dev→mt-pdm (alias `PM`, `プロダクトマネージャー`, `pdm`) を description 付きで登録済み。すぐ `bot send` で送り合える (`claude` が PATH に必要)。
+- workdir は bot ごとに別々の `/tmp/minimal-terminal/bots/<8 桁の英数字小文字>` (配置時に作成し `bot.yaml` に書く。乱数は標準ライブラリのハッシュキー+時刻+PID+カウンタで生成し、依存は増やさない)。サンプルなので `bot.yaml` の `workdir` や `ROLE.md` は自由に編集してよい。
 - 配置は **1 回きり**: bots ルートに空のマーカー `.samples-seeded` を作る。マーカーがあれば何もしないので、ユーザーが bot を削除しても復活しない。再配置したいときはマーカーを消す。
 - **既存は上書きしない**: 同名のディレクトリがあればその bot は飛ばす (中身も触らない)。他の bot があっても、同名がなければ追加する。
 - ルートは `$MINIMAL_TERMINAL_BOTS_DIR` に従う (workdir の置き場 `/tmp/minimal-terminal/bots` は固定。テストでは `seed_samples` の引数で差し替える)。失敗は stderr の警告のみ。
@@ -62,7 +64,7 @@ minimal-terminal bot delete <name> [--yes]
 
 Groups 表示のグループ一覧の下に折りたたみ可能な `BOTS <件数>` セクションを出す (`ui.show_bots: false` のときは出さない。bot が 0 件でもヘッダは出し、最初のチームを作れるようにする)。
 
-- 一覧は `bot list` と同じ (`~/.minimal-terminal/bots` または `$MINIMAL_TERMINAL_BOTS_DIR`)。更新は起動時・設定リロード時・セクションを開いたときに加え、既存の設定ファイル監視 (500ms ポーリング) に相乗りして bots ディレクトリ (bot ごとの dir / `bot.yaml` / `SOUL.md` の mtime) の変化を検知したとき。アプリ内で `bot create` した直後や、外部で bot を作成/削除/SOUL.md を編集した場合も自動で反映され、0 件→1 件で一覧が現れる (開閉状態は既定の開)。
+- 一覧は `bot list` と同じ (`~/.minimal-terminal/bots` または `$MINIMAL_TERMINAL_BOTS_DIR`)。更新は起動時・設定リロード時・セクションを開いたときに加え、既存の設定ファイル監視 (500ms ポーリング) に相乗りして bots ディレクトリ (bot ごとの dir / `bot.yaml` / `ROLE.md` の mtime) の変化を検知したとき。アプリ内で `bot create` した直後や、外部で bot を作成/削除/ROLE.md を編集した場合も自動で反映され、0 件→1 件で一覧が現れる (開閉状態は既定の開)。
 - **チームごとの表示** (issue #47 段階2): `~/.minimal-terminal/teams/<name>.yaml` (「チーム」節) があれば、チームに属さない bot を従来どおり先に並べ、その下にチームごとの見出し (`▾`/`▸` + チーム名) と、その下にインデントした司令塔・作業 bot を並べる。見出しのクリックで折りたたみ/展開。チームに属さない bot の見た目は変えない。折りたたみ状態は BOTS セクション自体の開閉 (`bots_open`) と同じくメモリのみで保存せず、起動時は全チーム展開。更新は bots の stamp 監視に相乗りし、teams ディレクトリ (ディレクトリと各 yaml の名前・mtime) の変化も検知する (アプリ内外の `team create` / `team delete` が自動で反映)。定義が指す bot が存在しない場合・壊れた yaml・名前不一致は落とさず stderr に警告のみで、存在するメンバーだけを表示する (メンバーが 1 体も無いチームは出さない)。同じ bot を複数チームが指す場合は先勝ち (チーム名順)。作成・削除のサイドバー操作は下記「チームの作成と削除」。
 - 行を通常クリックすると、その bot の**開いているセッションのうち直近に使ったもののタブをアクティブにする**。1つも開いていなければ `bot run <name>` と同じコマンドを、その bot **専用のグループ**の新規タブで実行する (下記「専用グループ」)。`--continue` 相当はサイドバーからは出せない (端末から `bot run <name> --continue`)。
 - **複数セッション**: 2つ目以降は、行の **Shift+クリック**、または `▸` で展開した一覧先頭の「＋ 新規セッション」行で、必ず新規タブ・新規セッション (連番の次の名前) として起動する。サイドバーから起動したペインは bot ごとに**全て追跡**し (閉じたものは自動で外れる)、1つでも開いていれば行頭は `●`、全て閉じていれば `○`。`bot run` を端末から打ったものは追跡しない (別ペインになる)。
@@ -88,7 +90,7 @@ Groups 表示のグループ一覧の下に折りたたみ可能な `BOTS <件�
 
   `idle_prompt` の通知は使わない: 作業が終わってしばらく入力が無いだけで、「承認待ち」ではなく待機中だから。
 - **状態ファイル**: `<bot home>/.run/<セッション名>.state`。1 行 `working|waiting|idle <unix 秒>`。一時ファイルへ書いて rename (原子的)。`bot state` は失敗しても常に exit 0 で、claude を止めない。
-- **読み方**: 既存の 500ms ポーリングに相乗りし、**サイドバーから起動して今開いているペインのセッションだけ**の状態ファイル (数個の小さなファイル) を読む。bots の stamp (ディレクトリ/yaml/SOUL.md の mtime) には含めず、読んだ結果が変わったときだけ再描画する。アニメーションは作業中の点がある間だけ gpui が再描画する (無ければ常時再描画は走らない)。
+- **読み方**: 既存の 500ms ポーリングに相乗りし、**サイドバーから起動して今開いているペインのセッションだけ**の状態ファイル (数個の小さなファイル) を読む。bots の stamp (ディレクトリ/yaml/ROLE.md の mtime) には含めず、読んだ結果が変わったときだけ再描画する。アニメーションは作業中の点がある間だけ gpui が再描画する (無ければ常時再描画は走らない)。
 - **異常終了への備え**: ペインが閉じたセッションの状態は読まない (claude が Stop なしで落ちて `working` が残っても点かない)。`working` は 10 分、`waiting` は 60 分更新が無ければ無効 (待機扱い)。Esc での中断は Stop が来ないことがあり、その場合は最大 10 分 (または次の hook まで) 作業中のまま残る。1 回のツール実行が 10 分を超えると、その間は待機に見える。
 - **Reduce Motion**: gpui が起動時に macOS の「視差効果を減らす」を読む (`App::reduce_motion`)。有効なら脈動せず緑の静止点。設定側にアニメーションだけを止める項目は持たない (`ui.show_bot_activity: false` で表示ごと消せる)。
 - **既存セッション**: hook は起動時に `--settings` で渡す仕組みなので、**この機能が入る前から開いているセッションには入っていない**。そのセッションは従来の表示のまま (点が出ない)。開き直す (展開した一覧から resume) と有効になる。claude 未導入や settings の書き込み失敗時も従来どおり動く (後者はインラインの `--settings` に切り替わるだけで hook は同じ)。
@@ -110,7 +112,7 @@ Groups 表示のグループ一覧の下に折りたたみ可能な `BOTS <件�
 BOTS セクションのヘッダ右 (`▾` の左) の `⚙` から、bot の設定ファイルを見て編集できる。GROUPS 側には置かない。BOTS セクションは `ui.show_bots` が有効なら表示される (bot が 0 件でもヘッダは出る。0 件では `+` だけ)。
 
 - クリックで**新規タブ**を開き (設定タブが既に開いていれば新規には開かず、そのタブをアクティブにする。下記)、`cd '<bots ルート>' && ls */` を入力する (ルートは `$MINIMAL_TERMINAL_BOTS_DIR` または `~/.minimal-terminal/bots`。パスは `shell_quote` でクォート。ルートが無ければ作る)。ペインの cwd もルートで始める。
-- 同時にサイドバーを **Files** に切り替え、ファイルツリーのルートを bots ルートにする。`filetree.root: auto` の「cwd 連動」はタブ切替時の再判定なので、開いた直後に確実に出るよう明示的に設定している (固定 `filetree.root` を設定していても、このクリックの直後は bots ルートを表示する。以降はユーザーの設定に従う)。これで各 bot の `bot.yaml` / `SOUL.md` / `MEMORY.md` / `peers.yaml` / `memory/` などが Files から開ける。フォーカスは新しいターミナルに置く。
+- 同時にサイドバーを **Files** に切り替え、ファイルツリーのルートを bots ルートにする。`filetree.root: auto` の「cwd 連動」はタブ切替時の再判定なので、開いた直後に確実に出るよう明示的に設定している (固定 `filetree.root` を設定していても、このクリックの直後は bots ルートを表示する。以降はユーザーの設定に従う)。これで各 bot の `bot.yaml` / `ROLE.md` / `MEMORY.md` / `peers.yaml` / `memory/` などが Files から開ける。フォーカスは新しいターミナルに置く。
 - タブは bot 専用グループではなく**通常のグループ**に追加する。通常グループ選択中ならそのグループ、bot グループ選択中なら直近にアクティブだった通常グループ (無効なら先頭の通常グループ) へ切り替えてから追加する (`bot::pick_normal_group`)。
 - 設定タブのペインは追跡し (`bot_config_pane`)、閉じられたら自動で外す (`bot::live_tracked`。bot セッションの `PaneTracker` と同じく、生存判定でそのつど掃除)。⚙ を押したとき生きていれば、別グループにあってもそのグループへ切り替えてそのタブをアクティブにする。`cd`/`ls` は再実行しない (実行中のシェルや手元の状態をそのまま残す)。サイドバーの Files 切替・ツリーのルート (bots ルートに明示設定) は新規に開いたときと同じ扱い。
 
@@ -119,7 +121,7 @@ BOTS セクションのヘッダ右 (`▾` の左) の `⚙` から、bot の設
 - CLI `bot delete <name>` / サイドバーの行にホバーで出る `×` (押すと行が「削除? ✓ ✗」に変わり、`✓` で実行)。
 - 消すのは bot home (`~/.minimal-terminal/bots/<name>/` または `$MINIMAL_TERMINAL_BOTS_DIR` 配下) だけ。**workdir には一切触れない**。名前は create と同じ規則で検証し (`..`・`/` 等はパストラバーサルとして拒否)、対象は実ディレクトリ (シンボリックリンク不可) かつ `bot.yaml` を持つものに限る。
 - macOS では `~/.Trash/<name>` (重複時は `<name> 1` …) へ移動する (Finder の「戻す」は使えないが中身はそのまま)。移動できない場合 (他ボリューム等)・macOS 以外のみ完全削除。確認文言に「Trash へ移動 / 完全削除」を出す。
-- その bot のペインが開いていても**閉じない** (警告のみ: 行に「実行中のペインは閉じない」と出る)。ペインの claude は SOUL/MEMORY フックが空出力になるだけで動き続ける。サイドバーの紐づけ (●/○) は削除時に外れる。
+- その bot のペインが開いていても**閉じない** (警告のみ: 行に「実行中のペインは閉じない」と出る)。ペインの claude は ROLE/MEMORY フックが空出力になるだけで動き続ける。サイドバーの紐づけ (●/○) は削除時に外れる。
 - 一覧は削除直後に更新され、外部から消した場合も既存の stamp 監視で反映される (0 件になれば一覧が消え、ヘッダだけ残る)。
 
 ### セッション名
@@ -241,7 +243,7 @@ minimal-terminal team list
 minimal-terminal team delete <name> [--yes]
 ```
 
-- `create`: `bot create` と同じ手順で 2 体を作る (`bot::create_with`)。workdir は bot ごとに別 (サンプル bot と同じ `/tmp/minimal-terminal/bots/<random>`)。`--permission-mode` は両方の `bot.yaml` の `claude.permission_mode` に同じ値を入れる (省略時は未設定 = `bot create` と同じ)。司令塔の `peers.yaml` に作業、作業の `peers.yaml` に司令塔を description 付きで登録する。`SOUL.md` は司令塔用・作業用の雛形 (作業の雛形に「報告先は司令塔」と書く)。途中で失敗したら作りかけの bot home・workdir・チームファイルを片付ける。アプリ外でも使える。
+- `create`: `bot create` と同じ手順で 2 体を作る (`bot::create_with`)。workdir は bot ごとに別 (サンプル bot と同じ `/tmp/minimal-terminal/bots/<random>`)。`--permission-mode` は両方の `bot.yaml` の `claude.permission_mode` に同じ値を入れる (省略時は未設定 = `bot create` と同じ)。司令塔の `peers.yaml` に作業、作業の `peers.yaml` に司令塔を description 付きで登録する。`ROLE.md` は司令塔用・作業用の雛形 (作業の雛形に「報告先は司令塔」と書く)。途中で失敗したら作りかけの bot home・workdir・チームファイルを片付ける。アプリ外でも使える。
 - `list`: チーム名・司令塔・作業を表示する。
 - `delete`: 確認 (y/N、`--yes` で省略) のあと、所属 bot 2 体 (「削除」節と同じ: macOS は Trash へ移動、他は完全削除) と `teams/<name>.yaml` を消す。**workdir には触れない**。名前はパストラバーサルを拒否し、チームファイル内の bot 名も同じ規則で検証する。既に無い bot はスキップする。
 
