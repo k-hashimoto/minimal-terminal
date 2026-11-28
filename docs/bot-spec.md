@@ -35,13 +35,14 @@ minimal-terminal bot delete <name> [--yes]
   ```
   claude --name 'mt-bot-<name>-NN' --append-system-prompt '<導入文>' --settings '<SessionStart フックの JSON>' [--model M] [--permission-mode P] [extra_args...] [--continue | --resume <id>]
   ```
-  導入文は run のたびに生成する短い文: 「あなたは bot <name>。home は <絶対パス>。SOUL.md と MEMORY.md は SessionStart フックで注入される (されていなければ自分で読む)。memory は <home>/memory/ に絶対パスで書く」。
+  導入文は run のたびに生成する短い文: 「あなたは bot <name>。home は <絶対パス>。AGENTS.md (規則)・SOUL.md・MEMORY.md は SessionStart フックで注入される (されていなければ自分で読む)。memory は <home>/memory/ に絶対パスで書く」。
   - **作業状況 hook**: 同じ `--settings` に UserPromptSubmit / PostToolUse / Notification / Stop / SessionEnd の hook も入る (「作業状況の表示」)。
-  - **SOUL.md / MEMORY.md の注入**: `--settings` で SessionStart フック (matcher `startup|resume|clear|compact`) を渡す。フックのコマンドは `'<minimal-terminal の絶対パス>' bot context --home '<bot home>'` (各パスはシングルクォート)。`bot context` が SOUL.md → MEMORY.md の順に見出し付きで標準出力し、claude はこの標準出力を会話のコンテキストに追加する。起動・resume・`/clear`・`/compact` のたびに発火するので、会話が空になった後も役割と記憶が戻る。毎回ファイルを読むため常に最新で、固定コピーは持たない。空・欠落のファイルは出力しない。
+  - **AGENTS.md / SOUL.md / MEMORY.md の注入**: `--settings` で SessionStart フック (matcher `startup|resume|clear|compact`) を渡す。フックのコマンドは `'<minimal-terminal の絶対パス>' bot context --home '<bot home>'` (各パスはシングルクォート)。`bot context` が AGENTS.md (規則) → SOUL.md (役割) → MEMORY.md (記憶) の順に見出し付きで標準出力し、claude はこの標準出力を会話のコンテキストに追加する。起動・resume・`/clear`・`/compact` のたびに発火するので、会話が空になった後も規則・役割・記憶が戻る。毎回ファイルを読むため常に最新で、固定コピーは持たない。空・欠落のファイルは出力しない。
+  - AGENTS.md を注入する理由: bot の cwd は workdir で bot home はその祖先でも子でもないため、`CLAUDE.md` (`@AGENTS.md`) は claude に自動では読まれない。注入しないと journal や MEMORY.md の書式の規則が届かない (#54)。
   - `--settings` はユーザー/プロジェクトの settings・hooks を上書きせず、フックは併用される。
   - 「最初に読む」を導入文に置かない理由: 導入文 (システムプロンプト) は残るが、指示としての「最初のターンに読む」は `/clear`・`/compact` 後に実行されないため。
 - `state --home DIR --session NAME working|waiting|idle`: 作業状況 hook が呼ぶ内部用。状態ファイルを書く。常に exit 0。
-- `context --home DIR`: 上記フックが呼ぶ内部用。bot home の SOUL.md と MEMORY.md を見出し付きで標準出力する (アプリ外でも可)。
+- `context --home DIR`: 上記フックが呼ぶ内部用。bot home の AGENTS.md・SOUL.md・MEMORY.md を見出し付きで標準出力する (アプリ外でも可)。
 - `sessions <name>`: その bot の過去セッション (id・セッション名・経過時間・要約) を新しい順に最大10件表示 (アプリ外でも可)。`run --resume <id>` で再開する。
 - `delete <name> [--yes]`: bot home を削除する。確認 (y/N、`--yes` で省略)。詳細は「削除」節。
 - `list`: 名前・workdir・SOUL.md の最初の非空行を表示 (アプリ外でも可)。

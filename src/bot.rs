@@ -370,19 +370,19 @@ pub fn pick_normal_group(is_bot: &[bool], cur: usize, last_normal: Option<usize>
 }
 
 /// Short, regenerated at every run; the files stay the source of truth.
-/// SOUL.md / MEMORY.md arrive through the SessionStart hook (`settings_json`), not from this text.
+/// AGENTS.md / SOUL.md / MEMORY.md arrive through the SessionStart hook (`settings_json`), not from this text.
 pub fn intro(name: &str, home: &Path) -> String {
     let h = home.display();
     format!(
-        "あなたは bot {name}。home は {h}。{h}/SOUL.md と {h}/MEMORY.md の内容は SessionStart フックで会話の冒頭に注入される(注入されていなければ自分で読む)。memory は {h}/memory/ に絶対パスで書く。"
+        "あなたは bot {name}。home は {h}。{h}/AGENTS.md(規則)・{h}/SOUL.md・{h}/MEMORY.md の内容は SessionStart フックで会話の冒頭に注入される(注入されていなければ自分で読む)。memory は {h}/memory/ に絶対パスで書く。"
     )
 }
 
-/// SOUL.md then MEMORY.md of the bot home, each under a heading. Read at call time (latest content);
+/// AGENTS.md (rules), SOUL.md (role), then MEMORY.md (memory) of the bot home, each under a heading. Read at call time (latest content);
 /// a missing or empty file is skipped. Printed by `bot context` for the SessionStart hook.
 pub fn context(home: &Path) -> String {
     let mut out = String::new();
-    for f in ["SOUL.md", "MEMORY.md"] {
+    for f in ["AGENTS.md", "SOUL.md", "MEMORY.md"] {
         let text = std::fs::read_to_string(home.join(f)).unwrap_or_default();
         if text.trim().is_empty() {
             continue;
@@ -1237,8 +1237,16 @@ mod tests {
         assert_eq!(context(&d), "");
         std::fs::write(d.join("MEMORY.md"), "- 2026-01-01 fact\n").unwrap();
         std::fs::write(d.join("SOUL.md"), "Reviewer\n").unwrap();
+        // no AGENTS.md: skipped as before
+        assert!(!context(&d).contains("AGENTS.md"));
+        std::fs::write(d.join("AGENTS.md"), "- journal は memory/journal/ に書く\n").unwrap();
         let c = context(&d);
+        assert!(c.find("# AGENTS.md").unwrap() < c.find("# SOUL.md").unwrap());
         assert!(c.find("# SOUL.md").unwrap() < c.find("# MEMORY.md").unwrap());
+        assert!(c.contains("journal は memory/journal/"));
+        // an empty AGENTS.md is skipped
+        std::fs::write(d.join("AGENTS.md"), "\n").unwrap();
+        assert!(!context(&d).contains("AGENTS.md"));
         assert!(c.contains("Reviewer") && c.contains("- 2026-01-01 fact"));
         std::fs::remove_dir_all(&d).unwrap();
     }
