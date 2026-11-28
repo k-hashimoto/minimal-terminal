@@ -11,10 +11,10 @@ Orca の bot を参考に、「設定済みの Claude Code セッションを一
 |---|---|
 | `bot.yaml` | `name`, `workdir` (絶対パス), `claude:` (任意。`model`, `permission_mode`, `extra_args`) |
 | `CLAUDE.md` | `@AGENTS.md` の1行 (bot home を開いたとき用) |
-| `AGENTS.md` | create 時に生成。役割・ルール文 (ROLE.md を読む / MEMORY.md は1行1事実の索引・日付付き・秘密を書かない / 詳細は memory/ / 完了作業は memory/journal/ に日付付き1行) |
+| `AGENTS.md` | create 時に生成。環境とツールの手順用 (ROLE.md は持ち主が頼んだときだけ変える / 絶対パスで書く / 秘密を書かない)。**記録のルールは書かず**、導入文に任せる。古い AGENTS.md に記録ルールが残っていても導入文を優先する (#61) |
 | `ROLE.md` | 役割。ユーザーが書く (create 後にエディタペインで開く) |
-| `MEMORY.md` | 索引。create 時は空の雛形 |
-| `memory/`, `memory/journal/` | 詳細メモ / 完了作業ログ |
+| `MEMORY.md` | 長期記憶。雛形は「持ち主の指示」(持ち主が書く。bot は勝手に変えない・消さない。矛盾したらこちらを優先) と「学んだこと」(bot が書く) の 2 欄 |
+| `memory/`, `memory/journal/` | 詳細メモ / 作業の引き継ぎ (`YYYY-MM-DD.md`、1 行 1 件) |
 
 > 役割ファイルは以前 `SOUL.md` だった (Orca の SOUL.md と紛らわしいため #51 で `ROLE.md` に改名)。**既存 bot は移行しない**: `SOUL.md` の互換読み込み・移行コマンド・警告は無く、`SOUL.md` しか無い bot は `ROLE.md` を作るまで `bot context` が役割を注入しない (`bot list` の役割欄も空)。
 
@@ -37,7 +37,11 @@ minimal-terminal bot delete <name> [--yes]
   ```
   claude --name 'mt-bot-<name>-NN' --append-system-prompt '<導入文>' --settings '<SessionStart フックの JSON>' [--model M] [--permission-mode P] [extra_args...] [--continue | --resume <id>]
   ```
-  導入文は run のたびに生成する短い文: 「あなたは bot <name>。home は <絶対パス>。AGENTS.md (規則)・ROLE.md・MEMORY.md は SessionStart フックで注入される (されていなければ自分で読む)。memory は <home>/memory/ に絶対パスで書く」。
+  導入文は run のたびに生成する (既存の bot にも届く): 「あなたは bot <name>。このセッションの名前は <--name の値>。home は <絶対パス>。AGENTS.md (環境)・ROLE.md・MEMORY.md は SessionStart フックで注入される (されていなければ自分で読む)。memory は <home>/memory/ に絶対パスで書く」に、**記録のルール** (`record_rules`) を続ける (#61)。
+  - **記録のルール**: ① `MEMORY.md` は「持ち主の指示」「学んだこと」の 2 欄。持ち主の欄は勝手に変えない・消さない、矛盾したら持ち主の欄を優先。訂正された・決定した・失敗の原因が分かった時点ですぐ「学んだこと」に `- YYYY-MM-DD 事実` を書く。詳細は `memory/<topic>.md`。書く前に読み直し、同じ事実があればその行を直す (全体を書き直さない)。② `memory/journal/YYYY-MM-DD.md` に、作業の開始・区切り・完了・中断のたびに `>>` で 1 行追記: `- HH:MM [セッション名] [開始|途中|完了|中断] 何を / 次の一手 / 場所`。質問に答えただけの会話・「記録した」という報告・秘密は書かない。導入文はこのルールを AGENTS.md の古い記録ルールより優先すると明記する。
+  - **インライン引数の 1,024 バイト制限**: 導入文は約 1.5 KB 増えるので、ファイル渡し (`--append-system-prompt-file`) が前提。`.run/` に書けないときのインライン fallback は、記録のルールを**入れない**短い導入文 (セッション名は入れる) にする。fallback は `--settings` も inline で、もともと 1,024 バイトを超えうる最後の手段のため。その run は AGENTS.md の記録ルール (新しい雛形には無い) に頼ることになる。
+  - **同時追記**: journal は `>>` (O_APPEND) の 1 行追記なので、同じ bot の複数セッションが書いても行は消えない (テストで確認)。`MEMORY.md` の編集は読んで書く方式で競合しうるため、書く直前に読み直させ、全体を書き直させない。
+  - **やらないこと**: 発言ごとの MEMORY.md 再注入 (持ち主の修正は起動・resume・`/clear`・compact で届く)、bot 間の記憶共有、`SessionEnd` などのフックによる記録の補完。
   - **作業状況 hook**: 同じ `--settings` に UserPromptSubmit / PostToolUse / Notification / Stop / SessionEnd の hook も入る (「作業状況の表示」)。
   - **AGENTS.md / ROLE.md / MEMORY.md の注入**: `--settings` で SessionStart フック (matcher `startup|resume|clear|compact`) を渡す。claude はフック 1 つの標準出力を 10,000 文字までしか文脈に入れず、超えた分は先頭約 2,000 文字のプレビューとファイル退避になる (#60)。そのため出力を切り詰めず、**フックを分けて** 全文を渡す。フックは `'<minimal-terminal の絶対パス>' bot context --home '<bot home>' --part <PART>` (パスはシングルクォート) で、`<PART>` は順に `AGENTS.md:1` `AGENTS.md:2` `ROLE.md:1` `MEMORY.md:1`〜`MEMORY.md:4` `unread` の 8 本。各フックは見出し (`# <ファイル> (<絶対パス>)`) を付けてそのファイルの行境界で切った 9,000 文字までを出力する (1 行が 9,000 文字を超える場合のみ行の途中で切る)。複数部に分かれたファイルは見出しに `[n/m]` を付ける。起動・resume・`/clear`・`/compact` のたびに発火し、毎回ファイルを読むので常に最新。空・欠落のファイルや、部数が足りず出番のない枠は何も出力しない。
   - **フック数の根拠**: フック一覧は起動時に確定するので、起動後に増える分は予約した枠でしか受けられない。MEMORY.md は追記で増えるため 4 枠 (36,000 文字)、AGENTS.md は 2 枠 (18,000)、ROLE.md は 1 枠 (9,000)。実測の bot は MEMORY.md 94 文字・AGENTS.md 718 文字・ROLE.md 541 文字で、枠は十分に余る。

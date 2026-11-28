@@ -85,16 +85,13 @@ const AGENTS_MD: &str = "\
 You are {name}, a Claude Code bot. This folder is your home.
 
 - ROLE.md says who you are and how you work. Change it only when your owner asks.
-- MEMORY.md is your memory index: one line per fact, each dated (YYYY-MM-DD). Never store secrets (tokens, passwords, keys).
-- Details go in memory/<topic>.md; keep the MEMORY.md line short and point to it.
-- When you finish a piece of work, add one dated line to memory/journal/YYYY-MM-DD.md.
-- Write memory with absolute paths under this home, not under your working directory.
-- Keep memory current: fix or remove lines that turn out to be wrong.
+- Environment: write memory with absolute paths under this home, not under your working directory. Never store secrets (tokens, passwords, keys).
+- How to record memory (MEMORY.md, memory/, memory/journal/) is given in the intro your session starts with, which is regenerated at every run. If this file disagrees with the intro, the intro wins.
 
 minimal-terminal writes this file, CLAUDE.md and bot.yaml at create time; you may edit bot.yaml only when asked.
 ";
 
-const MEMORY_MD: &str = "# Memory\n\n<!-- one line per fact: `- YYYY-MM-DD fact (see memory/<topic>.md)`; no secrets -->\n";
+const MEMORY_MD: &str = "# Memory\n\n## 持ち主の指示\n\n<!-- 持ち主が書く欄。bot は勝手に変えない・消さない。矛盾したらこちらを優先 -->\n\n## 学んだこと\n\n<!-- bot が書く欄: `- YYYY-MM-DD 事実 (詳細は memory/<topic>.md)`。秘密は書かない -->\n";
 
 /// Create the bot directory and its files. Fails if the bot exists.
 pub fn create(root: &Path, name: &str, workdir: &Path) -> Result<PathBuf, String> {
@@ -371,10 +368,26 @@ pub fn pick_normal_group(is_bot: &[bool], cur: usize, last_normal: Option<usize>
 
 /// Short, regenerated at every run; the files stay the source of truth.
 /// AGENTS.md / ROLE.md / MEMORY.md arrive through the SessionStart hook (`settings_json`), not from this text.
-pub fn intro(name: &str, home: &Path) -> String {
+/// `session` is the claude session name (`--name`), which the journal lines carry.
+pub fn intro(name: &str, session: &str, home: &Path) -> String {
     let h = home.display();
     format!(
-        "あなたは bot {name}。home は {h}。{h}/AGENTS.md(規則)・{h}/ROLE.md・{h}/MEMORY.md の内容は SessionStart フックで会話の冒頭に注入される(注入されていなければ自分で読む)。memory は {h}/memory/ に絶対パスで書く。"
+        "あなたは bot {name}。このセッションの名前は {session}。home は {h}。{h}/AGENTS.md(環境)・{h}/ROLE.md・{h}/MEMORY.md の内容は SessionStart フックで会話の冒頭に注入される(注入されていなければ自分で読む)。memory は {h}/memory/ に絶対パスで書く。"
+    )
+}
+
+/// How a bot records memory. It lives in the intro (regenerated at every run) so that bots created before this
+/// rule get it too. The intro wins over whatever an older AGENTS.md says.
+pub fn record_rules(session: &str, home: &Path) -> String {
+    let h = home.display();
+    format!(
+        "【記録のルール(AGENTS.md に古い記録ルールが残っていても、これを優先する)】\
+        {h}/MEMORY.md は長期記憶で、「持ち主の指示」と「学んだこと」の 2 欄がある。持ち主の欄は勝手に変えない・消さない。矛盾したら持ち主の欄を優先する。\
+        訂正された・決定した・失敗の原因が分かった時点ですぐ「学んだこと」に `- YYYY-MM-DD 事実` を 1 行書く。詳しい説明は {h}/memory/<topic>.md に書き、MEMORY.md には要点と参照だけ置く。\
+        書く前に読み直し、同じ事実があればその行を直す。ファイル全体を書き直さない。\
+        作業の引き継ぎは {h}/memory/journal/YYYY-MM-DD.md に、作業の開始・区切り・完了・中断のたびに 1 行を `>>` で追記する(既存の行を書き換えない)。\
+        形式は `- HH:MM [{session}] [開始|途中|完了|中断] 何を / 次の一手 / 場所`。\
+        質問に答えただけの会話、「記録した」という報告、秘密情報は journal にも MEMORY.md にも書かない。"
     )
 }
 
@@ -918,9 +931,13 @@ pub fn pick_session_name(cfg: &BotConfig, resume: Resume, open: &[String]) -> St
     }
 }
 
-/// `intro` plus, when claude is installed, how to message other bots.
-fn full_intro(cfg: &BotConfig, home: &Path, exe: &Path) -> String {
-    let mut text = intro(&cfg.name, home);
+/// `intro` plus the recording rules (`rules`: skipped by the inline fallback, see `run_command`) plus, when claude
+/// is installed, how to message other bots.
+fn full_intro(cfg: &BotConfig, home: &Path, exe: &Path, session: &str, rules: bool) -> String {
+    let mut text = intro(&cfg.name, session, home);
+    if rules {
+        text.push_str(&record_rules(session, home));
+    }
     if claude_available() {
         let peers = load_peers(home).unwrap_or_default();
         text.push(' ');
@@ -936,7 +953,7 @@ pub fn run_command(cfg: &BotConfig, home: &Path, exe: &Path, resume: Resume, ses
     // The line goes through the pty's canonical-mode line buffer (MAX_CANON, 1024 bytes on macOS); anything beyond
     // is dropped, which left the shell at a `quote>` prompt. So the long texts live in files under `<home>/.run/`
     // and the line only references them. If the files cannot be written, fall back to inline arguments.
-    let intro_text = full_intro(cfg, home, exe);
+    let intro_text = full_intro(cfg, home, exe, session_name, true);
     let settings = settings_json(exe, home, session_name);
     let dir = home.join(".run");
     let intro_file = dir.join(format!("{session_name}.intro.md"));
@@ -950,7 +967,11 @@ pub fn run_command(cfg: &BotConfig, home: &Path, exe: &Path, resume: Resume, ses
             shell_quote(&settings_file.to_string_lossy()),
         )
     } else {
-        (["--append-system-prompt".to_string(), shell_quote(&intro_text)], shell_quote(&settings))
+        // The recording rules (~1.5 KB) alone would overflow the line, so the fallback leaves them out and keeps the
+        // short intro; the cost is that this run records by whatever AGENTS.md says. The settings are inline too, so
+        // this path is already best-effort.
+        let short = full_intro(cfg, home, exe, session_name, false);
+        (["--append-system-prompt".to_string(), shell_quote(&short)], shell_quote(&settings))
     };
     let mut parts = vec!["claude".to_string(), "--name".into(), shell_quote(session_name)];
     parts.extend(intro_args);
@@ -1394,6 +1415,68 @@ mod tests {
         let c = run_command(&cfg, home, exe, Resume::Id("abc-1"), "mt-bot-b-01");
         assert!(c.ends_with(" --resume 'abc-1'") && !c.contains("--continue"));
         assert_eq!(shell_quote("it's"), r"'it'\''s'");
+    }
+
+    #[test]
+    fn intro_carries_session_name_and_recording_rules() {
+        let root = tmp("rules");
+        let home = root.join("b");
+        std::fs::create_dir_all(&home).unwrap();
+        let exe = Path::new("/app/mt");
+        let cfg = BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default() };
+        let c = run_command(&cfg, &home, exe, Resume::New, "mt-bot-b-07");
+        assert!(!c.contains("持ち主"), "rules stay out of the command line");
+        let t = std::fs::read_to_string(home.join(".run/mt-bot-b-07.intro.md")).unwrap();
+        assert!(t.contains("このセッションの名前は mt-bot-b-07"));
+        assert!(t.contains("持ち主の指示") && t.contains("学んだこと") && t.contains("勝手に変えない"));
+        assert!(t.contains("`>>` で追記") && t.contains("[mt-bot-b-07] [開始|途中|完了|中断]"));
+        assert!(t.contains("古い記録ルールが残っていても、これを優先"));
+        assert!(t.contains(&format!("{}/memory/journal/YYYY-MM-DD.md", home.display())));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn inline_fallback_drops_rules_and_keeps_session_name() {
+        // /h/b cannot be created, so the intro goes inline.
+        let cfg = BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default() };
+        let c = run_command(&cfg, Path::new("/nonexistent-root/b"), Path::new("/app/mt"), Resume::New, "mt-bot-b-01");
+        assert!(c.contains("--append-system-prompt '") && c.contains("このセッションの名前は mt-bot-b-01"));
+        assert!(!c.contains("記録のルール"));
+    }
+
+    #[test]
+    fn templates_have_two_memory_sections_and_no_record_rules() {
+        let root = tmp("tmpl");
+        let home = create(&root, "t", Path::new("/w")).unwrap();
+        let m = std::fs::read_to_string(home.join("MEMORY.md")).unwrap();
+        assert!(m.find("## 持ち主の指示").unwrap() < m.find("## 学んだこと").unwrap());
+        let a = std::fs::read_to_string(home.join("AGENTS.md")).unwrap();
+        assert!(a.contains("intro wins") && !a.contains("memory/journal/YYYY"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn concurrent_journal_appends_keep_every_line() {
+        // The rule tells bots to append with `>>` (O_APPEND), one short line per write.
+        use std::io::Write;
+        let d = tmp("append");
+        let f = d.join("j.md");
+        let hs: Vec<_> = (0..8)
+            .map(|t| {
+                let f = f.clone();
+                std::thread::spawn(move || {
+                    for i in 0..200 {
+                        let mut fh = std::fs::OpenOptions::new().create(true).append(true).open(&f).unwrap();
+                        fh.write_all(format!("- 10:00 [s{t}] [途中] 何か {i} / 次 / 場所\n").as_bytes()).unwrap();
+                    }
+                })
+            })
+            .collect();
+        hs.into_iter().for_each(|h| h.join().unwrap());
+        let text = std::fs::read_to_string(&f).unwrap();
+        assert_eq!(text.lines().count(), 1600);
+        assert!(text.lines().all(|l| l.starts_with("- 10:00 [s") && l.ends_with("場所")));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
