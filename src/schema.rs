@@ -317,12 +317,12 @@ pub struct WindowSection {
     /// Initial window height in terminal rows (1-1000). Not used when the previous window state is restored.
     #[schemars(extend("minimum" = 1, "maximum" = 1000, "x-apply" = "restart"))]
     pub rows: Option<u32>,
-    /// Alpha of the background, 0.0 (clear) - 1.0 (opaque); text stays opaque. Changes apply
-    /// immediately, except that crossing 1.0 (opaque <-> translucent) needs a restart.
-    #[schemars(extend("minimum" = 0, "maximum" = 1, "x-apply" = "conditional"))]
+    /// Alpha of the background, 0.0 (clear) - 1.0 (opaque); text stays opaque. Below 1.0 the
+    /// window itself becomes see-through; changes apply immediately, including crossing 1.0.
+    #[schemars(extend("minimum" = 0, "maximum" = 1, "x-apply" = "immediate"))]
     pub opacity: Option<f32>,
     /// Blur what is behind the window (macOS; only effective when opacity < 1).
-    #[schemars(extend("x-apply" = "restart"))]
+    #[schemars(extend("x-apply" = "immediate"))]
     pub blur: Option<bool>,
     /// Image drawn behind everything; only visible when opacity < 1.
     #[schemars(extend("x-apply" = "immediate"))]

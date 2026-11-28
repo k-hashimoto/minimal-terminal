@@ -53,9 +53,9 @@ mtime ポーリング (500ms) / Reload Config (Cmd+Shift+R) が config.yaml と�
 
 | 項目 | テーマ切替/リロード時 |
 |---|---|
-| `font.*`, `theme.*` (配色/mode), `ui.sidebar_width`, `window.opacity` (1.0 を跨がない変更), `window.background_image` | 即時反映 |
+| `font.*`, `theme.*` (配色/mode), `ui.sidebar_width`, `window.opacity` / `window.blur` (1.0 を跨いでも可), `window.background_image` | 即時反映 |
 | `terminal.shell/args/working_directory/env/scrollback` | 新規タブ/ペインから反映 |
-| `window.columns/rows`, `window.opacity` の 1.0 跨ぎ, `window.blur` | 再起動が必要 (旧値を維持しステータスバーに通知) |
+| `window.columns/rows` | 再起動が必要 (旧値を維持しステータスバーに通知) |
 
 ## mode: system
 `mode` の値に従うだけ。OS の light/dark に応じた自動切替は対象外。

@@ -2055,7 +2055,7 @@
           "default": 31
         },
         "opacity": {
-          "description": "Alpha of the background, 0.0 (clear) - 1.0 (opaque); text stays opaque. Changes apply\nimmediately, except that crossing 1.0 (opaque <-> translucent) needs a restart.",
+          "description": "Alpha of the background, 0.0 (clear) - 1.0 (opaque); text stays opaque. Below 1.0 the\nwindow itself becomes see-through; changes apply immediately, including crossing 1.0.",
           "type": [
             "number",
             "null"
@@ -2063,7 +2063,7 @@
           "format": "float",
           "minimum": 0,
           "maximum": 1,
-          "x-apply": "conditional",
+          "x-apply": "immediate",
           "default": 1.0
         },
         "blur": {
@@ -2072,7 +2072,7 @@
             "boolean",
             "null"
           ],
-          "x-apply": "restart",
+          "x-apply": "immediate",
           "default": false
         },
         "background_image": {

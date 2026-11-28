@@ -112,6 +112,32 @@ pub fn apply_theme_mode(cx: &mut App) {
     }
 }
 
+/// Make the window see-through (or not) to match `window.opacity` / `window.blur`.
+/// gpui-component's Root plugin paints the whole window with the opaque
+/// `theme.tokens.background`, which would hide a transparent/blurred window, so
+/// Root's own style (refined after the plugin's) overrides it: clear when translucent,
+/// the theme background otherwise. Called at startup and after every config reload, so
+/// crossing opacity 1.0 or toggling blur needs no restart.
+pub fn apply_window_background(window: &mut Window, cx: &mut App) {
+    use gpui_kit::{base::Root, Styled as _, WindowBackgroundAppearance};
+    let w = config::get().window.clone();
+    let translucent = w.opacity < 1.0;
+    window.set_background_appearance(match (translucent, w.blur) {
+        (false, _) => WindowBackgroundAppearance::Opaque,
+        (true, true) => WindowBackgroundAppearance::Blurred,
+        (true, false) => WindowBackgroundAppearance::Transparent,
+    });
+    let bg = if translucent {
+        gpui_kit::hsla(0., 0., 0., 0.)
+    } else {
+        hsla(config::get().theme.background)
+    };
+    Root::update(window, cx, |root, _, cx| {
+        root.style().background = Some(bg.into());
+        cx.notify();
+    });
+}
+
 /// Install the key bindings and menus (see `keymap`); called again after a config reload.
 pub fn bind_keys(cx: &mut App) {
     crate::keymap::apply(cx);
@@ -527,6 +553,7 @@ impl Workspace {
         match config::reload() {
             Ok(o) => {
                 apply_theme_mode(cx);
+                apply_window_background(window, cx);
                 // Drops the old bindings and installs the new ones (+ menu hints).
                 crate::keymap::apply(cx);
                 self.apply_filetree_config();

@@ -29,7 +29,7 @@
 # 設定の説明ドキュメントは起動時に ~/.config/minimal-terminal/docs/ へ自動生成されます (README.md から読めます)。
 #
 # リロード: Cmd+Shift+R / メニュー「Reload Config」、またはファイル保存で自動反映 (テーマファイルも監視)。
-# 再起動が必要な項目 (window.columns/rows, opacity の 1.0 跨ぎ, window.blur) は旧値を維持しステータスバーに通知します。
+# 再起動が必要な項目 (window.columns/rows) は旧値を維持しステータスバーに通知します。
 theme: dark.yaml
 
 # --- ai --- (起動時にのみ参照。変更は再起動で反映。詳細: docs/claude-skill.md)

@@ -107,20 +107,9 @@ fn main() {
             cx.new(|cx| Workspace::new(window, cx))
         })
         .expect("open window");
-        // gpui-component's Root plugin paints the whole window with the opaque
-        // `theme.tokens.background`, which hides the transparent/blurred window
-        // behind it. Root's own style is refined after the plugin's, so clear it.
-        if cfg.window.opacity < 1.0 {
-            use gpui_kit::{base::Root, hsla, Styled as _};
-            handle
-                .update(cx, |_, window, cx| {
-                    Root::update(window, cx, |root, _, cx| {
-                        root.style().background = Some(hsla(0., 0., 0., 0.).into());
-                        cx.notify();
-                    })
-                })
-                .expect("update root");
-        }
+        handle
+            .update(cx, |_, window, cx| workspace::apply_window_background(window, cx))
+            .expect("apply window background");
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 ipc::cleanup();

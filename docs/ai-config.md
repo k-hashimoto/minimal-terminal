@@ -57,7 +57,7 @@ $ minimal-terminal config keys window --json | jq -r '.[] | [.path,.apply] | @ts
 | `restart` | **アプリの再起動が必要**。リロードしても旧値のまま (ステータスバーに通知される) |
 | `conditional` | `window.opacity`: 1.0 を跨がない変更は即時、跨ぐ変更 (不透明 ⇔ 透過) は再起動が必要 |
 
-再起動が必要な項目: `window.columns` / `window.rows` / `window.blur` / `window.opacity` の 1.0 跨ぎ / `startup.*` (次回起動時に適用)。再起動はユーザーの操作が必要。AI が勝手にアプリを終了・再起動しないこと。
+再起動が必要な項目: `window.columns` / `window.rows` / `startup.*` (次回起動時に適用)。再起動はユーザーの操作が必要。AI が勝手にアプリを終了・再起動しないこと。
 
 ## テーマと設定の優先順位
 
@@ -77,12 +77,12 @@ $ minimal-terminal config keys window --json | jq -r '.[] | [.path,.apply] | @ts
 
 ## レシピ
 
-透過を強くする (`window.opacity` は 0.0 透明 〜 1.0 不透明)。現在 1.0 (不透明) からの変更は**再起動が必要**。すでに 1.0 未満なら即時。
+透過を強くする (`window.opacity` は 0.0 透明 〜 1.0 不透明)。即時反映 (1.0 を跨いでも再起動不要)。
 
 ```yaml
 window:
   opacity: 0.7
-  blur: true        # 背後をぼかす (macOS)。再起動が必要
+  blur: true        # 背後をぼかす (macOS)
 ```
 
 ダーク/ライトを切り替える:
@@ -221,8 +221,8 @@ window:
 | `filetree.max_entries` | integer | 1..1000000 | `5000` | immediate | Entries shown per directory; the rest becomes "...and N more" (1-1000000). |
 | `window.columns` | integer | 1..1000 | `129` | restart | Initial window width in terminal columns (1-1000). Not used when the previous window state is restored. |
 | `window.rows` | integer | 1..1000 | `31` | restart | Initial window height in terminal rows (1-1000). Not used when the previous window state is restored. |
-| `window.opacity` | number | 0..1 | `1.0` | conditional | Alpha of the background, 0.0 (clear) - 1.0 (opaque); text stays opaque. Changes apply immediately, except that crossing 1.0 (opaque <-> translucent) needs a restart. |
-| `window.blur` | boolean | - | `false` | restart | Blur what is behind the window (macOS; only effective when opacity < 1). |
+| `window.opacity` | number | 0..1 | `1.0` | immediate | Alpha of the background, 0.0 (clear) - 1.0 (opaque); text stays opaque. Below 1.0 the window itself becomes see-through; changes apply immediately, including crossing 1.0. |
+| `window.blur` | boolean | - | `false` | immediate | Blur what is behind the window (macOS; only effective when opacity < 1). |
 | `window.background_image.path` | string | - | - | immediate | Image file. A relative path is resolved from the directory of the file that contains this value (theme file or config.yaml); `~` and absolute paths work too. Must exist. |
 | `window.background_image.fit` | string | cover \| contain \| stretch \| center | - | immediate | How the image is fitted to the window. |
 | `window.background_image.opacity` | number | 0..1 | - | immediate | Image opacity, 0.0-1.0. |

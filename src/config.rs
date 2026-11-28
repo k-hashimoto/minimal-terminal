@@ -461,14 +461,6 @@ pub fn reload() -> Result<ReloadOutcome, String> {
 
     // Startup-only settings: keep the running values so state stays consistent.
     let mut restart_required = Vec::new();
-    if (new.window.opacity < 1.0) != (old.window.opacity < 1.0) {
-        new.window.opacity = old.window.opacity;
-        restart_required.push("window.opacity (opaque <-> translucent)");
-    }
-    if new.window.blur != old.window.blur {
-        new.window.blur = old.window.blur;
-        restart_required.push("window.blur");
-    }
     if (new.window.columns, new.window.rows) != (old.window.columns, old.window.rows) {
         new.window.columns = old.window.columns;
         new.window.rows = old.window.rows;
