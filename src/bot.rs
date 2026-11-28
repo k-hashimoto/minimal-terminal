@@ -127,6 +127,23 @@ pub fn load(root: &Path, name: &str) -> Result<BotConfig, String> {
     Ok(cfg)
 }
 
+/// Cheap change signature of the bots dir (names + mtimes of the dir, `bot.yaml`, `SOUL.md`), so a poller
+/// can tell when the list needs re-reading without parsing anything.
+pub fn stamp(root: &Path) -> Vec<(String, Option<std::time::SystemTime>, Option<std::time::SystemTime>, Option<std::time::SystemTime>)> {
+    let mt = |p: PathBuf| std::fs::metadata(p).ok()?.modified().ok();
+    let mut v: Vec<_> = std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| {
+            let p = e.path();
+            (e.file_name().to_string_lossy().into_owned(), mt(p.clone()), mt(p.join("bot.yaml")), mt(p.join("SOUL.md")))
+        })
+        .collect();
+    v.sort_by(|a, b| a.0.cmp(&b.0));
+    v
+}
+
 /// All readable bots, sorted by name, with the first non-empty line of SOUL.md.
 pub fn list(root: &Path) -> Vec<(BotConfig, String)> {
     let mut v: Vec<(BotConfig, String)> = std::fs::read_dir(root)
@@ -182,6 +199,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn stamp_changes_when_bots_appear_or_soul_changes() {
+        let root = tmp("stamp");
+        let empty = stamp(&root);
+        assert!(empty.is_empty() && list(&root).is_empty());
+        create(&root, "a", &root).unwrap();
+        let one = stamp(&root);
+        assert_ne!(one, empty);
+        assert_eq!(list(&root).len(), 1);
+        assert_eq!(stamp(&root), one);
+        // SOUL.md edits show up in the list line, so they must change the stamp too
+        let soul = root.join("a/SOUL.md");
+        std::fs::write(&soul, "x").unwrap();
+        std::fs::File::options().write(true).open(&soul).unwrap()
+            .set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
+        assert_ne!(stamp(&root), one);
+        std::fs::remove_dir_all(root.join("a")).unwrap();
+        assert_eq!(stamp(&root), empty);
     }
 
     #[test]

@@ -40,7 +40,7 @@ minimal-terminal bot list
 
 Groups 表示のグループ一覧の下に折りたたみ可能な `BOTS <件数>` セクションを出す (bot が 0 件、または `ui.show_bots: false` のときは出さない)。
 
-- 一覧は `bot list` と同じ (`~/.minimal-terminal/bots` または `$MINIMAL_TERMINAL_BOTS_DIR`)。更新は起動時・設定リロード時・セクションを開いたとき (ファイル監視なし)。
+- 一覧は `bot list` と同じ (`~/.minimal-terminal/bots` または `$MINIMAL_TERMINAL_BOTS_DIR`)。更新は起動時・設定リロード時・セクションを開いたときに加え、既存の設定ファイル監視 (500ms ポーリング) に相乗りして bots ディレクトリ (bot ごとの dir / `bot.yaml` / `SOUL.md` の mtime) の変化を検知したとき。アプリ内で `bot create` した直後や、外部で bot を作成/削除/SOUL.md を編集した場合も自動で反映され、0 件→1 件でセクションが現れる (開閉状態は既定の開)。
 - 行をクリックすると `bot run <name>` と同じコマンド (workdir を cwd、導入文付き `claude`) を新規タブで実行する。`--continue` 相当はサイドバーからは出せない (端末から `bot run <name> --continue`)。
 - その bot をサイドバーから起動したペインがまだ開いていれば、再クリックは新規起動せずそのペインへ切り替える。起動中は行頭が `●` (閉じていれば `○`)。`bot run` を端末から打った場合は対象外 (別ペインになる)。
 - 実行中の `claude` は既存のグループアイコン (`ui.show_group_icons`) でそのまま分かる。追加実装なし。

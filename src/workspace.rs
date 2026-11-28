@@ -456,6 +456,8 @@ pub struct Workspace {
     /// Bots listed in the sidebar (name, workdir): re-read at launch, config reload and when opening the section.
     bots: Vec<(String, String)>,
     bots_open: bool,
+    /// `bot::stamp` at the last `refresh_bots`; the config poller compares it to pick up bots created/removed outside the app.
+    bots_stamp: Vec<(String, Option<std::time::SystemTime>, Option<std::time::SystemTime>, Option<std::time::SystemTime>)>,
     /// The pane a sidebar click started per bot, so the next click switches to it while it lives.
     bot_panes: std::collections::HashMap<String, EntityId>,
     tree: filetree::Tree,
@@ -497,6 +499,7 @@ impl Workspace {
             sidebar_mode: session::SidebarMode::Groups,
             bots: Vec::new(),
             bots_open: true,
+            bots_stamp: Vec::new(),
             bot_panes: Default::default(),
             tree: filetree::Tree::new(PathBuf::from("/"), Self::tree_opts()),
             tree_rows: None,
@@ -675,6 +678,9 @@ impl Workspace {
             let mut pending = None;
             loop {
                 smol::Timer::after(std::time::Duration::from_millis(500)).await;
+                if this.update(cx, |this, cx| this.poll_bots(cx)).is_err() {
+                    break;
+                }
                 let m = config::config_mtime();
                 if m == last {
                     pending = None;
@@ -2004,8 +2010,25 @@ impl Workspace {
         self.open_files(files, anchor, req.wait, reply, window, cx);
     }
 
+    /// Called from the config poll tick: re-read the list when the bots dir changed (e.g. `bot create`
+    /// in a terminal pane). Needed because with 0 bots the section is hidden and cannot be reopened.
+    fn poll_bots(&mut self, cx: &mut Context<Self>) {
+        let stamp = match crate::bot::default_root() {
+            Some(r) if config::get().ui.show_bots => crate::bot::stamp(&r),
+            _ => Vec::new(),
+        };
+        if stamp != self.bots_stamp {
+            self.refresh_bots();
+            cx.notify();
+        }
+    }
+
     /// Re-read the bot list for the sidebar (cheap: a few small files).
     fn refresh_bots(&mut self) {
+        self.bots_stamp = match crate::bot::default_root() {
+            Some(r) if config::get().ui.show_bots => crate::bot::stamp(&r),
+            _ => Vec::new(),
+        };
         self.bots = if config::get().ui.show_bots {
             crate::bot::default_root()
                 .map(|r| crate::bot::list(&r).into_iter().map(|(c, _)| (c.name, c.workdir)).collect())
