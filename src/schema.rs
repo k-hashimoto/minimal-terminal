@@ -149,6 +149,13 @@ pub struct UiSection {
     /// is opened.
     #[schemars(extend("x-apply" = "immediate"))]
     pub show_bots: Option<bool>,
+    /// Show which bots are busy in the BOTS section: a pulsing green dot while a bot's claude is working, a
+    /// steady amber dot while it waits for a permission prompt, nothing while idle. A bot with several open
+    /// sessions shows the busiest one, and each session row shows its own. Needs the activity hooks that `bot run`
+    /// passes to claude, so sessions that were already open before this version show nothing until reopened.
+    /// The pulse is static when the OS "Reduce motion" setting is on.
+    #[schemars(extend("x-apply" = "immediate"))]
+    pub show_bot_activity: Option<bool>,
     /// Agent detection rules; the first rule that matches wins. A group shows the icon of the first of its
     /// terminal panes (active pane first) that runs a matching process. An empty list disables the icons.
     /// An entry that only has a built-in `name` (claude, antigravity) uses that built-in's `match`/`icon`.
@@ -1031,6 +1038,7 @@ ui:
   sidebar_width: 250
   show_group_icons: false
   show_bots: false
+  show_bot_activity: false
   group_icons:
     - name: claude
     - {{ name: mine, match: ["my-agent", "args:my-agent", "re:^agent[0-9]$"], icon: antigravity }}
@@ -1107,6 +1115,7 @@ startup:
             ("ui: { sidebar_width: 50 }", "ui.sidebar_width"),
             ("ui: { show_group_icons: 1 }", "ui.show_group_icons"),
             ("ui: { show_bots: 1 }", "ui.show_bots"),
+            ("ui: { show_bot_activity: 1 }", "ui.show_bot_activity"),
             ("ai: { claude_skill: { install: maybe } }", "ai.claude_skill.install"),
             ("ai: { claude_skill: { install: true } }", "ai.claude_skill.install"),
             ("ui: { group_icons: [ { name: x, match: [], icon: claude } ] }", "ui.group_icons[0]"),

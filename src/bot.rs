@@ -706,15 +706,102 @@ fn unread_section(home: &Path) -> String {
     out
 }
 
-/// `--settings` JSON: a SessionStart hook (startup/resume/clear/compact) running `<exe> bot context --home <home>`.
+/// What a bot session is doing, as written by the activity hooks (`bot state`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Activity {
+    /// claude is generating / running tools.
+    Working,
+    /// claude is blocked on a permission prompt.
+    Waiting,
+}
+
+/// A `working` state older than this is ignored (claude may have died or been interrupted without a Stop hook).
+/// PostToolUse refreshes it during a turn, so only a single tool call longer than this is misread as idle.
+pub const WORKING_STALE_SECS: u64 = 600;
+/// A permission prompt can sit for a long time while the user is away.
+pub const WAITING_STALE_SECS: u64 = 3600;
+
+/// `<home>/.run/<session>.state`: one line `working|waiting|idle <unix seconds>`.
+pub fn state_file(home: &Path, session: &str) -> PathBuf {
+    home.join(".run").join(format!("{session}.state"))
+}
+
+pub fn unix_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// Record `state` (`working`, `waiting` or `idle`) for a session. Atomic (temp file + rename) so the sidebar
+/// never reads a half-written file.
+pub fn write_state(home: &Path, session: &str, state: &str, now: u64) -> Result<(), String> {
+    if !matches!(state, "working" | "waiting" | "idle") {
+        return Err(format!("unknown state `{state}` (working, waiting or idle)"));
+    }
+    if session.is_empty() || session.contains(['/', '\\', '\0']) || session.starts_with('.') {
+        return Err(format!("invalid session name `{session}`"));
+    }
+    let file = state_file(home, session);
+    let dir = file.parent().unwrap_or(home);
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let tmp = dir.join(format!(".{session}.state.{}", std::process::id()));
+    std::fs::write(&tmp, format!("{state} {now}\n")).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, &file).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("{}: {e}", file.display())
+    })
+}
+
+/// The session's current activity; `None` when idle, absent, unreadable or stale.
+pub fn read_state(home: &Path, session: &str, now: u64) -> Option<Activity> {
+    let text = std::fs::read_to_string(state_file(home, session)).ok()?;
+    parse_state(&text, now)
+}
+
+fn parse_state(text: &str, now: u64) -> Option<Activity> {
+    let mut it = text.split_whitespace();
+    let kind = it.next()?;
+    let at: u64 = it.next()?.parse().ok()?;
+    let age = now.saturating_sub(at);
+    match kind {
+        "working" if age <= WORKING_STALE_SECS => Some(Activity::Working),
+        "waiting" if age <= WAITING_STALE_SECS => Some(Activity::Waiting),
+        _ => None,
+    }
+}
+
+/// One bot's row state from its sessions: any waiting beats any working (it needs the user), else working, else none.
+/// Pass only sessions whose pane is still open: the state of a closed pane (claude killed without a Stop) is ignored.
+pub fn aggregate(sessions: impl IntoIterator<Item = Option<Activity>>) -> Option<Activity> {
+    let mut out = None;
+    for a in sessions.into_iter().flatten() {
+        if a == Activity::Waiting {
+            return Some(a);
+        }
+        out = Some(a);
+    }
+    out
+}
+
+/// `--settings` JSON: a SessionStart hook (startup/resume/clear/compact) running `<exe> bot context --home <home>`,
+/// plus activity hooks that run `<exe> bot state --home <home> --session <session> <state>` (UserPromptSubmit and
+/// PostToolUse = working, a permission Notification = waiting, Stop and SessionEnd = idle).
 /// claude merges it with user/project settings; nothing is overwritten.
-pub fn settings_json(exe: &Path, home: &Path) -> String {
-    let command = format!("{} bot context --home {}", shell_quote(&exe.to_string_lossy()), shell_quote(&home.to_string_lossy()));
+pub fn settings_json(exe: &Path, home: &Path, session: &str) -> String {
+    let (exe_q, home_q) = (shell_quote(&exe.to_string_lossy()), shell_quote(&home.to_string_lossy()));
+    let command = format!("{exe_q} bot context --home {home_q}");
+    let state = |s: &str| format!("{exe_q} bot state --home {home_q} --session {} {s}", shell_quote(session));
+    let hook = |c: String| serde_json::json!([{ "hooks": [ { "type": "command", "command": c } ] }]);
     serde_json::json!({
-        "hooks": { "SessionStart": [ {
-            "matcher": "startup|resume|clear|compact",
-            "hooks": [ { "type": "command", "command": command } ]
-        } ] }
+        "hooks": {
+            "SessionStart": [ {
+                "matcher": "startup|resume|clear|compact",
+                "hooks": [ { "type": "command", "command": command } ]
+            } ],
+            "UserPromptSubmit": hook(state("working")),
+            "PostToolUse": hook(state("working")),
+            "Notification": [ { "matcher": "permission_prompt", "hooks": [ { "type": "command", "command": state("waiting") } ] } ],
+            "Stop": hook(state("idle")),
+            "SessionEnd": hook(state("idle")),
+        }
     })
     .to_string()
 }
@@ -765,7 +852,7 @@ pub fn run_command(cfg: &BotConfig, home: &Path, exe: &Path, resume: Resume, ses
     // is dropped, which left the shell at a `quote>` prompt. So the long texts live in files under `<home>/.run/`
     // and the line only references them. If the files cannot be written, fall back to inline arguments.
     let intro_text = full_intro(cfg, home, exe);
-    let settings = settings_json(exe, home);
+    let settings = settings_json(exe, home, session_name);
     let dir = home.join(".run");
     let intro_file = dir.join(format!("{session_name}.intro.md"));
     let settings_file = dir.join(format!("{session_name}.settings.json"));
@@ -1132,14 +1219,14 @@ mod tests {
     fn hook_settings_and_context() {
         let exe = Path::new("/app/Mini Terminal/it's");
         let home = Path::new("/h/my bot");
-        let v: serde_json::Value = serde_json::from_str(&settings_json(exe, home)).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&settings_json(exe, home, "mt-bot-b-01")).unwrap();
         let e = &v["hooks"]["SessionStart"][0];
         assert_eq!(e["matcher"], "startup|resume|clear|compact");
         assert_eq!(e["hooks"][0]["type"], "command");
         assert_eq!(e["hooks"][0]["command"], r"'/app/Mini Terminal/it'\''s' bot context --home '/h/my bot'");
         // the whole --settings argument survives one level of shell quoting
         assert!(run_command(&BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default() }, home, exe, Resume::New, "mt-bot-b-01")
-            .contains(&shell_quote(&settings_json(exe, home))));
+            .contains(&shell_quote(&settings_json(exe, home, "mt-bot-b-01"))));
 
         let d = tmp("ctx");
         assert_eq!(context(&d), "");
@@ -1186,6 +1273,82 @@ mod tests {
         assert!(std::fs::read_to_string(home.join(".run/mt-bot-b-01.intro.md")).unwrap().contains("bot send"));
         assert!(std::fs::read_to_string(home.join(".run/mt-bot-b-01.settings.json")).unwrap().contains("SessionStart"));
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn state_file_roundtrip_and_staleness() {
+        let home = tmp("state");
+        let t = 1_000_000;
+        assert_eq!(read_state(&home, "s-01", t), None);
+        write_state(&home, "s-01", "working", t).unwrap();
+        assert_eq!(read_state(&home, "s-01", t + 5), Some(Activity::Working));
+        // no temp file left behind
+        let names: Vec<String> = std::fs::read_dir(home.join(".run")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, vec!["s-01.state".to_string()]);
+        // a stale working (claude died without Stop) is ignored
+        assert_eq!(read_state(&home, "s-01", t + WORKING_STALE_SECS), Some(Activity::Working));
+        assert_eq!(read_state(&home, "s-01", t + WORKING_STALE_SECS + 1), None);
+        write_state(&home, "s-01", "waiting", t).unwrap();
+        assert_eq!(read_state(&home, "s-01", t + WORKING_STALE_SECS + 1), Some(Activity::Waiting));
+        assert_eq!(read_state(&home, "s-01", t + WAITING_STALE_SECS + 1), None);
+        write_state(&home, "s-01", "idle", t).unwrap();
+        assert_eq!(read_state(&home, "s-01", t), None);
+        // a clock that went backwards does not underflow
+        write_state(&home, "s-01", "working", t + 100).unwrap();
+        assert_eq!(read_state(&home, "s-01", t), Some(Activity::Working));
+        // garbage and bad input
+        std::fs::write(state_file(&home, "bad"), "working\n").unwrap();
+        assert_eq!(read_state(&home, "bad", t), None);
+        assert!(write_state(&home, "s", "busy", t).is_err());
+        assert!(write_state(&home, "../x", "idle", t).is_err());
+        assert!(write_state(&home, ".hidden", "idle", t).is_err());
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn aggregate_activity_over_open_sessions() {
+        use Activity::*;
+        assert_eq!(aggregate([]), None);
+        assert_eq!(aggregate([None, None]), None);
+        assert_eq!(aggregate([None, Some(Working)]), Some(Working));
+        assert_eq!(aggregate([Some(Working), Some(Working)]), Some(Working));
+        // waiting needs the user, so it wins over working
+        assert_eq!(aggregate([Some(Working), Some(Waiting), None]), Some(Waiting));
+    }
+
+    #[test]
+    fn closed_panes_do_not_count_toward_activity() {
+        // The sidebar only reads the sessions of panes that are still open: a closed pane whose claude died
+        // mid-turn leaves `working` on disk, which must not light the bot up.
+        let home = tmp("closedstate");
+        let now = unix_secs();
+        write_state(&home, "mt-bot-b-01", "working", now).unwrap();
+        write_state(&home, "mt-bot-b-02", "working", now).unwrap();
+        let mut panes: PaneTracker<u32> = PaneTracker::default();
+        panes.add("b", "mt-bot-b-01", 1);
+        panes.add("b", "mt-bot-b-02", 2);
+        let activity = |alive: &dyn Fn(u32) -> bool| {
+            aggregate(panes.open_names("b", alive).iter().map(|n| read_state(&home, n, now)))
+        };
+        assert_eq!(activity(&|id| id == 2), Some(Activity::Working));
+        assert_eq!(activity(&|_| false), None);
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn activity_hooks_in_settings() {
+        let exe = Path::new("/app/it's/minimal-terminal");
+        let home = Path::new("/h/my bot");
+        let v: serde_json::Value = serde_json::from_str(&settings_json(exe, home, "mt-bot-b-01")).unwrap();
+        let cmd = |ev: &str| v["hooks"][ev][0]["hooks"][0]["command"].as_str().unwrap().to_string();
+        let base = r"'/app/it'\''s/minimal-terminal' bot state --home '/h/my bot' --session 'mt-bot-b-01'";
+        assert_eq!(cmd("UserPromptSubmit"), format!("{base} working"));
+        assert_eq!(cmd("PostToolUse"), format!("{base} working"));
+        assert_eq!(cmd("Notification"), format!("{base} waiting"));
+        assert_eq!(v["hooks"]["Notification"][0]["matcher"], "permission_prompt");
+        assert_eq!(cmd("Stop"), format!("{base} idle"));
+        assert_eq!(cmd("SessionEnd"), format!("{base} idle"));
+        assert_eq!(v["hooks"]["SessionStart"][0]["hooks"][0]["command"], r"'/app/it'\''s/minimal-terminal' bot context --home '/h/my bot'");
     }
 
     #[test]

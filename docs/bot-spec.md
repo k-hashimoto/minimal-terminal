@@ -36,9 +36,11 @@ minimal-terminal bot delete <name> [--yes]
   claude --name 'mt-bot-<name>-NN' --append-system-prompt '<導入文>' --settings '<SessionStart フックの JSON>' [--model M] [--permission-mode P] [extra_args...] [--continue | --resume <id>]
   ```
   導入文は run のたびに生成する短い文: 「あなたは bot <name>。home は <絶対パス>。SOUL.md と MEMORY.md は SessionStart フックで注入される (されていなければ自分で読む)。memory は <home>/memory/ に絶対パスで書く」。
+  - **作業状況 hook**: 同じ `--settings` に UserPromptSubmit / PostToolUse / Notification / Stop / SessionEnd の hook も入る (「作業状況の表示」)。
   - **SOUL.md / MEMORY.md の注入**: `--settings` で SessionStart フック (matcher `startup|resume|clear|compact`) を渡す。フックのコマンドは `'<minimal-terminal の絶対パス>' bot context --home '<bot home>'` (各パスはシングルクォート)。`bot context` が SOUL.md → MEMORY.md の順に見出し付きで標準出力し、claude はこの標準出力を会話のコンテキストに追加する。起動・resume・`/clear`・`/compact` のたびに発火するので、会話が空になった後も役割と記憶が戻る。毎回ファイルを読むため常に最新で、固定コピーは持たない。空・欠落のファイルは出力しない。
   - `--settings` はユーザー/プロジェクトの settings・hooks を上書きせず、フックは併用される。
   - 「最初に読む」を導入文に置かない理由: 導入文 (システムプロンプト) は残るが、指示としての「最初のターンに読む」は `/clear`・`/compact` 後に実行されないため。
+- `state --home DIR --session NAME working|waiting|idle`: 作業状況 hook が呼ぶ内部用。状態ファイルを書く。常に exit 0。
 - `context --home DIR`: 上記フックが呼ぶ内部用。bot home の SOUL.md と MEMORY.md を見出し付きで標準出力する (アプリ外でも可)。
 - `sessions <name>`: その bot の過去セッション (id・セッション名・経過時間・要約) を新しい順に最大10件表示 (アプリ外でも可)。`run --resume <id>` で再開する。
 - `delete <name> [--yes]`: bot home を削除する。確認 (y/N、`--yes` で省略)。詳細は「削除」節。
@@ -65,7 +67,31 @@ Groups 表示のグループ一覧の下に折りたたみ可能な `BOTS <件�
 - **セッションは複製しない**: 同じセッション (同じ名前) を2つ開くことはない。一覧の開いているセッションをクリックしてもタブをアクティブにするだけで、resume はしない。旧「開いているペインへ切替」行と巡回クリックは廃止し、この操作に一本化した。
 - アイコン: bot の home に `icon.svg` / `icon.png` / `icon.jpg` / `icon.jpeg` / `icon.webp` (この順で最初に見つかったもの) があればそれを使う。無ければアプリ内蔵の `assets/icons/bots/*.svg` から bot 名で決まる1つを割り当てる (名前の FNV-1a ハッシュ → 添字。ランダムに見えるが、再起動しても同じ bot は同じアイコン。保存はしない)。内蔵アイコンは `build.rs` が `assets/icons/bots/` の SVG を全部埋め込むので、追加は SVG を置くだけでよい (`viewBox="0 0 24 24"`、`currentColor` の単色)。行頭の ○/● の代わりに表示し、実行中は通常の濃さ、停止中は半透明。SVG は文字色で塗られる。内蔵が 0 個で `icon.*` も無い bot だけ従来どおり ○/●。ファイル名の割当は内蔵の追加・削除で変わりうる。`icon.*` を同名で差し替えただけだと反映は次の更新契機 (セクションを開き直す等)。
 - 実行中かどうかは行頭の ●/○ (またはアイコンの濃さ) で分かる。bot のペインは GROUPS 側に出ないので、グループアイコン (`ui.show_group_icons`) の対象外。
-- 設定: `ui.show_bots` (既定 `true`、即時反映)。
+- 設定: `ui.show_bots` (既定 `true`、即時反映)。作業状況の表示は `ui.show_bot_activity` (既定 `true`、即時反映。下記「作業状況の表示」)。
+
+### 作業状況の表示
+
+どの bot が今 claude の応答を生成中か、承認待ちかを行の右端の点で示す (`ui.show_bot_activity`、既定 `true`)。
+
+- **表示**: 作業中 = 緑の点が脈動 (不透明度 0.3〜1.0、1.2 秒周期、最大 20fps)、承認待ち (権限確認) = 琥珀色の静止点、待機中 = 点なし (従来の濃さのまま)。点の枠は常に同じ大きさで、行は並べ替えず位置も動かない。展開した各セッション行にも個別に出す。
+- **複数セッション**: bot の行は、開いているセッションのうち承認待ちが 1 つでもあれば承認待ち、なければ作業中が 1 つでもあれば作業中 (`bot::aggregate`)。承認待ちを優先するのは、ユーザーの操作が要るのがそちらだから。
+- **判定方法 = claude の hooks**: 端末出力の更新有無 (誤判定が多い: 出力が止まっても考え中、出力が続いても待機のことがある) や jsonl の更新時刻 (書き込みが遅れ、承認待ちが分からない) より誤判定が少ない。`bot run` が `--settings` で渡す JSON に、SessionStart に加えて下記を足す。コマンドは `'<minimal-terminal>' bot state --home '<bot home>' --session '<セッション名>' <状態>`。起動コマンド行は増えない (settings はこれまでどおりファイルで渡す。1024 バイト制限のテストも維持)。
+
+  | hook | 書く状態 |
+  |---|---|
+  | `UserPromptSubmit` (作業開始) | working |
+  | `PostToolUse` (承認後の再開と、長い作業中の時刻更新) | working |
+  | `Notification` (matcher `permission_prompt`) | waiting |
+  | `Stop` (作業終了)、`SessionEnd` | idle |
+
+  `idle_prompt` の通知は使わない: 作業が終わってしばらく入力が無いだけで、「承認待ち」ではなく待機中だから。
+- **状態ファイル**: `<bot home>/.run/<セッション名>.state`。1 行 `working|waiting|idle <unix 秒>`。一時ファイルへ書いて rename (原子的)。`bot state` は失敗しても常に exit 0 で、claude を止めない。
+- **読み方**: 既存の 500ms ポーリングに相乗りし、**サイドバーから起動して今開いているペインのセッションだけ**の状態ファイル (数個の小さなファイル) を読む。bots の stamp (ディレクトリ/yaml/SOUL.md の mtime) には含めず、読んだ結果が変わったときだけ再描画する。アニメーションは作業中の点がある間だけ gpui が再描画する (無ければ常時再描画は走らない)。
+- **異常終了への備え**: ペインが閉じたセッションの状態は読まない (claude が Stop なしで落ちて `working` が残っても点かない)。`working` は 10 分、`waiting` は 60 分更新が無ければ無効 (待機扱い)。Esc での中断は Stop が来ないことがあり、その場合は最大 10 分 (または次の hook まで) 作業中のまま残る。1 回のツール実行が 10 分を超えると、その間は待機に見える。
+- **Reduce Motion**: gpui が起動時に macOS の「視差効果を減らす」を読む (`App::reduce_motion`)。有効なら脈動せず緑の静止点。設定側にアニメーションだけを止める項目は持たない (`ui.show_bot_activity: false` で表示ごと消せる)。
+- **既存セッション**: hook は起動時に `--settings` で渡す仕組みなので、**この機能が入る前から開いているセッションには入っていない**。そのセッションは従来の表示のまま (点が出ない)。開き直す (展開した一覧から resume) と有効になる。claude 未導入や settings の書き込み失敗時も従来どおり動く (後者はインラインの `--settings` に切り替わるだけで hook は同じ)。
+- 対象外: チーム機能 (別 issue) の集約表示。
+- 未確認 (GUI 未起動): 実際の脈動の見え方、hook の発火、Reduce Motion の反映。
 
 ### 専用グループ
 

@@ -16,6 +16,8 @@ ui:
   # List the bots (experimental, ~/.minimal-terminal/bots; see docs/bot-spec.md) under the groups in the
   # sidebar; click one to run it. Hidden while there are no bots. Applied immediately on reload.
   show_bots: true
+  # Mark bots that are working (pulsing dot) or waiting for a permission (steady dot) in the BOTS list.
+  show_bot_activity: true
   # Detection rules, first match wins (the foreground processes of the group's terminal panes are checked,
   # the active pane first). `match`: plain text = part of the executable name, `args:text` = part of the
   # arguments (e.g. node scripts), `re:pattern` = regex on the full command line. `icon`: a built-in name

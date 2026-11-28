@@ -1,7 +1,7 @@
 //! Tabs, split panes and the status bar.
 
 use gpui_kit::{
-    actions,
+    actions, Animation, AnimationExt,
     component::{
         resizable::{h_resizable, resizable_panel, v_resizable, ResizableState},
         status_bar::StatusBar,
@@ -63,6 +63,26 @@ fn group_icon_slot(rule: Option<&crate::agent_icons::IconRule>, color: Hsla) -> 
 }
 
 /// Icon slot of a bot row: the bot home's `icon.*` or a built-in `icons/bots/*.svg` (SVGs take the text colour, rasters are drawn as they are).
+/// Activity marker at the right of a bot / session row. The slot is always the same size so the row does not
+/// shift: working = pulsing green dot (steady under Reduce Motion), waiting for a permission = steady amber, idle = empty.
+fn activity_dot(a: Option<crate::bot::Activity>, id: impl Into<ElementId>, reduce_motion: bool) -> AnyElement {
+    use crate::bot::Activity;
+    let slot = div().flex_none().size(px(8.)).flex().items_center().justify_center();
+    let dot = |rgb: u32| div().size(px(6.)).rounded(px(3.)).bg(gpui_kit::rgb(rgb));
+    match a {
+        None => slot.into_any_element(),
+        Some(Activity::Waiting) => slot.child(dot(0xe3b341)).into_any_element(),
+        Some(Activity::Working) if reduce_motion => slot.child(dot(0x3fb950)).into_any_element(),
+        Some(Activity::Working) => slot
+            .child(dot(0x3fb950).with_animation(
+                id,
+                Animation::new(std::time::Duration::from_millis(1200)).repeat().with_max_fps(20.0).with_easing(gpui_kit::pulsating_between(0.3, 1.0)),
+                |d, v| d.opacity(v),
+            ))
+            .into_any_element(),
+    }
+}
+
 fn bot_icon_slot(path: &str, color: Hsla) -> gpui_kit::Div {
     let slot = div().flex_none().size(px(GROUP_ICON_PX));
     if path.to_ascii_lowercase().ends_with(".svg") {
@@ -484,6 +504,8 @@ pub struct Workspace {
     bot_sessions: std::collections::HashMap<String, Vec<crate::bot_sessions::Session>>,
     /// The bot whose row is asking "delete?" (second click confirms).
     bot_delete_ask: Option<String>,
+    /// Activity of the open sessions of each bot, from the hook state files (bot::read_state); refreshed by the poller.
+    bot_activity: std::collections::HashMap<(String, String), crate::bot::Activity>,
     tree: filetree::Tree,
     /// `tree.rows()` of the last change (rebuilt lazily; `None` = stale).
     tree_rows: Option<Rc<Vec<Row>>>,
@@ -531,6 +553,7 @@ impl Workspace {
             bot_sessions_open: Default::default(),
             bot_sessions: Default::default(),
             bot_delete_ask: None,
+            bot_activity: Default::default(),
             tree: filetree::Tree::new(PathBuf::from("/"), Self::tree_opts()),
             tree_rows: None,
             tree_focus: cx.focus_handle(),
@@ -2086,6 +2109,33 @@ impl Workspace {
             self.refresh_bots();
             cx.notify();
         }
+        if self.refresh_bot_activity() {
+            cx.notify();
+        }
+    }
+
+    /// Re-read the activity state files of the bots' open sessions (a handful of tiny files, only for panes this
+    /// app launched, so a closed pane's leftover `working` is never looked at). True when something changed.
+    fn refresh_bot_activity(&mut self) -> bool {
+        let mut now_map = std::collections::HashMap::new();
+        if config::get().ui.show_bots && config::get().ui.show_bot_activity {
+            if let Some(root) = crate::bot::default_root() {
+                let live: std::collections::HashSet<EntityId> = self.all_panes().iter().map(|p| p.id()).collect();
+                let now = crate::bot::unix_secs();
+                for (name, _, _) in &self.bots {
+                    for session in self.bot_panes.open_names(name, |id| live.contains(&id)) {
+                        if let Some(a) = crate::bot::read_state(&root.join(name), &session, now) {
+                            now_map.insert((name.clone(), session), a);
+                        }
+                    }
+                }
+            }
+        }
+        if now_map == self.bot_activity {
+            return false;
+        }
+        self.bot_activity = now_map;
+        true
     }
 
     /// Re-read the bot list for the sidebar (cheap: a few small files).
@@ -3177,10 +3227,18 @@ impl Workspace {
                 );
             let now = std::time::SystemTime::now();
             let all_ids: Vec<EntityId> = self.all_panes().iter().map(|p| p.id()).collect();
+            let reduce = cx.reduce_motion();
             let rows = self.bots.iter().enumerate().filter(|_| open).map(|(i, (name, _, icon))| {
                 let run = this.clone();
                 let n = name.clone();
                 let live = self.bot_panes.any_live(name, |id| all_ids.contains(&id));
+                let busy = crate::bot::aggregate(
+                    self.bot_panes
+                        .open_names(name, |id| all_ids.contains(&id))
+                        .iter()
+                        .map(|s| self.bot_activity.get(&(name.clone(), s.clone())).copied()),
+                );
+                let show_activity = config::get().ui.show_bot_activity;
                 let expanded = self.bot_sessions_open.contains(name);
                 let asking = self.bot_delete_ask.as_deref() == Some(name.as_str());
                 let (tog, ask, yes, no) = (this.clone(), this.clone(), this.clone(), this.clone());
@@ -3219,6 +3277,7 @@ impl Workspace {
                     } else {
                         name.clone()
                     }))
+                    .when(show_activity && !asking, |d| d.child(activity_dot(busy, format!("bot-dot-{i}"), reduce)))
                     .when(asking, |d| {
                         d.child(small_btn(8000 + i as u64).text_color(fg).on_mouse_down(MouseButton::Left, move |_, _, cx| {
                             cx.stop_propagation();
@@ -3247,10 +3306,10 @@ impl Workspace {
                     });
                 let mut col = div().flex().flex_col().gap(px(2.)).child(row);
                 if expanded {
-                    let sess_row = |id: ElementId, text: String, click: Box<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>| {
+                    let sess_row = |id: ElementId, act: Option<crate::bot::Activity>, text: String, click: Box<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>| {
                         let t = this.clone();
                         div()
-                            .id(id)
+                            .id(id.clone())
                             .w_full()
                             .h(px(22.))
                             .flex_none()
@@ -3267,11 +3326,13 @@ impl Workspace {
                                 t.update(cx, |t, cx| click(t, window, cx));
                             })
                             .child(div().flex_1().min_w(px(0.)).truncate().child(text))
+                            .when(show_activity, |d| d.child(activity_dot(act, ElementId::from((id.clone(), "dot")), reduce)))
                     };
                     {
                         let n = name.clone();
                         col = col.child(sess_row(
                             ElementId::Name(format!("bot-new-{i}").into()),
+                            None,
                             "＋ 新規セッション".into(),
                             Box::new(move |t, w, cx| t.new_bot_session(&n, w, cx)),
                         ));
@@ -3294,6 +3355,7 @@ impl Workspace {
                         let label = format!("{} {}  {:>3}  {}", if is_open { "●" } else { "○" }, crate::bot_sessions::session_number(name, &s.name).map(|n| format!("{n:02}")).unwrap_or_default(), crate::bot_sessions::ago(s.modified, now), title);
                         col = col.child(sess_row(
                             ElementId::Name(format!("bot-sess-{i}-{j}").into()),
+                            self.bot_activity.get(&(name.clone(), s.name.clone())).copied(),
                             label,
                             Box::new(move |t, w, cx| t.open_bot_session(&n, &s, w, cx)),
                         ));

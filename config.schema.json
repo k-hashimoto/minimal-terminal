@@ -1690,6 +1690,15 @@
           "x-apply": "immediate",
           "default": true
         },
+        "show_bot_activity": {
+          "description": "Show which bots are busy in the BOTS section: a pulsing green dot while a bot's claude is working, a\nsteady amber dot while it waits for a permission prompt, nothing while idle. A bot with several open\nsessions shows the busiest one, and each session row shows its own. Needs the activity hooks that `bot run`\npasses to claude, so sessions that were already open before this version show nothing until reopened.\nThe pulse is static when the OS \"Reduce motion\" setting is on.",
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "x-apply": "immediate",
+          "default": true
+        },
         "group_icons": {
           "description": "Agent detection rules; the first rule that matches wins. A group shows the icon of the first of its\nterminal panes (active pane first) that runs a matching process. An empty list disables the icons.\nAn entry that only has a built-in `name` (claude, antigravity) uses that built-in's `match`/`icon`.\nInvalid entries are warned about and skipped one by one.",
           "type": [

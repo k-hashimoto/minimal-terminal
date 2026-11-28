@@ -18,6 +18,8 @@ commands:
   sessions <name>                 the bot's past Claude sessions (id, age, summary), newest first
   delete <name> [--yes]           move the bot home to the Trash (asks first); the workdir is never touched
   context --home DIR              print SOUL.md and MEMORY.md of a bot home (used by the SessionStart hook of `run`)
+  state --home DIR --session NAME working|waiting|idle
+                                  record what a session is doing (used by the activity hooks of `run`; the sidebar reads it)
   send --from NAME <to> <message...>
                                   send a message to a peer bot listed in NAME's peers.yaml (`-` as message = read stdin);
                                   needs `claude` on PATH. Delivered as an @-mention into the peer's open session
@@ -33,6 +35,10 @@ commands:
 ";
 
 pub fn run(args: &[String]) -> i32 {
+    // Hook target: needs no bots root ($HOME), only the paths it is given.
+    if args.first().map(String::as_str) == Some("state") {
+        return state_cmd(&args[1..]);
+    }
     let Some(root) = bot::default_root() else {
         eprintln!("minimal-terminal bot: $HOME is not set");
         return 2;
@@ -224,6 +230,21 @@ fn context_cmd(args: &[String]) -> i32 {
             2
         }
     }
+}
+
+/// Activity hook target: `bot state --home DIR --session NAME working|waiting|idle`. Never fails loudly and always
+/// exits 0: a hook error must not disturb claude.
+fn state_cmd(args: &[String]) -> i32 {
+    if let [h, home, s, session, state] = args {
+        if h == "--home" && s == "--session" {
+            if let Err(e) = bot::write_state(Path::new(home), session, state, bot::unix_secs()) {
+                eprintln!("minimal-terminal bot state: {e}");
+            }
+            return 0;
+        }
+    }
+    eprintln!("usage: minimal-terminal bot state --home DIR --session NAME working|waiting|idle");
+    0
 }
 
 fn list_cmd(root: &Path) -> Result<(), String> {
