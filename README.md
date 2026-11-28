@@ -1,5 +1,20 @@
 # minimal-terminal
 
+A "minimal" terminal emulator that combines a terminal, a simple built-in browser, a file tree, and AI bots in one app.
+
+Minimal is the point. Bots do not assume git worktrees, and the app is not designed to run many bots in parallel. The goal is modest: get two bots to work together, and no more.
+
+Settings are changed in YAML.
+
+## Requirements
+
+- macOS (11.0 or later). The UI is built on GPUI, and the bundling scripts use macOS tools.
+- Rust 1.85 or later (the crate uses edition 2024), with `cargo`.
+- Xcode command line tools (`xcrun`). The build compiles Metal shaders with `xcrun metal` / `metallib`, and the tree-sitter grammars are built with a C compiler.
+- Network access on the first build, to fetch crates from crates.io.
+
+`scripts/bundle.sh` additionally uses the macOS built-ins `sips`, `iconutil`, `codesign`, `ditto` and `xattr`. It also uses `icon.png` at the repo root (optional: without it the app is built without an icon).
+
 ## Build
 
 ```sh
@@ -26,3 +41,7 @@ On first launch (when `~/.claude` exists) a terminal tab offers to install the `
 skill, which lets Claude Code change this app's settings for you. It never overwrites a directory you
 made or edited and never reinstalls one you deleted. Opt out with `ai.claude_skill.install: never`;
 manual control: `minimal-terminal config skill install|uninstall|status`. See `docs/user/claude-skill.md`.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
