@@ -59,19 +59,75 @@ pub fn load(teams: &Path, name: &str) -> Result<TeamConfig, String> {
     Ok(cfg)
 }
 
-/// All readable teams, sorted by name.
+/// All readable teams, sorted by name. Unreadable / broken files are skipped (see `list_checked` for why).
 pub fn list(teams: &Path) -> Vec<TeamConfig> {
-    let mut v: Vec<TeamConfig> = std::fs::read_dir(teams)
+    list_checked(teams).0
+}
+
+/// Like `list`, plus a warning per team file that could not be used (broken yaml, name mismatch, invalid bot names).
+pub fn list_checked(teams: &Path) -> (Vec<TeamConfig>, Vec<String>) {
+    let mut v = Vec::new();
+    let mut warns = Vec::new();
+    for e in std::fs::read_dir(teams).into_iter().flatten().flatten() {
+        let n = e.file_name().to_string_lossy().into_owned();
+        let Some(name) = n.strip_suffix(".yaml") else { continue };
+        match load(teams, name) {
+            Ok(c) => v.push(c),
+            Err(e) => warns.push(e),
+        }
+    }
+    v.sort_by(|a, b| a.name.cmp(&b.name));
+    warns.sort();
+    (v, warns)
+}
+
+/// Cheap change signature of the teams dir (the dir itself + each file's name and mtime), so the sidebar's
+/// poller notices `team create` / `team delete` / edits made outside the app.
+pub fn stamp(teams: &Path) -> Vec<(String, Option<std::time::SystemTime>)> {
+    let mt = |p: &Path| std::fs::metadata(p).ok()?.modified().ok();
+    let mut v: Vec<_> = std::fs::read_dir(teams)
         .into_iter()
         .flatten()
         .flatten()
-        .filter_map(|e| {
-            let n = e.file_name().to_string_lossy().into_owned();
-            load(teams, n.strip_suffix(".yaml")?).ok()
-        })
+        .map(|e| (e.file_name().to_string_lossy().into_owned(), mt(&e.path())))
         .collect();
-    v.sort_by(|a, b| a.name.cmp(&b.name));
+    v.push((String::new(), mt(teams)));
+    v.sort_by(|a, b| a.0.cmp(&b.0));
     v
+}
+
+/// One team as the sidebar shows it: the members that exist as bots, as indices into the bot list (lead first).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TeamGroup {
+    pub name: String,
+    pub members: Vec<usize>,
+}
+
+/// Split the sidebar's bot list into teams and the rest. `bots` are bot names in display order.
+/// A bot belongs to at most one team (the first by team name). Names a team lists that are not bots are
+/// dropped and reported in the warnings; a team with no existing member is hidden. Never fails.
+pub fn group(bots: &[String], teams: &[TeamConfig]) -> (Vec<TeamGroup>, Vec<usize>, Vec<String>) {
+    let mut taken = vec![false; bots.len()];
+    let mut groups = Vec::new();
+    let mut warns = Vec::new();
+    for t in teams {
+        let mut members = Vec::new();
+        for b in [&t.lead, &t.worker] {
+            match bots.iter().position(|n| n == b) {
+                Some(i) if !taken[i] => {
+                    taken[i] = true;
+                    members.push(i);
+                }
+                Some(_) => warns.push(format!("team `{}`: bot `{b}` already belongs to another team", t.name)),
+                None => warns.push(format!("team `{}`: bot `{b}` does not exist", t.name)),
+            }
+        }
+        if !members.is_empty() {
+            groups.push(TeamGroup { name: t.name.clone(), members });
+        }
+    }
+    let rest = (0..bots.len()).filter(|&i| !taken[i]).collect();
+    (groups, rest, warns)
 }
 
 fn soul_lead(team: &str, lead: &str, worker: &str) -> String {
@@ -406,5 +462,40 @@ mod tests {
         let done = delete(&root, &teams, "h", Some(&trash)).unwrap();
         assert!(done.iter().all(|(_, d)| matches!(d, bot::Deleted::Trashed(_))));
         assert!(trash.join("h-lead").is_dir() && trash.join("h-w1").is_dir());
+    }
+
+    #[test]
+    fn group_splits_teams_and_rest_and_survives_missing_bots() {
+        let bots: Vec<String> = ["a-lead", "a-w1", "solo", "b-lead"].iter().map(|s| s.to_string()).collect();
+        let t = |n: &str| TeamConfig { name: n.into(), lead: format!("{n}-lead"), worker: format!("{n}-w1") };
+        let (g, rest, warns) = group(&bots, &[t("a"), t("b"), t("ghost")]);
+        assert_eq!(g, vec![TeamGroup { name: "a".into(), members: vec![0, 1] }, TeamGroup { name: "b".into(), members: vec![3] }]);
+        assert_eq!(rest, vec![2]);
+        assert_eq!(warns.len(), 3); // b-w1, ghost-lead, ghost-w1
+        // a bot claimed by two teams stays with the first
+        let dup = TeamConfig { name: "z".into(), lead: "solo".into(), worker: "a-w1".into() };
+        let (g, rest, _) = group(&bots, &[t("a"), dup]);
+        assert_eq!(g[1], TeamGroup { name: "z".into(), members: vec![2] }); // a-w1 stays with `a`
+        assert_eq!(g[0].members, vec![0, 1]);
+        assert_eq!(rest, vec![3]);
+        assert_eq!(group(&bots, &[]).1, vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn list_checked_warns_on_broken_files_and_stamp_tracks_changes() {
+        let d = std::env::temp_dir().join(format!("mt-team-chk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let empty = stamp(&d);
+        std::fs::write(d.join("ok.yaml"), "name: ok\nlead: ok-lead\nworker: ok-w1\n").unwrap();
+        std::fs::write(d.join("bad.yaml"), "name: [oops\n").unwrap();
+        std::fs::write(d.join("liar.yaml"), "name: other\nlead: x\nworker: y\n").unwrap();
+        std::fs::write(d.join("notes.txt"), "ignored").unwrap();
+        let (v, warns) = list_checked(&d);
+        assert_eq!(v.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["ok"]);
+        assert_eq!(warns.len(), 2);
+        assert_ne!(stamp(&d), empty);
+        assert_eq!(stamp(&d.join("missing")).len(), 1);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

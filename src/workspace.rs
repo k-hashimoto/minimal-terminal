@@ -490,6 +490,11 @@ pub struct Workspace {
     /// (name, workdir, icon file)
     bots: Vec<(String, String, Option<String>)>,
     bots_open: bool,
+    /// Teams defined in `teams/*.yaml` (re-read with the bots); folded teams are in `teams_folded` (memory only, like `bots_open`).
+    teams: Vec<crate::team::TeamConfig>,
+    teams_folded: std::collections::HashSet<String>,
+    /// `team::stamp` at the last `refresh_bots`.
+    teams_stamp: Vec<(String, Option<std::time::SystemTime>)>,
     /// The normal group that was active last (index; validated on use). Where the bot-settings tab goes from a bot group.
     last_normal_group: Option<usize>,
     /// `bot::stamp` at the last `refresh_bots`; the config poller compares it to pick up bots created/removed outside the app.
@@ -546,6 +551,9 @@ impl Workspace {
             sidebar_mode: session::SidebarMode::Groups,
             bots: Vec::new(),
             bots_open: true,
+            teams: Vec::new(),
+            teams_folded: Default::default(),
+            teams_stamp: Vec::new(),
             last_normal_group: None,
             bots_stamp: Vec::new(),
             bot_panes: Default::default(),
@@ -2105,7 +2113,7 @@ impl Workspace {
             Some(r) if config::get().ui.show_bots => crate::bot::stamp(&r),
             _ => Vec::new(),
         };
-        if stamp != self.bots_stamp {
+        if stamp != self.bots_stamp || Self::current_teams_stamp() != self.teams_stamp {
             self.refresh_bots();
             cx.notify();
         }
@@ -2138,8 +2146,26 @@ impl Workspace {
         true
     }
 
+    fn current_teams_stamp() -> Vec<(String, Option<std::time::SystemTime>)> {
+        match crate::bot::default_root().and_then(|r| crate::team::teams_root(&r)) {
+            Some(t) if config::get().ui.show_bots => crate::team::stamp(&t),
+            _ => Vec::new(),
+        }
+    }
+
     /// Re-read the bot list for the sidebar (cheap: a few small files).
     fn refresh_bots(&mut self) {
+        self.teams_stamp = Self::current_teams_stamp();
+        self.teams = match crate::bot::default_root().and_then(|r| crate::team::teams_root(&r)) {
+            Some(t) if config::get().ui.show_bots => {
+                let (teams, warns) = crate::team::list_checked(&t);
+                for w in warns {
+                    eprintln!("minimal-terminal: warning: {w}");
+                }
+                teams
+            }
+            _ => Vec::new(),
+        };
         self.bots_stamp = match crate::bot::default_root() {
             Some(r) if config::get().ui.show_bots => crate::bot::stamp(&r),
             _ => Vec::new(),
@@ -2159,6 +2185,10 @@ impl Workspace {
         } else {
             Vec::new()
         };
+        let names: Vec<String> = self.bots.iter().map(|b| b.0.clone()).collect();
+        for w in crate::team::group(&names, &self.teams).2 {
+            eprintln!("minimal-terminal: warning: {w}");
+        }
     }
 
     /// Sidebar click on a bot row: activate its most recently used open session, else start a new one.
@@ -3228,7 +3258,50 @@ impl Workspace {
             let now = std::time::SystemTime::now();
             let all_ids: Vec<EntityId> = self.all_panes().iter().map(|p| p.id()).collect();
             let reduce = cx.reduce_motion();
-            let rows = self.bots.iter().enumerate().filter(|_| open).map(|(i, (name, _, icon))| {
+            // Standalone bots first (as before), then each team: a foldable header and its members, indented.
+            let names: Vec<String> = self.bots.iter().map(|b| b.0.clone()).collect();
+            let (tgroups, rest, _) = crate::team::group(&names, &self.teams);
+            let mut order: Vec<(Option<String>, usize, bool)> = rest.iter().map(|&i| (None, i, false)).collect();
+            for g in &tgroups {
+                order.push((Some(g.name.clone()), usize::MAX, false));
+                if !self.teams_folded.contains(&g.name) {
+                    order.extend(g.members.iter().map(|&i| (None, i, true)));
+                }
+            }
+            let rows = order.into_iter().filter(|_| open).map(|(team, i, indent)| {
+                if let Some(team) = team {
+                    let folded = self.teams_folded.contains(&team);
+                    let t = this.clone();
+                    let key = team.clone();
+                    return div()
+                        .id(ElementId::Name(format!("team-head-{team}").into()))
+                        .w_full()
+                        .h(px(24.))
+                        .flex_none()
+                        .px(px(8.))
+                        .mt(px(2.))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_size(px(11.))
+                        .text_color(fg_dim)
+                        .rounded(px(6.))
+                        .hover(|h| h.bg(hover))
+                        .cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            t.update(cx, |t, cx| {
+                                if !t.teams_folded.remove(&key) {
+                                    t.teams_folded.insert(key.clone());
+                                }
+                                cx.notify();
+                            });
+                        })
+                        .child(div().flex_none().w(px(12.)).child(if folded { "▸" } else { "▾" }))
+                        .child(div().flex_1().min_w(px(0.)).truncate().child(team))
+                        .into_any_element();
+                }
+                let (name, _, icon) = &self.bots[i];
                 let run = this.clone();
                 let n = name.clone();
                 let live = self.bot_panes.any_live(name, |id| all_ids.contains(&id));
@@ -3253,6 +3326,7 @@ impl Workspace {
                     .h(px(28.))
                     .flex_none()
                     .px(px(8.))
+                    .when(indent, |d| d.pl(px(20.)))
                     .rounded(px(6.))
                     .flex()
                     .flex_row()
@@ -3361,7 +3435,7 @@ impl Workspace {
                         ));
                     }
                 }
-                col
+                col.into_any_element()
             });
             div().flex().flex_col().gap(px(2.)).child(head).children(rows)
         });
