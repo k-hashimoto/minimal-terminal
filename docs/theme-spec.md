@@ -38,7 +38,7 @@ font:
 既定パスで起動し config.yaml が無いとき:
 - `config.yaml` — 最小内容 (`theme: dark.yaml` + 上書きの書き方のコメント)
 - リポジトリの `themes/*.yaml` は build.rs が全てバイナリへ埋め込む (追加はファイルを置くだけ)。起動のたびに config と同じディレクトリの `themes/builtin/` へ、無い/内容が違うものだけ書き出す (先頭に管理ファイルの注記、スキーマ参照は `../../config.schema.json`)。`themes/` 直下は書かない。失敗は警告のみ。`--config` / 環境変数で場所が変わってもその config と同じディレクトリ。config.yaml の生成は既定パスのみ。
-- `themes/builtin/` から消えた (リポジトリで削除された) テーマは、ユーザーが置いた物と区別できないため削除しない (todo.md 参照)。
+- `themes/builtin/` から消えた (リポジトリで削除された) テーマは、ユーザーが置いた物と区別できないため削除しない (GitHub issue で管理)。
 - 旧バージョンが `themes/` 直下に書いた dark.yaml / light.yaml はユーザーのテーマとして優先される (古いコピー)。削除すると builtin 版が使われる。
 - `theme_dirs` (config.yaml のみ、リスト、`~` 展開、相対は config.yaml 基準、無いディレクトリは警告してスキップ) は `themes/` より優先。
 - `config themes` / `config theme-export <name>` で一覧・内容出力。
