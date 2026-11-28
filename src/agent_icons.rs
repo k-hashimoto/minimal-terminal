@@ -16,6 +16,8 @@ use crate::config::{expand_tilde, warn};
 /// One process of a foreground group: real executable path and `argv`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProcInfo {
+    /// Process id (0 = unknown).
+    pub pid: i32,
     pub exe: String,
     pub argv: Vec<String>,
 }
@@ -239,6 +241,32 @@ pub fn absolutize(ui: &mut Mapping, dir: &Path) {
     }
 }
 
+/// The interactive Claude Code session running among `procs`: `(session id, its cwd)`.
+/// Claude Code records each live process in `~/.claude/sessions/<pid>.json`.
+pub fn claude_session(procs: &[ProcInfo], home: &Path) -> Option<(String, PathBuf)> {
+    let rule = builtin_rule("claude")?;
+    procs.iter().filter(|p| p.pid > 0 && rule.matches(p)).find_map(|p| {
+        let text = std::fs::read_to_string(home.join(".claude/sessions").join(format!("{}.json", p.pid))).ok()?;
+        parse_claude_session(&text, p.pid)
+    })
+}
+
+/// `(sessionId, cwd)` of a `sessions/<pid>.json` body, if it is that process's interactive session.
+fn parse_claude_session(text: &str, pid: i32) -> Option<(String, PathBuf)> {
+    let v: serde_json::Value = serde_json::from_str(text).ok()?;
+    if v.get("pid")?.as_i64()? != i64::from(pid) || v.get("kind").and_then(|k| k.as_str()).is_some_and(|k| k != "interactive") {
+        return None;
+    }
+    let id = v.get("sessionId")?.as_str()?;
+    let cwd = v.get("cwd")?.as_str()?;
+    (valid_session_id(id) && cwd.starts_with('/')).then(|| (id.to_string(), PathBuf::from(cwd)))
+}
+
+/// Session ids are typed into a shell: accept only what a UUID is made of.
+pub fn valid_session_id(id: &str) -> bool {
+    (8..=64).contains(&id.len()) && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
 /// First rule matching any process of `procs`.
 pub fn first_match<'a>(rules: &'a [IconRule], procs: &[ProcInfo]) -> Option<&'a IconRule> {
     rules.iter().find(|r| procs.iter().any(|p| r.matches(p)))
@@ -332,17 +360,17 @@ pub fn proc_info(pid: libc::pid_t) -> Option<ProcInfo> {
     // SAFETY: size query, then a read into a buffer of that size.
     let ok = unsafe { libc::sysctl(mib.as_mut_ptr(), 3, std::ptr::null_mut(), &mut size, std::ptr::null_mut(), 0) };
     if ok != 0 || size == 0 {
-        return (!exe.is_empty()).then(|| ProcInfo { exe, argv: Vec::new() });
+        return (!exe.is_empty()).then(|| ProcInfo { pid, exe, argv: Vec::new() });
     }
     let mut buf = vec![0u8; size];
     // SAFETY: as above.
     let ok = unsafe { libc::sysctl(mib.as_mut_ptr(), 3, buf.as_mut_ptr() as *mut libc::c_void, &mut size, std::ptr::null_mut(), 0) };
     if ok != 0 {
-        return (!exe.is_empty()).then(|| ProcInfo { exe, argv: Vec::new() });
+        return (!exe.is_empty()).then(|| ProcInfo { pid, exe, argv: Vec::new() });
     }
     buf.truncate(size);
     let argv = parse_procargs2(&buf).unwrap_or_default();
-    Some(ProcInfo { exe, argv })
+    Some(ProcInfo { pid, exe, argv })
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -373,6 +401,9 @@ pub struct IconAssets;
 
 impl gpui_kit::AssetSource for IconAssets {
     fn load(&self, path: &str) -> gpui_kit::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        if let Some(stem) = path.strip_prefix("icons/bots/").and_then(|p| p.strip_suffix(".svg")) {
+            return Ok(crate::bot::BOT_ICONS.iter().find(|(n, _)| *n == stem).map(|(_, b)| std::borrow::Cow::Borrowed(*b)));
+        }
         if let Some(name) = path.strip_prefix("icons/").and_then(|p| p.strip_suffix(".svg")) {
             return Ok(BUILTIN_ICONS.iter().find(|(n, _)| *n == name).map(|(_, b)| std::borrow::Cow::Borrowed(*b)));
         }
@@ -393,7 +424,7 @@ mod tests {
     use gpui_kit::AssetSource as _;
 
     fn p(exe: &str, argv: &[&str]) -> ProcInfo {
-        ProcInfo { exe: exe.into(), argv: argv.iter().map(|s| s.to_string()).collect() }
+        ProcInfo { pid: 0, exe: exe.into(), argv: argv.iter().map(|s| s.to_string()).collect() }
     }
 
     fn yaml(s: &str) -> Value {
@@ -406,6 +437,15 @@ mod tests {
 
     fn name_of(procs: &[ProcInfo]) -> Option<String> {
         first_match(&rules(), procs).map(|r| r.name.clone())
+    }
+
+    #[test]
+    fn reads_claude_session_file() {
+        let ok = r#"{"pid":42,"sessionId":"3c622307-9517-423e-a76b-96095ec8beb2","cwd":"/a/b","kind":"interactive"}"#;
+        assert_eq!(parse_claude_session(ok, 42), Some(("3c622307-9517-423e-a76b-96095ec8beb2".into(), "/a/b".into())));
+        assert_eq!(parse_claude_session(ok, 43), None, "pid mismatch (stale file)");
+        assert_eq!(parse_claude_session(&ok.replace("interactive", "daemon"), 42), None);
+        assert_eq!(parse_claude_session(&ok.replace("3c62", "; rm "), 42), None, "ids are shell-typed");
     }
 
     #[test]

@@ -607,6 +607,7 @@ pub fn effective_json(cfg: &Config, raw_startup: Option<&Value>) -> Value {
         "session": {
             "restore": cfg.session.restore,
             "restore_window": cfg.session.restore_window,
+            "resume_claude": cfg.session.resume_claude,
             "save_interval_secs": cfg.session.save_interval_secs,
         },
         "ai": { "claude_skill": { "install": cfg.ai.claude_skill_install.as_str() } },

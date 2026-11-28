@@ -292,6 +292,9 @@ pub struct SessionSection {
     /// true: also restore the window size/position/maximized state and the sidebar (needs `restore`).
     /// false: open at window.columns/rows.
     pub restore_window: Option<bool>,
+    /// true: terminal panes that were running Claude Code when the app quit are restored with
+    /// `claude --resume <session id>` typed in (needs `restore`). false: plain shells.
+    pub resume_claude: Option<bool>,
     /// While the state changes it is written at most this often, in seconds (1-3600).
     #[schemars(extend("minimum" = 1, "maximum" = 3600))]
     pub save_interval_secs: Option<u32>,
@@ -370,7 +373,7 @@ pub struct TerminalSection {
     pub shell: Option<String>,
     /// Arguments passed to the shell, e.g. ["-l"].
     pub args: Option<Vec<String>>,
-    /// Directory of new tabs/panes; `~` is expanded. A missing directory => warning + home directory.
+    /// Directory of new tabs, and of split panes when the focused pane's directory is unknown (a split normally starts in the focused pane's directory); `~` is expanded. A missing directory => warning + home directory.
     #[schemars(extend("pattern" = "\\S"))]
     pub working_directory: Option<String>,
     /// Scrollback lines (0-1000000).

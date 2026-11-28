@@ -1942,6 +1942,13 @@
           ],
           "default": true
         },
+        "resume_claude": {
+          "description": "true: terminal panes that were running Claude Code when the app quit are restored with\n`claude --resume <session id>` typed in (needs `restore`). false: plain shells.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "save_interval_secs": {
           "description": "While the state changes it is written at most this often, in seconds (1-3600).",
           "type": [
@@ -2159,7 +2166,7 @@
           }
         },
         "working_directory": {
-          "description": "Directory of new tabs/panes; `~` is expanded. A missing directory => warning + home directory.",
+          "description": "Directory of new tabs, and of split panes when the focused pane's directory is unknown (a split normally starts in the focused pane's directory); `~` is expanded. A missing directory => warning + home directory.",
           "type": [
             "string",
             "null"

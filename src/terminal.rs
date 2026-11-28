@@ -492,6 +492,19 @@ impl TerminalPane {
             return;
         }
 
+        // Modified Enter (Shift/Alt/Ctrl+Enter): only apps that enabled the kitty keyboard
+        // protocol (e.g. Claude Code) can tell it from plain Enter, so send CSI 13;<mods> u.
+        if ks.key == "enter"
+            && !m.platform
+            && (m.shift || m.alt || m.control)
+            && self.term.lock().mode().contains(TermMode::DISAMBIGUATE_ESC_CODES)
+        {
+            let mods = 1 + u8::from(m.shift) + 2 * u8::from(m.alt) + 4 * u8::from(m.control);
+            self.write(format!("\x1b[13;{mods}u").into_bytes());
+            cx.stop_propagation();
+            return;
+        }
+
         let special: Option<&'static [u8]> = match ks.key.as_str() {
             "enter" => Some(b"\r"),
             "tab" => Some(b"\t"),

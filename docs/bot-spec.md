@@ -47,6 +47,7 @@ Groups 表示のグループ一覧の下に折りたたみ可能な `BOTS <件�
 - 一覧は `bot list` と同じ (`~/.minimal-terminal/bots` または `$MINIMAL_TERMINAL_BOTS_DIR`)。更新は起動時・設定リロード時・セクションを開いたときに加え、既存の設定ファイル監視 (500ms ポーリング) に相乗りして bots ディレクトリ (bot ごとの dir / `bot.yaml` / `SOUL.md` の mtime) の変化を検知したとき。アプリ内で `bot create` した直後や、外部で bot を作成/削除/SOUL.md を編集した場合も自動で反映され、0 件→1 件でセクションが現れる (開閉状態は既定の開)。
 - 行をクリックすると `bot run <name>` と同じコマンド (workdir を cwd、導入文付き `claude`) を新規タブで実行する。`--continue` 相当はサイドバーからは出せない (端末から `bot run <name> --continue`)。
 - その bot をサイドバーから起動したペインがまだ開いていれば、再クリックは新規起動せずそのペインへ切り替える。起動中は行頭が `●` (閉じていれば `○`)。`bot run` を端末から打った場合は対象外 (別ペインになる)。
+- アイコン: bot の home に `icon.svg` / `icon.png` / `icon.jpg` / `icon.jpeg` / `icon.webp` (この順で最初に見つかったもの) があればそれを使う。無ければアプリ内蔵の `assets/icons/bots/*.svg` から bot 名で決まる1つを割り当てる (名前の FNV-1a ハッシュ → 添字。ランダムに見えるが、再起動しても同じ bot は同じアイコン。保存はしない)。内蔵アイコンは `build.rs` が `assets/icons/bots/` の SVG を全部埋め込むので、追加は SVG を置くだけでよい (`viewBox="0 0 24 24"`、`currentColor` の単色)。行頭の ○/● の代わりに表示し、実行中は通常の濃さ、停止中は半透明。SVG は文字色で塗られる。内蔵が 0 個で `icon.*` も無い bot だけ従来どおり ○/●。ファイル名の割当は内蔵の追加・削除で変わりうる。`icon.*` を同名で差し替えただけだと反映は次の更新契機 (セクションを開き直す等)。
 - 実行中の `claude` は既存のグループアイコン (`ui.show_group_icons`) でそのまま分かる。追加実装なし。
 - 設定: `ui.show_bots` (既定 `true`、即時反映)。
 

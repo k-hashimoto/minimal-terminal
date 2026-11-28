@@ -215,6 +215,7 @@ window:
 | `editor.large_file_warn_bytes` | integer | 0..1099511627776 | `20971520` | immediate | Ask before opening a file larger than this many bytes (0 = never ask; max 1099511627776). |
 | `session.restore` | boolean | - | `true` | immediate | true: save the layout (groups/tabs/splits, terminal cwd, editor files) to ~/.config/minimal-terminal/state/session.json and restore it at launch. Ignored while an explicit `startup` is set (the built-in default `startup` yields to a saved session). |
 | `session.restore_window` | boolean | - | `true` | immediate | true: also restore the window size/position/maximized state and the sidebar (needs `restore`). false: open at window.columns/rows. |
+| `session.resume_claude` | boolean | - | - | immediate | true: terminal panes that were running Claude Code when the app quit are restored with `claude --resume <session id>` typed in (needs `restore`). false: plain shells. |
 | `session.save_interval_secs` | integer | 1..3600 | `2` | immediate | While the state changes it is written at most this often, in seconds (1-3600). |
 | `ai.claude_skill.install` | string | ask \| always \| never | `"ask"` | restart | Whether the app installs the `minimal-terminal-config` Claude Code skill (lets Claude change these settings) into ~/.claude/skills/ (or $CLAUDE_CONFIG_DIR/skills/). ask: at the first launch, when that directory exists, a terminal tab asks once (yes / not now = ask again in 7 days / never). always: install at launch without asking. never: neither ask nor install. A directory you made or edited is never overwritten and a skill you deleted is not reinstalled. Manual install: `minimal-terminal config skill install` or the menu. Read only at launch. |
 | `filetree.root` | string | pattern ^\s*([aA][uU][tT][oO]\|~.*\|/.*)\s*$ | `"auto"` | immediate | `auto` = the focused terminal pane's directory (the tree follows `cd` within ~2s), or an absolute path (`~` allowed). |
@@ -230,7 +231,7 @@ window:
 | `window.background_image.opacity` | number | 0..1 | - | immediate | Image opacity, 0.0-1.0. |
 | `terminal.shell` | string | - | - | new_panes | Shell program. Default: $SHELL. |
 | `terminal.args` | string[] | - | - | new_panes | Arguments passed to the shell, e.g. ["-l"]. |
-| `terminal.working_directory` | string | - | `"~"` | new_panes | Directory of new tabs/panes; `~` is expanded. A missing directory => warning + home directory. |
+| `terminal.working_directory` | string | - | `"~"` | new_panes | Directory of new tabs, and of split panes when the focused pane's directory is unknown (a split normally starts in the focused pane's directory); `~` is expanded. A missing directory => warning + home directory. |
 | `terminal.scrollback` | integer | 0..1000000 | `10000` | new_panes | Scrollback lines (0-1000000). |
 | `terminal.env` | map | - | `{"TERM":"xterm-256color","COLORTERM":"truecolor"}` | new_panes | Environment variables for the shell (values may be strings, numbers or booleans). |
 | `keybindings.<action>` | string \| string[] \| null | key strings such as `cmd-shift-]`; `null` / `[]` disables | per action (`config actions`) | immediate | Rebind one action. Action names, scopes and default keys: `minimal-terminal config actions`. |

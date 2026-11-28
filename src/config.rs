@@ -200,6 +200,8 @@ pub struct SessionConfig {
     pub restore: bool,
     /// Also restore the window size / position / maximized state (needs `restore`).
     pub restore_window: bool,
+    /// Resume the Claude Code sessions that were running in terminal panes (`claude --resume <id>`).
+    pub resume_claude: bool,
     /// Save at most this often (seconds) while the state changes.
     pub save_interval_secs: u64,
 }
@@ -268,7 +270,7 @@ const DEFAULT_CONFIG_YAML: &str = DARK_THEME_YAML;
 fn blank() -> Config {
     Config {
         ui: UiConfig { sidebar_width: 0.0, show_group_icons: false, show_bots: false, group_icons: Vec::new() },
-        session: SessionConfig { restore: true, restore_window: true, save_interval_secs: 2 },
+        session: SessionConfig { restore: true, restore_window: true, resume_claude: true, save_interval_secs: 2 },
         ai: AiConfig { claude_skill_install: crate::claude_skill::InstallMode::Ask },
         filetree: FiletreeConfig { root: None, show_hidden: false, respect_gitignore: true, max_entries: 5000 },
         font: FontConfig { family: String::new(), fallback: Vec::new(), size: 0.0, line_height: 0.0 },
@@ -934,12 +936,15 @@ fn read_ui(m: &Mapping, out: &mut UiConfig) {
 }
 
 fn read_session(m: &Mapping, out: &mut SessionConfig) {
-    check_keys(m, "session.", &["restore", "restore_window", "save_interval_secs"]);
+    check_keys(m, "session.", &["restore", "restore_window", "resume_claude", "save_interval_secs"]);
     if let Some(v) = field::<bool>(m, "session", "restore") {
         out.restore = v;
     }
     if let Some(v) = field::<bool>(m, "session", "restore_window") {
         out.restore_window = v;
+    }
+    if let Some(v) = field::<bool>(m, "session", "resume_claude") {
+        out.resume_claude = v;
     }
     if let Some(v) = positive_usize(m, "session", "save_interval_secs", SESSION_INTERVAL_MAX) {
         out.save_interval_secs = v as u64;
@@ -2136,14 +2141,14 @@ mod tests {
     #[test]
     fn session_defaults_validation_and_layering() {
         let d = Config::default().session;
-        assert_eq!(d, SessionConfig { restore: true, restore_window: true, save_interval_secs: 2 });
+        assert_eq!(d, SessionConfig { restore: true, restore_window: true, resume_claude: true, save_interval_secs: 2 });
         // config.yaml alone
         let c = parse("session:\n  restore: false\n  save_interval_secs: 10\n", "t");
-        assert_eq!(c.session, SessionConfig { restore: false, restore_window: true, save_interval_secs: 10 });
+        assert_eq!(c.session, SessionConfig { restore: false, restore_window: true, resume_claude: true, save_interval_secs: 10 });
         // invalid items fall back individually
         for bad in ["0", "99999", "abc", "-3"] {
             let c = parse(&format!("session:\n  restore: false\n  save_interval_secs: {bad}\n"), "t");
-            assert_eq!(c.session, SessionConfig { restore: false, restore_window: true, save_interval_secs: 2 }, "{bad}");
+            assert_eq!(c.session, SessionConfig { restore: false, restore_window: true, resume_claude: true, save_interval_secs: 2 }, "{bad}");
         }
         assert!(parse("session:\n  restore: maybe\n", "t").session.restore);
         // restore_window: default on, switchable, invalid value keeps the default
@@ -2154,9 +2159,9 @@ mod tests {
         let dir = tmpdir("session-merge");
         std::fs::write(dir.join("themes/t.yaml"), "session:\n  restore: false\n  save_interval_secs: 7\n").unwrap();
         let c = parse_in("theme: t.yaml\n", &dir);
-        assert_eq!(c.session, SessionConfig { restore: false, restore_window: true, save_interval_secs: 7 });
+        assert_eq!(c.session, SessionConfig { restore: false, restore_window: true, resume_claude: true, save_interval_secs: 7 });
         let c = parse_in("theme: t.yaml\nsession:\n  restore: true\n", &dir);
-        assert_eq!(c.session, SessionConfig { restore: true, restore_window: true, save_interval_secs: 7 });
+        assert_eq!(c.session, SessionConfig { restore: true, restore_window: true, resume_claude: true, save_interval_secs: 7 });
         let _ = std::fs::remove_dir_all(&dir);
         // both embedded themes document the same defaults
         for y in [DARK_THEME_YAML, LIGHT_THEME_YAML] {

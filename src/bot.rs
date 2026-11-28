@@ -162,6 +162,33 @@ pub fn list(root: &Path) -> Vec<(BotConfig, String)> {
     v
 }
 
+/// Image shown for the bot in the sidebar: the first of `icon.{svg,png,jpg,jpeg,webp}` in the bot home.
+pub fn icon_path(home: &Path) -> Option<PathBuf> {
+    ["svg", "png", "jpg", "jpeg", "webp"].iter().map(|e| home.join(format!("icon.{e}"))).find(|p| p.is_file())
+}
+
+include!(concat!(env!("OUT_DIR"), "/bot_icons.rs"));
+
+/// Index of the built-in icon assigned to `name`: a fixed pseudo-random pick (FNV-1a of the name), so a
+/// bot keeps its icon across restarts without storing anything.
+pub fn builtin_icon_index(name: &str, count: usize) -> Option<usize> {
+    if count == 0 {
+        return None;
+    }
+    let h = name.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+    Some((h % count as u64) as usize)
+}
+
+/// Icon of the bot for the sidebar, as a path for `svg()`/`img()`: the bot home's own `icon.*` if present,
+/// else the built-in `icons/bots/<stem>.svg` picked for its name.
+pub fn icon_for(home: &Path, name: &str) -> Option<String> {
+    if let Some(p) = icon_path(home) {
+        return Some(p.display().to_string());
+    }
+    let i = builtin_icon_index(name, BOT_ICONS.len())?;
+    Some(format!("icons/bots/{}.svg", BOT_ICONS[i].0))
+}
+
 pub fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
@@ -253,6 +280,36 @@ mod tests {
         assert_ne!(stamp(&root), one);
         std::fs::remove_dir_all(root.join("a")).unwrap();
         assert_eq!(stamp(&root), empty);
+    }
+
+    #[test]
+    fn icon_is_found_by_file_name() {
+        let root = tmp("icon");
+        assert_eq!(icon_path(&root), None);
+        std::fs::write(root.join("icon.png"), "").unwrap();
+        assert_eq!(icon_path(&root), Some(root.join("icon.png")));
+        std::fs::write(root.join("icon.svg"), "").unwrap();
+        assert_eq!(icon_path(&root), Some(root.join("icon.svg")));
+    }
+
+    #[test]
+    fn builtin_icon_is_stable_and_in_range() {
+        assert_eq!(builtin_icon_index("a", 0), None);
+        for n in ["a", "mt-dev", "x_1"] {
+            let i = builtin_icon_index(n, 5).unwrap();
+            assert!(i < 5);
+            assert_eq!(builtin_icon_index(n, 5), Some(i));
+        }
+        let picks: std::collections::HashSet<_> = (0..40).map(|i| builtin_icon_index(&format!("bot{i}"), 5).unwrap()).collect();
+        assert!(picks.len() > 1);
+    }
+
+    #[test]
+    fn own_icon_file_wins_over_builtin() {
+        let root = tmp("iconfor");
+        assert!(icon_for(&root, "a").is_none_or(|p| p.starts_with("icons/bots/")));
+        std::fs::write(root.join("icon.png"), "").unwrap();
+        assert_eq!(icon_for(&root, "a"), Some(root.join("icon.png").display().to_string()));
     }
 
     #[test]

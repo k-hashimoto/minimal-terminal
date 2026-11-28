@@ -62,6 +62,16 @@ fn group_icon_slot(rule: Option<&crate::agent_icons::IconRule>, color: Hsla) -> 
     }
 }
 
+/// Icon slot of a bot row: the bot home's `icon.*` or a built-in `icons/bots/*.svg` (SVGs take the text colour, rasters are drawn as they are).
+fn bot_icon_slot(path: &str, color: Hsla) -> gpui_kit::Div {
+    let slot = div().flex_none().size(px(GROUP_ICON_PX));
+    if path.to_ascii_lowercase().ends_with(".svg") {
+        slot.child(gpui_kit::svg().size_full().text_color(color).path(path.to_string()))
+    } else {
+        slot.child(gpui_kit::img(std::path::PathBuf::from(path)).size_full())
+    }
+}
+
 /// Fixed status bar height (py_1 + text_xs line, no border).
 pub const STATUS_BAR_HEIGHT: f32 = 24.0;
 /// Border width around each pane (per side).
@@ -454,7 +464,8 @@ pub struct Workspace {
     /// What the sidebar lists (groups or the file tree).
     sidebar_mode: session::SidebarMode,
     /// Bots listed in the sidebar (name, workdir): re-read at launch, config reload and when opening the section.
-    bots: Vec<(String, String)>,
+    /// (name, workdir, icon file)
+    bots: Vec<(String, String, Option<String>)>,
     bots_open: bool,
     /// `bot::stamp` at the last `refresh_bots`; the config poller compares it to pick up bots created/removed outside the app.
     bots_stamp: Vec<(String, Option<std::time::SystemTime>, Option<std::time::SystemTime>, Option<std::time::SystemTime>)>,
@@ -833,7 +844,7 @@ impl Workspace {
                         session::Tab {
                             title: t.title.clone(),
                             active_pane: leaves.iter().position(|p| p.id() == t.active.id()).unwrap_or(0),
-                            layout: Self::node_state(&t.root, cx),
+                            layout: self.node_state(&t.root, cx),
                         }
                     })
                     .collect(),
@@ -871,9 +882,20 @@ impl Workspace {
         }
     }
 
-    fn node_state(n: &Node, cx: &App) -> session::Node {
+    fn node_state(&self, n: &Node, cx: &App) -> session::Node {
         match n {
-            Node::Leaf(Pane::Term(t)) => session::Node::Terminal { cwd: t.read(cx).cwd() },
+            Node::Leaf(Pane::Term(t)) => {
+                let term = t.read(cx);
+                // A Claude Code session running in this pane (not a bot's: `bot run` rebuilds those) is resumed at restore.
+                let claude = (config::get().session.resume_claude && !self.bot_panes.values().any(|id| *id == t.entity_id()))
+                    .then(|| term.probe.as_ref().zip(config::home()))
+                    .flatten()
+                    .and_then(|(p, home)| crate::agent_icons::claude_session(&p.scan(), &home));
+                match claude {
+                    Some((id, cwd)) => session::Node::Terminal { cwd: Some(cwd), claude_session: Some(id) },
+                    None => session::Node::Terminal { cwd: term.cwd(), claude_session: None },
+                }
+            }
             Node::Leaf(Pane::Edit(e)) => {
                 let e = e.read(cx);
                 session::Node::editor(e.path(), e.view_state())
@@ -884,7 +906,7 @@ impl Workspace {
                 session::Node::Split {
                     dir: if *axis == Axis::Horizontal { session::Dir::Right } else { session::Dir::Down },
                     ratios: session::normalize_ratios(&basis, children.len()),
-                    children: children.iter().map(|c| Self::node_state(c, cx)).collect(),
+                    children: children.iter().map(|c| self.node_state(c, cx)).collect(),
                 }
             }
         }
@@ -1006,8 +1028,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Node {
         match n {
-            session::Node::Terminal { cwd } => {
-                let pane = Pane::Term(self.new_pane(window, cx, cwd.clone(), None));
+            session::Node::Terminal { cwd, claude_session } => {
+                let resume = claude_session
+                    .as_deref()
+                    .filter(|id| config::get().session.resume_claude && crate::agent_icons::valid_session_id(id))
+                    .map(|id| format!("claude --resume {id}"));
+                let pane = Pane::Term(self.new_pane(window, cx, cwd.clone(), resume));
                 panes.push(pane.clone());
                 Node::Leaf(pane)
             }
@@ -1242,7 +1268,9 @@ impl Workspace {
     }
 
     fn split(&mut self, axis: Axis, window: &mut Window, cx: &mut Context<Self>) {
-        let new = Pane::Term(self.new_pane(window, cx, None, None));
+        // The new pane starts in the directory the focused pane is in (None: configured default).
+        let cwd = self.pane_cwd(cx);
+        let new = Pane::Term(self.new_pane(window, cx, cwd, None));
         self.split_with(axis, new, window, cx);
     }
 
@@ -2031,7 +2059,15 @@ impl Workspace {
         };
         self.bots = if config::get().ui.show_bots {
             crate::bot::default_root()
-                .map(|r| crate::bot::list(&r).into_iter().map(|(c, _)| (c.name, c.workdir)).collect())
+                .map(|r| {
+                    crate::bot::list(&r)
+                        .into_iter()
+                        .map(|(c, _)| {
+                            let icon = crate::bot::icon_for(&r.join(&c.name), &c.name);
+                            (c.name, c.workdir, icon)
+                        })
+                        .collect()
+                })
                 .unwrap_or_default()
         } else {
             Vec::new()
@@ -2902,11 +2938,9 @@ impl Workspace {
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(4.))
-                .rounded(px(5.))
+                .justify_between()
                 .text_size(px(11.))
                 .text_color(fg_dim)
-                .hover(|h| h.bg(hover))
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     tg.update(cx, |t, cx| {
@@ -2917,16 +2951,16 @@ impl Workspace {
                         cx.notify();
                     });
                 })
-                .child(if open { "▾" } else { "▸" })
-                .child(format!("BOTS {}", self.bots.len()));
-            let rows = self.bots.iter().enumerate().filter(|_| open).map(|(i, (name, _))| {
+                .child("BOTS")
+                .child(div().size(px(20.)).flex().items_center().justify_center().child(if open { "▾" } else { "▸" }));
+            let rows = self.bots.iter().enumerate().filter(|_| open).map(|(i, (name, _, icon))| {
                 let run = this.clone();
                 let n = name.clone();
                 let live = self.bot_panes.get(name).is_some_and(|id| self.all_panes().iter().any(|p| p.id() == *id));
                 div()
                     .id(ElementId::Integer(4000 + i as u64))
                     .w_full()
-                    .h(px(26.))
+                    .h(px(28.))
                     .flex_none()
                     .px(px(8.))
                     .rounded(px(6.))
@@ -2941,7 +2975,11 @@ impl Workspace {
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                         run.update(cx, |t, cx| t.run_bot(&n, window, cx));
                     })
-                    .child(div().flex_none().text_size(px(9.)).child(if live { "●" } else { "○" }))
+                    .child(match icon {
+                        // Image icon replaces the running dot: full colour while the bot runs, dimmed otherwise.
+                        Some(p) => bot_icon_slot(p, if live { fg } else { fg_dim }).opacity(if live { 1.0 } else { 0.5 }),
+                        None => div().flex_none().size(px(GROUP_ICON_PX)).flex().items_center().justify_center().text_size(px(9.)).child(if live { "●" } else { "○" }),
+                    })
                     .child(div().flex_1().min_w(px(0.)).truncate().child(name.clone()))
             });
             div().flex().flex_col().gap(px(2.)).child(head).children(rows)

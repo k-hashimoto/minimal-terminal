@@ -197,6 +197,9 @@ pub enum Node {
         /// Last working directory of the shell; absent when it could not be determined.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cwd: Option<PathBuf>,
+        /// Claude Code session that was running in the pane (resumed at restore).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        claude_session: Option<String>,
     },
     Editor {
         path: PathBuf,
@@ -217,7 +220,7 @@ impl Node {
     pub fn editor(path: Option<&Path>, view: EditorView) -> Node {
         match path {
             Some(p) => Node::Editor { path: p.to_path_buf(), view },
-            None => Node::Terminal { cwd: None },
+            None => Node::Terminal { cwd: None, claude_session: None },
         }
     }
 
@@ -247,16 +250,18 @@ impl Node {
     pub fn replace_missing(&mut self, is_file: &dyn Fn(&Path) -> bool, is_dir: &dyn Fn(&Path) -> bool) -> Vec<PathBuf> {
         let mut missing = Vec::new();
         match self {
-            Node::Terminal { cwd } => {
+            Node::Terminal { cwd, claude_session } => {
                 if cwd.as_deref().is_some_and(|c| !is_dir(c)) {
                     *cwd = None;
+                    // the session lives under its project directory: it cannot be resumed from elsewhere
+                    *claude_session = None;
                 }
             }
             Node::Editor { path, .. } => {
                 if !is_file(path) {
                     let dir = path.parent().filter(|d| is_dir(d)).map(Path::to_path_buf);
                     missing.push(std::mem::take(path));
-                    *self = Node::Terminal { cwd: dir };
+                    *self = Node::Terminal { cwd: dir, claude_session: None };
                 }
             }
             Node::Split { children, .. } => {
@@ -278,7 +283,7 @@ impl Node {
                 if too_large(path) {
                     let dir = path.parent().filter(|d| is_dir(d)).map(Path::to_path_buf);
                     skipped.push(std::mem::take(path));
-                    *self = Node::Terminal { cwd: dir };
+                    *self = Node::Terminal { cwd: dir, claude_session: None };
                 }
             }
             Node::Split { children, .. } => {
@@ -480,7 +485,7 @@ mod tests {
     }
 
     fn term(cwd: &str) -> Node {
-        Node::Terminal { cwd: Some(PathBuf::from(cwd)) }
+        Node::Terminal { cwd: Some(PathBuf::from(cwd)), claude_session: None }
     }
 
     fn sample() -> Session {
@@ -512,7 +517,7 @@ mod tests {
                                     Node::Split {
                                         dir: Dir::Down,
                                         ratios: vec![0.5, 0.5],
-                                        children: vec![term("/tmp"), Node::Terminal { cwd: None }],
+                                        children: vec![term("/tmp"), Node::Terminal { cwd: None, claude_session: None }],
                                     },
                                 ],
                             },
@@ -565,11 +570,11 @@ mod tests {
         assert_eq!(n.leaves()[0], &term("/tmp"), "opens in the file's directory when it exists");
         let mut t = term("/gone/dir");
         t.replace_missing(&|_| true, &|_| false);
-        assert_eq!(t, Node::Terminal { cwd: None });
+        assert_eq!(t, Node::Terminal { cwd: None, claude_session: None });
         // file and directory both gone
         let mut e = Node::editor(Some(Path::new("/gone/f.txt")), EditorView::default());
         assert_eq!(e.replace_missing(&|_| false, &|_| false).len(), 1);
-        assert_eq!(e, Node::Terminal { cwd: None });
+        assert_eq!(e, Node::Terminal { cwd: None, claude_session: None });
     }
 
     #[test]
@@ -586,12 +591,12 @@ mod tests {
         // the directory is gone as well: a plain terminal
         let mut e = Node::editor(Some(Path::new("/gone/big.log")), EditorView::default());
         assert_eq!(e.replace_large(&|_| true, &|_| false).len(), 1);
-        assert_eq!(e, Node::Terminal { cwd: None });
+        assert_eq!(e, Node::Terminal { cwd: None, claude_session: None });
     }
 
     #[test]
     fn untitled_editor_is_not_stored_as_an_editor() {
-        assert_eq!(Node::editor(None, EditorView { line: 5, ..Default::default() }), Node::Terminal { cwd: None });
+        assert_eq!(Node::editor(None, EditorView { line: 5, ..Default::default() }), Node::Terminal { cwd: None, claude_session: None });
         let p = Path::new("/a/b.txt");
         assert!(matches!(Node::editor(Some(p), EditorView::default()), Node::Editor { .. }));
     }
@@ -837,7 +842,7 @@ mod tests {
             .leaves()
             .into_iter()
             .map(|n| match n {
-                Node::Terminal { cwd } => cwd.as_deref(),
+                Node::Terminal { cwd, .. } => cwd.as_deref(),
                 _ => None,
             })
             .collect();
@@ -850,7 +855,7 @@ mod tests {
         // a directory that is gone is dropped on restore, which means "use the default"
         let mut n = two.clone();
         n.replace_missing(&|_| true, &|p| p == Path::new("/a"));
-        assert_eq!(n.leaves(), vec![&term("/a"), &Node::Terminal { cwd: None }]);
+        assert_eq!(n.leaves(), vec![&term("/a"), &Node::Terminal { cwd: None, claude_session: None }]);
         assert_eq!(effective_cwd(Some(Path::new("/a")), Some(Path::new("/default"))), Some(PathBuf::from("/a")));
         assert_eq!(effective_cwd(None, Some(Path::new("/default"))), Some(PathBuf::from("/default")));
         assert_eq!(effective_cwd(None, None), None);
