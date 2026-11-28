@@ -348,6 +348,22 @@ pub fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
+/// Typed into the "bot settings" tab: go to the bots root and list every bot's files.
+pub fn config_view_command(root: &Path) -> String {
+    format!("cd {} && ls */", shell_quote(&root.to_string_lossy()))
+}
+
+/// Which group receives the "bot settings" tab: it must be a normal group (not a bot group).
+/// `is_bot[i]` tells which groups are bot groups. Preference: the current one, then the most
+/// recently active normal one (`last_normal`), then the first normal one.
+pub fn pick_normal_group(is_bot: &[bool], cur: usize, last_normal: Option<usize>) -> Option<usize> {
+    let normal = |i: usize| is_bot.get(i) == Some(&false);
+    if normal(cur) {
+        return Some(cur);
+    }
+    last_normal.filter(|&i| normal(i)).or_else(|| is_bot.iter().position(|b| !b))
+}
+
 /// Short, regenerated at every run; the files stay the source of truth.
 /// SOUL.md / MEMORY.md arrive through the SessionStart hook (`settings_json`), not from this text.
 pub fn intro(name: &str, home: &Path) -> String {
@@ -803,6 +819,32 @@ impl<T: Copy + PartialEq> PaneTracker<T> {
 
 #[cfg(test)]
 mod tests {
+    use super::{config_view_command, pick_normal_group};
+
+    #[test]
+    fn config_view_command_quotes_the_root() {
+        assert_eq!(config_view_command(Path::new("/home/u/.minimal-terminal/bots")), "cd '/home/u/.minimal-terminal/bots' && ls */");
+        assert_eq!(config_view_command(Path::new("/a b/it's")), r"cd '/a b/it'\''s' && ls */");
+    }
+
+    #[test]
+    fn config_view_command_follows_env_root() {
+        let root = super::bots_root(Some(Path::new("/tmp/x bots")), Some(Path::new("/home/u"))).unwrap();
+        assert_eq!(config_view_command(&root), "cd '/tmp/x bots' && ls */");
+        let root = super::bots_root(None, Some(Path::new("/home/u"))).unwrap();
+        assert_eq!(config_view_command(&root), "cd '/home/u/.minimal-terminal/bots' && ls */");
+    }
+
+    #[test]
+    fn pick_normal_group_prefers_current_then_last_then_first() {
+        let g = [true, false, true, false];
+        assert_eq!(pick_normal_group(&g, 3, Some(1)), Some(3));
+        assert_eq!(pick_normal_group(&g, 2, Some(3)), Some(3));
+        assert_eq!(pick_normal_group(&g, 2, Some(0)), Some(1)); // last is a bot group now
+        assert_eq!(pick_normal_group(&g, 0, Some(9)), Some(1)); // stale index
+        assert_eq!(pick_normal_group(&g, 0, None), Some(1));
+        assert_eq!(pick_normal_group(&[true, true], 0, None), None);
+    }
     use super::*;
 
     fn tmp(name: &str) -> PathBuf {

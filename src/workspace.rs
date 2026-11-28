@@ -470,6 +470,8 @@ pub struct Workspace {
     /// (name, workdir, icon file)
     bots: Vec<(String, String, Option<String>)>,
     bots_open: bool,
+    /// The normal group that was active last (index; validated on use). Where the bot-settings tab goes from a bot group.
+    last_normal_group: Option<usize>,
     /// `bot::stamp` at the last `refresh_bots`; the config poller compares it to pick up bots created/removed outside the app.
     bots_stamp: Vec<(String, Option<std::time::SystemTime>, Option<std::time::SystemTime>, Option<std::time::SystemTime>)>,
     /// The panes sidebar launches started per bot, so a click can switch to one while any lives.
@@ -520,6 +522,7 @@ impl Workspace {
             sidebar_mode: session::SidebarMode::Groups,
             bots: Vec::new(),
             bots_open: true,
+            last_normal_group: None,
             bots_stamp: Vec::new(),
             bot_panes: Default::default(),
             bot_sessions_open: Default::default(),
@@ -2160,6 +2163,32 @@ impl Workspace {
         self.set_notice(msg, cx);
     }
 
+    /// BOTS "settings": a new tab in a normal group at the bots root listing every bot's files, and the
+    /// sidebar switches to Files rooted there (the root is set explicitly so a fixed `filetree.root` cannot hide it).
+    fn open_bot_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = crate::bot::default_root() else { return };
+        if let Err(e) = std::fs::create_dir_all(&root) {
+            return self.set_notice(format!("cannot create {}: {e}", root.display()), cx);
+        }
+        let is_bot: Vec<bool> = self.groups.iter().map(|g| g.bot.is_some()).collect();
+        let Some(gi) = crate::bot::pick_normal_group(&is_bot, self.cur, self.last_normal_group) else { return };
+        self.commit_rename();
+        self.cur = gi;
+        self.last_normal_group = Some(gi);
+        let command = crate::bot::config_view_command(&root);
+        let pane = Pane::Term(self.new_pane(window, cx, Some(root.clone()), Some(command)));
+        self.new_tab_with(pane, window, cx);
+        self.sidebar = true;
+        self.sidebar_mode = session::SidebarMode::Files;
+        if self.tree.root() != root.as_path() {
+            self.tree.retarget_root(root);
+        }
+        self.tree_rows = None;
+        // Keep the focus in the new terminal (Files is for looking and clicking here).
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
     /// A session from the bot's list: when it is open (same session name), just activate its tab (a session is never
     /// duplicated); otherwise resume it in a new tab.
     fn open_bot_session(&mut self, bot: &str, session: &crate::bot_sessions::Session, window: &mut Window, cx: &mut Context<Self>) {
@@ -2201,6 +2230,9 @@ impl Workspace {
                 self.groups.len() - 1
             }
         };
+        if self.groups.get(self.cur).is_some_and(|g| g.bot.is_none()) {
+            self.last_normal_group = Some(self.cur);
+        }
         let g = &mut self.groups[gi];
         g.tabs.push(tab);
         g.active_tab = g.tabs.len() - 1;
@@ -2792,6 +2824,9 @@ impl Workspace {
                 self.commit_rename();
             }
             self.cur = ix;
+            if self.groups[ix].bot.is_none() {
+                self.last_normal_group = Some(ix);
+            }
             if self.renaming.is_none() {
                 self.focus_active(window, cx);
             }
@@ -3083,6 +3118,7 @@ impl Workspace {
         let bots_el = (groups_mode && !self.bots.is_empty()).then(|| {
             let open = self.bots_open;
             let tg = this.clone();
+            let cfg_btn = this.clone();
             let head = div()
                 .id("bots-head")
                 .flex_none()
@@ -3106,7 +3142,28 @@ impl Workspace {
                     });
                 })
                 .child("BOTS")
-                .child(div().size(px(20.)).flex().items_center().justify_center().child(if open { "▾" } else { "▸" }));
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .child(
+                            div()
+                                .id("bots-config")
+                                .size(px(20.))
+                                .rounded(px(5.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .hover(|h| h.bg(hover).text_color(fg))
+                                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                    cx.stop_propagation();
+                                    cfg_btn.update(cx, |t, cx| t.open_bot_config(window, cx));
+                                })
+                                .child("⚙"),
+                        )
+                        .child(div().size(px(20.)).flex().items_center().justify_center().child(if open { "▾" } else { "▸" })),
+                );
             let now = std::time::SystemTime::now();
             let all_ids: Vec<EntityId> = self.all_panes().iter().map(|p| p.id()).collect();
             let rows = self.bots.iter().enumerate().filter(|_| open).map(|(i, (name, _, icon))| {
