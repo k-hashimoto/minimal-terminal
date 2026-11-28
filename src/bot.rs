@@ -539,6 +539,40 @@ pub fn find_peer<'a>(peers: &'a [Peer], query: &str) -> Option<&'a Peer> {
     peers.iter().find(|p| p.bot.to_lowercase() == q || p.alias.iter().any(|a| a.trim().to_lowercase() == q))
 }
 
+/// Error text for `bot send` when `to` matches no peer of `from`: lists the current destinations (name, aliases,
+/// description) and how to register one, so the sending claude can fix it by itself.
+pub fn unknown_peer_message(from: &str, to: &str, peers: &[Peer]) -> String {
+    let mut s = format!("`{to}` は `{from}` の宛先 (peers.yaml) に無い。");
+    if peers.is_empty() {
+        s.push_str("宛先が未登録。");
+    } else {
+        s.push_str("現在の宛先:");
+        for p in peers {
+            s.push_str(&format!("\n  - {}", p.bot));
+            if !p.alias.is_empty() {
+                s.push_str(&format!(" (alias: {})", p.alias.join(", ")));
+            }
+            if let Some(d) = p.description.as_deref().filter(|d| !d.trim().is_empty()) {
+                s.push_str(&format!(" -- {}", d.trim()));
+            }
+        }
+        s.push_str("\n上の bot 名か alias で指定し直す。");
+    }
+    s.push_str(&format!("\n登録: `bot peers add {from} {to} [--alias A] [--description D]` (`{to}` は実在する bot 名)"));
+    s
+}
+
+/// The tracked settings-tab pane if it is still alive; otherwise the stale id is dropped (`None`).
+pub fn live_tracked<T: Copy>(tracked: &mut Option<T>, alive: impl Fn(T) -> bool) -> Option<T> {
+    if let Some(id) = *tracked {
+        if alive(id) {
+            return Some(id);
+        }
+        *tracked = None;
+    }
+    None
+}
+
 /// Is a `claude` executable on `path` (a `PATH`-style value)? Messaging is Claude Code only and is off without it.
 pub fn claude_on_path(path: Option<&std::ffi::OsStr>) -> bool {
     use std::os::unix::fs::PermissionsExt;
@@ -1280,6 +1314,28 @@ mod tests {
         let t = peers_intro("me", &[], Path::new("/app/mt"));
         assert!(t.contains("bot peers add me") && t.contains("登録済みの宛先は無い"));
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn unknown_peer_message_lists_peers_and_how_to_register() {
+        let peers = vec![
+            Peer { bot: "rev".into(), session: None, alias: vec!["レビュアー".into()], description: Some("review".into()) },
+            Peer { bot: "dev".into(), session: None, alias: vec![], description: None },
+        ];
+        let m = unknown_peer_message("me", "zzz", &peers);
+        assert!(m.contains("- rev (alias: レビュアー) -- review") && m.contains("- dev") && m.contains("bot peers add me zzz"));
+        let m = unknown_peer_message("me", "zzz", &[]);
+        assert!(m.contains("未登録") && m.contains("bot peers add me zzz") && !m.contains("現在の宛先"));
+    }
+
+    #[test]
+    fn live_tracked_drops_closed_pane() {
+        let mut t = Some(3u32);
+        assert_eq!(live_tracked(&mut t, |id| id == 3), Some(3));
+        assert_eq!(t, Some(3));
+        assert_eq!(live_tracked(&mut t, |_| false), None);
+        assert_eq!(t, None);
+        assert_eq!(live_tracked(&mut t, |_| true), None);
     }
 
     #[test]

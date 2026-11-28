@@ -476,6 +476,8 @@ pub struct Workspace {
     bots_stamp: Vec<(String, Option<std::time::SystemTime>, Option<std::time::SystemTime>, Option<std::time::SystemTime>)>,
     /// The panes sidebar launches started per bot, so a click can switch to one while any lives.
     bot_panes: crate::bot::PaneTracker<EntityId>,
+    /// The tab opened by BOTS ⚙ (cleared once it is closed); ⚙ activates it instead of opening another.
+    bot_config_pane: Option<EntityId>,
     /// Bots whose session list is expanded in the sidebar (not persisted; default collapsed).
     bot_sessions_open: std::collections::HashSet<String>,
     /// Sessions read when a bot's list was expanded (bot_sessions::list; capped, refreshed on each expand).
@@ -525,6 +527,7 @@ impl Workspace {
             last_normal_group: None,
             bots_stamp: Vec::new(),
             bot_panes: Default::default(),
+            bot_config_pane: None,
             bot_sessions_open: Default::default(),
             bot_sessions: Default::default(),
             bot_delete_ask: None,
@@ -2170,14 +2173,22 @@ impl Workspace {
         if let Err(e) = std::fs::create_dir_all(&root) {
             return self.set_notice(format!("cannot create {}: {e}", root.display()), cx);
         }
-        let is_bot: Vec<bool> = self.groups.iter().map(|g| g.bot.is_some()).collect();
-        let Some(gi) = crate::bot::pick_normal_group(&is_bot, self.cur, self.last_normal_group) else { return };
-        self.commit_rename();
-        self.cur = gi;
-        self.last_normal_group = Some(gi);
-        let command = crate::bot::config_view_command(&root);
-        let pane = Pane::Term(self.new_pane(window, cx, Some(root.clone()), Some(command)));
-        self.new_tab_with(pane, window, cx);
+        let live: Vec<EntityId> = self.all_panes().iter().map(|p| p.id()).collect();
+        if let Some(id) = crate::bot::live_tracked(&mut self.bot_config_pane, |id| live.contains(&id)) {
+            // Already open: activate it (switching group if needed); no cd/ls is re-run.
+            self.commit_rename();
+            self.reveal_pane(id);
+        } else {
+            let is_bot: Vec<bool> = self.groups.iter().map(|g| g.bot.is_some()).collect();
+            let Some(gi) = crate::bot::pick_normal_group(&is_bot, self.cur, self.last_normal_group) else { return };
+            self.commit_rename();
+            self.cur = gi;
+            self.last_normal_group = Some(gi);
+            let command = crate::bot::config_view_command(&root);
+            let term = self.new_pane(window, cx, Some(root.clone()), Some(command));
+            self.bot_config_pane = Some(term.entity_id());
+            self.new_tab_with(Pane::Term(term), window, cx);
+        }
         self.sidebar = true;
         self.sidebar_mode = session::SidebarMode::Files;
         if self.tree.root() != root.as_path() {

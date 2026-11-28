@@ -282,10 +282,7 @@ fn send_cmd(root: &Path, args: &[String]) -> Result<(), String> {
     }
     bot::load(root, from)?;
     let peers = bot::load_peers(&root.join(from))?;
-    let peer = bot::find_peer(&peers, to).ok_or_else(|| {
-        let names: Vec<&str> = peers.iter().map(|p| p.bot.as_str()).collect();
-        format!("`{to}` is not a peer of `{from}` (peers.yaml: {})", if names.is_empty() { "none".into() } else { names.join(", ") })
-    })?;
+    let peer = bot::find_peer(&peers, to).ok_or_else(|| bot::unknown_peer_message(from, to, &peers))?;
     bot::load(root, &peer.bot).map_err(|e| format!("peer: {e}"))?;
     app()?; // the app must be reachable before anything is written
     let unix_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
