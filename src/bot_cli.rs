@@ -293,9 +293,16 @@ fn send_cmd(root: &Path, args: &[String]) -> Result<(), String> {
     let unix_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
     let pending = bot::write_message(root, from, &peer.bot, &body, unix_ms)?;
     let delivered = bot::mark_delivered(&pending)?;
-    let line = bot::mention_line(&delivered, from);
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("minimal-terminal"));
+    let line = bot::mention_line(&delivered, from, &peer.bot, &exe);
     match send(&Request::send(peer.bot.clone(), peer.session.clone(), line)) {
         Ok(()) => {
+            // Let the receiver reply: register the sender as its peer (no-op if already there).
+            match bot::ensure_reply_peer(root, &peer.bot, from) {
+                Ok(true) => println!("registered `{from}` as a peer of `{}` so it can reply", peer.bot),
+                Ok(false) => {}
+                Err(e) => println!("warning: could not register `{from}` as a peer of `{}` ({e}); it must run `bot peers add {} {from}` to reply", peer.bot, peer.bot),
+            }
             println!("sent to {} ({})", peer.bot, delivered.display());
             Ok(())
         }

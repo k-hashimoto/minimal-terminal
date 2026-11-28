@@ -483,12 +483,27 @@ pub fn unread(home: &Path) -> Vec<PathBuf> {
     v
 }
 
-/// The line typed into the receiver: a Claude Code `@file` mention (claude loads the file as context) plus the ask.
-pub fn mention_line(file: &Path, from: &str) -> String {
+/// The line typed into the receiver: a Claude Code `@file` mention (claude loads the file as context), the ask, and
+/// how to reply (`to` is the receiving bot, `exe` the binary). The sender is registered as a peer of the receiver
+/// by `bot send`, so the reply command works as is.
+pub fn mention_line(file: &Path, from: &str, to: &str, exe: &Path) -> String {
     let f = file.display().to_string();
     // `@path` ends at whitespace, so a path with spaces cannot be mentioned; fall back to a plain path.
     let at = if f.contains(char::is_whitespace) { f } else { format!("@{f}") };
-    format!("bot {from} からメッセージが届きました: {at} を読んで、依頼内容に対応してください。")
+    let e = shell_quote(&exe.to_string_lossy());
+    format!(
+        "bot {from} からメッセージが届きました: {at} を読んで、依頼内容に対応してください。返信が必要なら Bash で `{e} bot send --from {to} {from} '<内容>'` を実行する (送れなければ先に `{e} bot peers add {to} {from}`)。"
+    )
+}
+
+/// Make sure `to` can reply to `from`: register `from` as a peer of `to` unless it already is (existing entries,
+/// aliases and sessions are left alone). Errors (e.g. `from` is not a bot) are returned for the caller to report.
+pub fn ensure_reply_peer(root: &Path, to: &str, from: &str) -> Result<bool, String> {
+    if load_peers(&root.join(to))?.iter().any(|p| p.bot == from) {
+        return Ok(false);
+    }
+    add_peer(root, to, Peer { bot: from.to_string(), session: None, alias: Vec::new(), description: None })?;
+    Ok(true)
 }
 
 /// Appended to the bot's system prompt (claude available): how to message other bots and register destinations.
@@ -926,8 +941,23 @@ mod tests {
         let d = mark_delivered(&f1).unwrap();
         assert!(d.starts_with(root.join("b/inbox/delivered")) && d.is_file() && !f1.exists());
         assert_eq!(unread(&root.join("b")), vec![f2]);
-        let line = mention_line(&d, "a");
+        let line = mention_line(&d, "a", "b", Path::new("/x/mt"));
         assert!(line.contains(&format!("@{}", d.display())) && !line.contains('\n'));
+        assert!(line.contains("bot send --from b a ") && line.contains("bot peers add b a"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn reply_peer_is_registered_once() {
+        let root = tmp("replypeer");
+        for n in ["a", "b"] {
+            std::fs::create_dir_all(root.join(n)).unwrap();
+            std::fs::write(root.join(n).join("bot.yaml"), format!("name: {n}\nworkdir: /tmp\n")).unwrap();
+        }
+        assert!(ensure_reply_peer(&root, "b", "a").unwrap());
+        assert!(find_peer(&load_peers(&root.join("b")).unwrap(), "a").is_some());
+        assert!(!ensure_reply_peer(&root, "b", "a").unwrap(), "already registered: untouched");
+        assert!(ensure_reply_peer(&root, "b", "nobody").is_err());
         std::fs::remove_dir_all(&root).unwrap();
     }
 

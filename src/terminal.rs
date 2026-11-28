@@ -14,6 +14,9 @@ use alacritty_terminal::{
     vte::ansi::{Color, NamedColor},
 };
 use crate::config;
+
+/// Gap between typed text and its Enter in `send_line`, so the receiving TUI sees the Enter as a keypress.
+const SUBMIT_DELAY: std::time::Duration = std::time::Duration::from_millis(400);
 use gpui_kit::{
     actions, canvas, div, font, point, prelude::*, px, rgb, size, App, Bounds, ClipboardItem,
     Context, ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, UTF16Selection, Focusable, FontFallbacks, FontWeight, Hsla, KeyDownEvent,
@@ -427,11 +430,16 @@ impl TerminalPane {
         let _ = self.sender.send(Msg::Shutdown);
     }
 
-    /// Type `line` and press Enter, as if the user did (`bot send`). The caller has checked it has no control characters.
+    /// Type `line`, then press Enter a moment later, as if the user did (`bot send`). The caller has checked it has
+    /// no control characters. Enter is a separate, delayed write: TUIs such as Claude Code treat a burst of text
+    /// ending in `\r` as a paste and take the `\r` as a newline, not as submit.
     pub fn send_line(&self, line: &str) {
-        let mut b = line.as_bytes().to_vec();
-        b.push(b'\r');
-        self.write(b);
+        self.write(line.as_bytes().to_vec());
+        let sender = self.sender.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(SUBMIT_DELAY);
+            let _ = sender.send(Msg::Input(Cow::Borrowed(b"\r")));
+        });
     }
 
     fn write(&self, bytes: impl Into<Cow<'static, [u8]>>) {
