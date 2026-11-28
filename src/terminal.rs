@@ -427,6 +427,13 @@ impl TerminalPane {
         let _ = self.sender.send(Msg::Shutdown);
     }
 
+    /// Type `line` and press Enter, as if the user did (`bot send`). The caller has checked it has no control characters.
+    pub fn send_line(&self, line: &str) {
+        let mut b = line.as_bytes().to_vec();
+        b.push(b'\r');
+        self.write(b);
+    }
+
     fn write(&self, bytes: impl Into<Cow<'static, [u8]>>) {
         let _ = self.sender.send(Msg::Input(bytes.into()));
     }

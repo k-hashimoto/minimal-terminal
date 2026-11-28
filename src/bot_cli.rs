@@ -18,6 +18,14 @@ commands:
   sessions <name>                 the bot's past Claude sessions (id, age, summary), newest first
   delete <name> [--yes]           move the bot home to the Trash (asks first); the workdir is never touched
   context --home DIR              print SOUL.md and MEMORY.md of a bot home (used by the SessionStart hook of `run`)
+  send --from NAME <to> <message...>
+                                  send a message to a peer bot listed in NAME's peers.yaml (`-` as message = read stdin);
+                                  needs `claude` on PATH. Delivered as an @-mention into the peer's open session
+  peers add FROM TO [--alias A]... [--description D] [--session S]
+                                  register TO as a destination of FROM in FROM's peers.yaml (created if absent; an
+                                  existing TO is updated: aliases merged); needs `claude` on PATH
+  peers remove FROM TO            drop a destination from FROM's peers.yaml
+  peers <name>                    the destinations in the bot's peers.yaml and whether each has an open session
   list                            bots with their workdir and the first line of SOUL.md
 
 `create` / `run` open panes, so run them inside a minimal-terminal pane. Bots live in
@@ -36,6 +44,8 @@ pub fn run(args: &[String]) -> i32 {
         Some("list") => list_cmd(&root),
         Some("sessions") => sessions_cmd(&root, rest),
         Some("delete") => delete_cmd(&root, rest),
+        Some("send") => send_cmd(&root, rest),
+        Some("peers") => peers_cmd(&root, rest),
         Some("context") => return context_cmd(rest),
         Some("help" | "--help" | "-h") => {
             print!("{USAGE}");
@@ -225,6 +235,118 @@ fn list_cmd(root: &Path) -> Result<(), String> {
     }
     for (cfg, soul) in bots {
         println!("{}\t{}\t{}", cfg.name, cfg.workdir, soul);
+    }
+    Ok(())
+}
+
+fn peers_cmd(root: &Path, args: &[String]) -> Result<(), String> {
+    match args.first().map(String::as_str) {
+        Some("add") => return peers_add(root, &args[1..]),
+        Some("remove") => return peers_remove(root, &args[1..]),
+        _ => {}
+    }
+    let [name] = args else { return Err("usage: bot peers <name>".into()) };
+    bot::load(root, name)?;
+    if !bot::claude_available() {
+        println!("messaging is disabled: `claude` (Claude Code) is not on PATH");
+    }
+    let peers = bot::load_peers(&root.join(name))?;
+    if peers.is_empty() {
+        println!("bot `{name}` has no peers (register one: bot peers add {name} <to>; see docs/bot-spec.md)");
+    }
+    for p in peers {
+        let exists = if root.join(&p.bot).join("bot.yaml").is_file() { "" } else { "  [no such bot]" };
+        println!("{}\t{}\t{}{exists}", p.bot, p.session.as_deref().unwrap_or("(latest open session)"), p.alias.join(","));
+    }
+    Ok(())
+}
+
+fn send_cmd(root: &Path, args: &[String]) -> Result<(), String> {
+    const USAGE: &str = "usage: bot send --from NAME <to> <message...>";
+    if args.first().map(String::as_str) != Some("--from") {
+        return Err(USAGE.into());
+    }
+    let from = args.get(1).ok_or(USAGE)?;
+    let to = args.get(2).ok_or(USAGE)?;
+    let rest = &args[3..];
+    if rest.is_empty() {
+        return Err(USAGE.into());
+    }
+    let body = if rest == ["-"] {
+        let mut s = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin().lock(), &mut s).map_err(|e| e.to_string())?;
+        s
+    } else {
+        rest.join(" ")
+    };
+    if !bot::claude_available() {
+        return Err("bot messaging is disabled: `claude` (Claude Code) is not installed / not on PATH".into());
+    }
+    bot::load(root, from)?;
+    let peers = bot::load_peers(&root.join(from))?;
+    let peer = bot::find_peer(&peers, to).ok_or_else(|| {
+        let names: Vec<&str> = peers.iter().map(|p| p.bot.as_str()).collect();
+        format!("`{to}` is not a peer of `{from}` (peers.yaml: {})", if names.is_empty() { "none".into() } else { names.join(", ") })
+    })?;
+    bot::load(root, &peer.bot).map_err(|e| format!("peer: {e}"))?;
+    app()?; // the app must be reachable before anything is written
+    let unix_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    let pending = bot::write_message(root, from, &peer.bot, &body, unix_ms)?;
+    let delivered = bot::mark_delivered(&pending)?;
+    let line = bot::mention_line(&delivered, from);
+    match send(&Request::send(peer.bot.clone(), peer.session.clone(), line)) {
+        Ok(()) => {
+            println!("sent to {} ({})", peer.bot, delivered.display());
+            Ok(())
+        }
+        Err(e) => {
+            // Not delivered: keep it pending; the receiver reads it at its next session start (SessionStart hook).
+            let _ = std::fs::rename(&delivered, &pending);
+            println!("not delivered ({e}); queued in {} -- {} sees it when its next session starts", pending.display(), peer.bot);
+            Ok(())
+        }
+    }
+}
+
+fn require_claude() -> Result<(), String> {
+    if bot::claude_available() {
+        Ok(())
+    } else {
+        Err("bot messaging is disabled: `claude` (Claude Code) is not installed / not on PATH".into())
+    }
+}
+
+fn peers_add(root: &Path, args: &[String]) -> Result<(), String> {
+    const USAGE: &str = "usage: bot peers add <from> <to> [--alias A]... [--description D] [--session S]";
+    let (mut pos, mut alias, mut description, mut session) = (Vec::new(), Vec::new(), None, None);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--alias" => alias.push(it.next().ok_or("--alias needs a value")?.clone()),
+            "--description" => description = Some(it.next().ok_or("--description needs a value")?.clone()),
+            "--session" => session = Some(it.next().ok_or("--session needs a value")?.clone()),
+            s if s.starts_with('-') => return Err(format!("unknown option `{s}`")),
+            s => pos.push(s.to_string()),
+        }
+    }
+    let [from, to] = pos.as_slice() else { return Err(USAGE.into()) };
+    require_claude()?;
+    let peer = bot::Peer { bot: to.clone(), session, alias, description };
+    let verb = match bot::add_peer(root, from, peer)? {
+        bot::PeerChange::Added => "added",
+        bot::PeerChange::Updated => "updated",
+    };
+    println!("{verb} peer `{to}` of `{from}` ({}/{from}/peers.yaml); `bot send --from {from} {to} ...` works now", root.display());
+    Ok(())
+}
+
+fn peers_remove(root: &Path, args: &[String]) -> Result<(), String> {
+    let [from, to] = args else { return Err("usage: bot peers remove <from> <to>".into()) };
+    require_claude()?;
+    if bot::remove_peer(root, from, to)? {
+        println!("removed peer `{to}` of `{from}`");
+    } else {
+        println!("`{to}` was not a peer of `{from}`");
     }
     Ok(())
 }

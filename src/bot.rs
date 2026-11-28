@@ -255,6 +255,276 @@ pub fn context(home: &Path) -> String {
         }
         out.push_str(&format!("# {f} ({})\n\n{}\n\n", home.join(f).display(), text.trim_end()));
     }
+    if claude_available() {
+        out.push_str(&unread_section(home));
+    }
+    out
+}
+
+// ---- bot 間メッセージ (docs/bot-spec.md「bot 間メッセージ」) ----
+
+/// One destination a bot may send to (`peers.yaml` in the sender's bot home).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Peer {
+    /// The receiving bot's name.
+    pub bot: String,
+    /// Fixed session name (`mt-bot-<bot>-NN`); absent = the receiver's most recently used open session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// Other names the user may call it ("レビュアーにやらせて").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alias: Vec<String>,
+    /// What it is good for; shown to the sender's claude so it can pick.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PeersFile {
+    #[serde(default)]
+    peers: Vec<Peer>,
+}
+
+/// `<home>/peers.yaml`. A missing file = no peers = messaging is off for this bot.
+pub fn load_peers(home: &Path) -> Result<Vec<Peer>, String> {
+    let p = home.join("peers.yaml");
+    let text = match std::fs::read_to_string(&p) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("{}: {e}", p.display())),
+    };
+    let f: PeersFile = serde_yaml_ng::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))?;
+    for peer in &f.peers {
+        validate_name(&peer.bot).map_err(|e| format!("{}: {e}", p.display()))?;
+    }
+    Ok(f.peers)
+}
+
+/// Serialize one peer as a block-list item under `peers:`, indented like the file's existing items.
+fn peer_item(p: &Peer, existing: &str) -> Result<String, String> {
+    let y = serde_yaml_ng::to_string(&vec![p.clone()]).map_err(|e| e.to_string())?;
+    let indent: String = existing
+        .lines()
+        .find(|l| l.trim_start().starts_with("- "))
+        .map(|l| l.chars().take_while(|c| c.is_whitespace()).collect())
+        .unwrap_or_default();
+    Ok(y.lines().map(|l| format!("{indent}{l}\n")).collect())
+}
+
+fn write_peers(home: &Path, peers: &[Peer]) -> Result<(), String> {
+    #[derive(Serialize)]
+    struct Out<'a> {
+        peers: &'a [Peer],
+    }
+    let y = serde_yaml_ng::to_string(&Out { peers }).map_err(|e| e.to_string())?;
+    let p = home.join("peers.yaml");
+    std::fs::write(&p, y).map_err(|e| format!("cannot write {}: {e}", p.display()))
+}
+
+/// What `add_peer` did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PeerChange {
+    Added,
+    Updated,
+}
+
+/// Register `peer` in `<root>/<from>/peers.yaml`. Checks: both bots exist, not itself, valid names.
+/// A destination already registered is *updated* (aliases are merged, `description`/`session` replaced when given), not duplicated.
+/// A new destination is appended as text, so comments and layout of the file survive; an update (or a file that is
+/// not a plain `peers:` block list, e.g. `peers: []`) rewrites the whole file, which drops its comments.
+pub fn add_peer(root: &Path, from: &str, peer: Peer) -> Result<PeerChange, String> {
+    load(root, from)?;
+    validate_name(&peer.bot)?;
+    if peer.bot == from {
+        return Err("a bot cannot be its own peer".into());
+    }
+    load(root, &peer.bot).map_err(|e| format!("peer: {e}"))?;
+    if let Some(s) = &peer.session {
+        let ok = s.starts_with(&format!("mt-bot-{}", peer.bot)) && !s.contains(|c: char| c.is_control() || c.is_whitespace());
+        if !ok {
+            return Err(format!("session must be a session name of `{}` (mt-bot-{}-NN)", peer.bot, peer.bot));
+        }
+    }
+    if peer.alias.iter().any(|a| a.trim().is_empty() || a.contains(|c: char| c.is_control())) {
+        return Err("invalid alias".into());
+    }
+    let home = root.join(from);
+    let mut peers = load_peers(&home)?;
+    for a in &peer.alias {
+        if find_peer(&peers, a).is_some_and(|o| o.bot != peer.bot) {
+            return Err(format!("alias `{a}` is already used by another peer"));
+        }
+    }
+    if let Some(cur) = peers.iter_mut().find(|p| p.bot == peer.bot) {
+        for a in peer.alias {
+            if !cur.alias.iter().any(|x| x.to_lowercase() == a.to_lowercase()) {
+                cur.alias.push(a);
+            }
+        }
+        if peer.description.is_some() {
+            cur.description = peer.description;
+        }
+        if peer.session.is_some() {
+            cur.session = peer.session;
+        }
+        write_peers(&home, &peers)?;
+        return Ok(PeerChange::Updated);
+    }
+    let path = home.join("peers.yaml");
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let plain_block = text.lines().any(|l| l.trim_end() == "peers:") && !peers.is_empty();
+    if plain_block {
+        let mut t = text;
+        if !t.ends_with('\n') {
+            t.push('\n');
+        }
+        let item = peer_item(&peer, &t)?;
+        t.push_str(&item);
+        std::fs::write(&path, t).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    } else {
+        peers.push(peer);
+        write_peers(&home, &peers)?;
+    }
+    Ok(PeerChange::Added)
+}
+
+/// Remove the destination `bot` from peers.yaml (rewrites the file; comments are dropped). Returns whether it was there.
+pub fn remove_peer(root: &Path, from: &str, bot: &str) -> Result<bool, String> {
+    load(root, from)?;
+    let home = root.join(from);
+    let mut peers = load_peers(&home)?;
+    let n = peers.len();
+    peers.retain(|p| p.bot != bot);
+    if peers.len() == n {
+        return Ok(false);
+    }
+    write_peers(&home, &peers)?;
+    Ok(true)
+}
+
+/// The peer the user (or claude) means by `query`: bot name or alias, case-insensitive, exact.
+pub fn find_peer<'a>(peers: &'a [Peer], query: &str) -> Option<&'a Peer> {
+    let q = query.trim().to_lowercase();
+    peers.iter().find(|p| p.bot.to_lowercase() == q || p.alias.iter().any(|a| a.trim().to_lowercase() == q))
+}
+
+/// Is a `claude` executable on `path` (a `PATH`-style value)? Messaging is Claude Code only and is off without it.
+pub fn claude_on_path(path: Option<&std::ffi::OsStr>) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(path) = path else { return false };
+    std::env::split_paths(path).any(|d| {
+        std::fs::metadata(d.join("claude")).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    })
+}
+
+pub fn claude_available() -> bool {
+    claude_on_path(std::env::var_os("PATH").as_deref())
+}
+
+/// Longest message body accepted (bytes); it goes into a file, only a one-line pointer is typed into the receiver.
+pub const MAX_MESSAGE: usize = 64 * 1024;
+
+pub fn pending_dir(root: &Path, to: &str) -> PathBuf {
+    root.join(to).join("inbox").join("pending")
+}
+
+/// Write a message for bot `to` into its `inbox/pending/` as `<unix-ms>-<from>.md`. Returns the file.
+pub fn write_message(root: &Path, from: &str, to: &str, body: &str, unix_ms: u128) -> Result<PathBuf, String> {
+    use std::io::Write;
+    validate_name(from)?;
+    validate_name(to)?;
+    if body.trim().is_empty() {
+        return Err("empty message".into());
+    }
+    if body.len() > MAX_MESSAGE {
+        return Err(format!("message too long (max {MAX_MESSAGE} bytes)"));
+    }
+    let dir = pending_dir(root, to);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    for n in 0..1000 {
+        // Same millisecond: `<ms>.<n>-<from>.md` still sorts after `<ms>-<from>.md`.
+        let ms = if n == 0 { unix_ms.to_string() } else { format!("{unix_ms}.{n}") };
+        let path = dir.join(format!("{ms}-{from}.md"));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut f) => {
+                let text = format!("# メッセージ from {from} to {to}\n\n{}\n", body.trim_end());
+                f.write_all(text.as_bytes()).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+                return Ok(path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("cannot write {}: {e}", path.display())),
+        }
+    }
+    Err("cannot pick a free message file name".into())
+}
+
+/// Move a pending message to `inbox/delivered/` (same file name). Returns the new path.
+pub fn mark_delivered(pending: &Path) -> Result<PathBuf, String> {
+    let name = pending.file_name().ok_or("bad message path")?;
+    let dir = pending.parent().and_then(Path::parent).ok_or("bad message path")?.join("delivered");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let to = dir.join(name);
+    std::fs::rename(pending, &to).map_err(|e| format!("cannot move {}: {e}", pending.display()))?;
+    Ok(to)
+}
+
+/// Pending messages of a bot, oldest first.
+pub fn unread(home: &Path) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(home.join("inbox").join("pending"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "md"))
+        .collect();
+    v.sort();
+    v
+}
+
+/// The line typed into the receiver: a Claude Code `@file` mention (claude loads the file as context) plus the ask.
+pub fn mention_line(file: &Path, from: &str) -> String {
+    let f = file.display().to_string();
+    // `@path` ends at whitespace, so a path with spaces cannot be mentioned; fall back to a plain path.
+    let at = if f.contains(char::is_whitespace) { f } else { format!("@{f}") };
+    format!("bot {from} からメッセージが届きました: {at} を読んで、依頼内容に対応してください。")
+}
+
+/// Appended to the bot's system prompt (claude available): how to message other bots and register destinations.
+/// `peers` may be empty. The list is the state at launch; `send` reads peers.yaml at send time.
+pub fn peers_intro(name: &str, peers: &[Peer], exe: &Path) -> String {
+    let e = shell_quote(&exe.to_string_lossy());
+    let list: Vec<String> = peers
+        .iter()
+        .map(|p| {
+            let mut s = p.bot.clone();
+            if !p.alias.is_empty() {
+                s.push_str(&format!(" (呼び名: {})", p.alias.join(", ")));
+            }
+            if let Some(d) = &p.description {
+                s.push_str(&format!(" — {d}"));
+            }
+            s
+        })
+        .collect();
+    let now = if list.is_empty() { "登録済みの宛先は無い".to_string() } else { format!("起動時の宛先: {}", list.join(" / ")) };
+    format!(
+        "他 bot への依頼: 「XXX にこれをやらせて」と言われたら Bash で `{e} bot send --from {name} <宛先> '<自己完結の依頼内容>'` を実行する。宛先は事前登録制で、未登録なら先に `{e} bot peers add {name} <宛先bot> [--alias 呼び名]` を実行する (「送信先に XXX を追加して」も同じ)。登録は開いたままのセッションでも send 時に読まれる。確認は `{e} bot peers {name}`。{now}。"
+    )
+}
+
+/// What a bot sees at session start about messages that arrived while it had no open session.
+fn unread_section(home: &Path) -> String {
+    let files = unread(home);
+    if files.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("# 未読メッセージ (他の bot から。読んで対応すること)\n\n");
+    for f in files {
+        out.push_str(&format!("- @{}\n", f.display()));
+    }
+    out.push('\n');
     out
 }
 
@@ -298,6 +568,17 @@ pub fn pick_session_name(cfg: &BotConfig, resume: Resume, open: &[String]) -> St
     }
 }
 
+/// `intro` plus, when claude is installed, how to message other bots.
+fn full_intro(cfg: &BotConfig, home: &Path, exe: &Path) -> String {
+    let mut text = intro(&cfg.name, home);
+    if claude_available() {
+        let peers = load_peers(home).unwrap_or_default();
+        text.push(' ');
+        text.push_str(&peers_intro(&cfg.name, &peers, exe));
+    }
+    text
+}
+
 /// Command line typed into the new pane's shell (cwd = workdir). `exe` is this binary (hook runner).
 /// Every run is named `session_name` (`--name`, `mt-bot-<name>-NN`), which is how the bot's sessions are told apart
 /// from other sessions in the same workdir (bot_sessions).
@@ -307,7 +588,7 @@ pub fn run_command(cfg: &BotConfig, home: &Path, exe: &Path, resume: Resume, ses
         "--name".into(),
         shell_quote(session_name),
         "--append-system-prompt".into(),
-        shell_quote(&intro(&cfg.name, home)),
+        shell_quote(&full_intro(cfg, home, exe)),
         "--settings".into(),
         shell_quote(&settings_json(exe, home)),
     ];
@@ -445,6 +726,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn icon_is_found_by_file_name() {
         let root = tmp("icon");
         assert_eq!(icon_path(&root), None);
@@ -573,6 +855,119 @@ mod tests {
         let c = run_command(&cfg, home, exe, Resume::Id("abc-1"), "mt-bot-b-01");
         assert!(c.ends_with(" --resume 'abc-1'") && !c.contains("--continue"));
         assert_eq!(shell_quote("it's"), r"'it'\''s'");
+    }
+
+    #[test]
+    fn peers_load_and_find() {
+        let home = tmp("peers");
+        assert!(load_peers(&home).unwrap().is_empty());
+        std::fs::write(
+            home.join("peers.yaml"),
+            "peers:\n  - bot: reviewer\n    alias: [レビュアー, Review]\n    description: コードレビュー\n  - bot: ops\n    session: mt-bot-ops-02\n",
+        )
+        .unwrap();
+        let p = load_peers(&home).unwrap();
+        assert_eq!(p.len(), 2);
+        assert_eq!(find_peer(&p, "レビュアー").unwrap().bot, "reviewer");
+        assert_eq!(find_peer(&p, "REVIEW").unwrap().bot, "reviewer");
+        assert_eq!(find_peer(&p, "ops").unwrap().session.as_deref(), Some("mt-bot-ops-02"));
+        assert!(find_peer(&p, "nobody").is_none());
+        std::fs::write(home.join("peers.yaml"), "peers:\n  - bot: ../x\n").unwrap();
+        assert!(load_peers(&home).is_err());
+        std::fs::write(home.join("peers.yaml"), "peers:\n  - bot: a\n    typo: 1\n").unwrap();
+        assert!(load_peers(&home).is_err());
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn message_lifecycle() {
+        let root = tmp("msg");
+        std::fs::create_dir_all(root.join("b")).unwrap();
+        assert!(write_message(&root, "a", "b", "  ", 1).is_err());
+        assert!(write_message(&root, "../a", "b", "x", 1).is_err());
+        let f1 = write_message(&root, "a", "b", "やって", 100).unwrap();
+        let f2 = write_message(&root, "a", "b", "again", 100).unwrap();
+        assert_ne!(f1, f2);
+        assert!(std::fs::read_to_string(&f1).unwrap().contains("やって"));
+        assert_eq!(unread(&root.join("b")), vec![f1.clone(), f2.clone()]);
+        assert!(context(&root.join("b")).contains("未読") == claude_available());
+        let d = mark_delivered(&f1).unwrap();
+        assert!(d.starts_with(root.join("b/inbox/delivered")) && d.is_file() && !f1.exists());
+        assert_eq!(unread(&root.join("b")), vec![f2]);
+        let line = mention_line(&d, "a");
+        assert!(line.contains(&format!("@{}", d.display())) && !line.contains('\n'));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn add_and_remove_peers() {
+        let root = tmp("addpeer");
+        for n in ["a", "b", "c"] {
+            std::fs::create_dir_all(root.join(n)).unwrap();
+            std::fs::write(root.join(n).join("bot.yaml"), format!("name: {n}\nworkdir: /tmp\n")).unwrap();
+        }
+        let peer = |b: &str, alias: &[&str]| Peer { bot: b.into(), session: None, alias: alias.iter().map(|s| s.to_string()).collect(), description: None };
+        // validation
+        assert!(add_peer(&root, "a", peer("a", &[])).is_err(), "self");
+        assert!(add_peer(&root, "a", peer("zzz", &[])).is_err(), "missing bot");
+        assert!(add_peer(&root, "a", peer("../b", &[])).is_err(), "bad name");
+        assert!(add_peer(&root, "nobody", peer("b", &[])).is_err(), "missing sender");
+        let mut bad = peer("b", &[]);
+        bad.session = Some("mt-bot-c-01".into());
+        assert!(add_peer(&root, "a", bad).is_err(), "session of another bot");
+        assert!(!root.join("a/peers.yaml").exists());
+        // create, then append keeps comments
+        assert_eq!(add_peer(&root, "a", peer("b", &["bee"])).unwrap(), PeerChange::Added);
+        let f = root.join("a/peers.yaml");
+        let t = std::fs::read_to_string(&f).unwrap();
+        std::fs::write(&f, format!("# my peers\n{t}")).unwrap();
+        assert_eq!(add_peer(&root, "a", peer("c", &["sea"])).unwrap(), PeerChange::Added);
+        let t = std::fs::read_to_string(&f).unwrap();
+        assert!(t.starts_with("# my peers\n"));
+        let p = load_peers(&root.join("a")).unwrap();
+        assert_eq!(p.iter().map(|p| p.bot.as_str()).collect::<Vec<_>>(), ["b", "c"]);
+        let mut d = peer("c", &["SEA2"]);
+        d.description = Some("see".into());
+        assert_eq!(add_peer(&root, "a", d).unwrap(), PeerChange::Updated);
+        // update merges aliases, no duplicate entry
+        let p = load_peers(&root.join("a")).unwrap();
+        assert_eq!(p.len(), 2);
+        assert_eq!(p[1].alias, ["sea", "SEA2"]);
+        assert_eq!(p[1].description.as_deref(), Some("see"));
+        // remove
+        assert!(remove_peer(&root, "a", "b").unwrap());
+        assert!(!remove_peer(&root, "a", "b").unwrap());
+        assert_eq!(load_peers(&root.join("a")).unwrap().len(), 1);
+        // `peers: []` is rewritten
+        std::fs::write(&f, "peers: []\n").unwrap();
+        assert_eq!(add_peer(&root, "a", peer("b", &[])).unwrap(), PeerChange::Added);
+        assert_eq!(load_peers(&root.join("a")).unwrap().len(), 1);
+        // a new peer cannot take an alias another peer has
+        std::fs::write(&f, "peers:\n- bot: b\n  alias: [bee]\n").unwrap();
+        assert!(add_peer(&root, "a", peer("c", &["BEE"])).is_err(), "new peer with b's alias");
+        // indented block lists (hand-written) are appended in the same style
+        std::fs::write(&f, "peers:\n  - bot: b\n    alias: [x]\n").unwrap();
+        assert_eq!(add_peer(&root, "a", peer("c", &["y"])).unwrap(), PeerChange::Added);
+        assert_eq!(load_peers(&root.join("a")).unwrap().len(), 2);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn claude_detection_and_intro() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tmp("path");
+        assert!(!claude_on_path(None));
+        assert!(!claude_on_path(Some(d.as_os_str())));
+        std::fs::write(d.join("claude"), "#!/bin/sh\n").unwrap();
+        assert!(!claude_on_path(Some(d.as_os_str())), "not executable");
+        std::fs::set_permissions(d.join("claude"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(claude_on_path(Some(d.as_os_str())));
+        let peers = vec![Peer { bot: "rev".into(), session: None, alias: vec!["レビュアー".into()], description: Some("review".into()) }];
+        let t = peers_intro("me", &peers, Path::new("/app/mt"));
+        assert!(t.contains("bot send --from me") && t.contains("bot peers add me") && t.contains("rev (呼び名: レビュアー) — review"));
+        let t = peers_intro("me", &[], Path::new("/app/mt"));
+        assert!(t.contains("bot peers add me") && t.contains("登録済みの宛先は無い"));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

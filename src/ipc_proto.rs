@@ -57,16 +57,27 @@ pub struct Request {
     /// `term` only: command line typed into the new pane's shell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
+    /// `send` only: the bot whose open session receives `command` as typed input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot: Option<String>,
+    /// `send` only: the claude session name (`mt-bot-<bot>-NN`) to deliver to; default = the bot's most recently used open session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 impl Request {
     pub fn open(files: Vec<FileSpec>, pane: Option<u64>, wait: bool) -> Self {
-        Request { v: PROTOCOL_VERSION, op: "open".into(), pane, wait, files, cwd: None, command: None }
+        Request { v: PROTOCOL_VERSION, op: "open".into(), pane, wait, files, cwd: None, command: None, bot: None, session: None }
     }
 
     /// Open a new terminal pane (split next to `pane`) in `cwd` running `command` (used by `bot run`).
     pub fn term(cwd: String, command: String, pane: Option<u64>) -> Self {
-        Request { v: PROTOCOL_VERSION, op: "term".into(), pane, wait: false, files: Vec::new(), cwd: Some(cwd), command: Some(command) }
+        Request { v: PROTOCOL_VERSION, op: "term".into(), pane, wait: false, files: Vec::new(), cwd: Some(cwd), command: Some(command), bot: None, session: None }
+    }
+
+    /// Type `line` + Enter into an open session of `bot` (used by `bot send`).
+    pub fn send(bot: String, session: Option<String>, line: String) -> Self {
+        Request { v: PROTOCOL_VERSION, op: "send".into(), pane: None, wait: false, files: Vec::new(), cwd: None, command: Some(line), bot: Some(bot), session }
     }
 
     /// One JSON line (with the trailing newline).
@@ -89,10 +100,11 @@ pub fn parse_request(line: &[u8]) -> Result<Request, String> {
     match r.op.as_str() {
         "open" => {}
         "term" => return validate_term(r),
+        "send" => return validate_send(r),
         other => return Err(format!("unknown op `{other}`")),
     }
-    if r.cwd.is_some() || r.command.is_some() {
-        return Err("`cwd` / `command` are only valid for op `term`".into());
+    if r.cwd.is_some() || r.command.is_some() || r.bot.is_some() || r.session.is_some() {
+        return Err("`cwd` / `command` / `bot` / `session` are not valid for op `open`".into());
     }
     if r.files.is_empty() || r.files.len() > MAX_FILES {
         return Err(format!("`files` must contain 1..={MAX_FILES} entries"));
@@ -107,6 +119,29 @@ pub fn parse_request(line: &[u8]) -> Result<Request, String> {
         if f.line.is_some_and(|l| l == 0 || l > MAX_LINE) {
             return Err(format!("line must be within 1..={MAX_LINE}"));
         }
+    }
+    Ok(r)
+}
+
+fn validate_send(r: Request) -> Result<Request, String> {
+    if !r.files.is_empty() || r.wait || r.cwd.is_some() {
+        return Err("op `send` takes only `bot`, `session` and `command`".into());
+    }
+    let bot = r.bot.as_deref().unwrap_or("");
+    // Same rule as bot names (bot.rs is not part of the mt-edit build): no path separators or `..`.
+    let ok = !bot.is_empty() && bot.len() <= 64 && !bot.starts_with('-') && bot.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if !ok {
+        return Err("invalid `bot`".into());
+    }
+    if let Some(s) = r.session.as_deref() {
+        if s.is_empty() || s.len() > 128 || s.contains(|c: char| c.is_control()) {
+            return Err("invalid `session`".into());
+        }
+    }
+    let line = r.command.as_deref().unwrap_or("");
+    // One line of plain text: no control characters (an ESC would be a terminal escape sequence).
+    if line.trim().is_empty() || line.len() > MAX_COMMAND_BYTES || line.contains(|c: char| c.is_control()) {
+        return Err("`command` must be a non-empty single line without control characters".into());
     }
     Ok(r)
 }
@@ -312,6 +347,24 @@ mod tests {
             r#"{"v":1,"op":"term","cwd":"/w","command":"x","wait":true}"#,
             r#"{"v":1,"op":"term","cwd":"/w","command":"x","files":[{"path":"/a"}]}"#,
             r#"{"v":1,"op":"open","cwd":"/w","files":[{"path":"/a"}]}"#,
+        ] {
+            assert!(parse_request(bad.as_bytes()).is_err(), "should reject: {bad}");
+        }
+    }
+
+    #[test]
+    fn send_requests() {
+        let r = Request::send("alice".into(), Some("mt-bot-alice-01".into()), "@/m.md 読んで".into());
+        assert_eq!(parse_request(r.to_line().as_bytes()).unwrap(), r);
+        for bad in [
+            r#"{"v":1,"op":"send","command":"x"}"#,
+            r#"{"v":1,"op":"send","bot":"../x","command":"x"}"#,
+            r#"{"v":1,"op":"send","bot":"a","command":"a\nb"}"#,
+            r#"{"v":1,"op":"send","bot":"a","command":"a\u001b[31m"}"#,
+            r#"{"v":1,"op":"send","bot":"a","command":" "}"#,
+            r#"{"v":1,"op":"send","bot":"a","session":"","command":"x"}"#,
+            r#"{"v":1,"op":"send","bot":"a","command":"x","cwd":"/w"}"#,
+            r#"{"v":1,"op":"open","bot":"a","files":[{"path":"/a"}]}"#,
         ] {
             assert!(parse_request(bad.as_bytes()).is_err(), "should reject: {bad}");
         }

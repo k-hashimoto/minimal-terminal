@@ -1,6 +1,6 @@
 # bot 機能 仕様 (実験的・段階1)
 
-Orca の bot を参考に、「設定済みの Claude Code セッションを一発で開く」仕組み。常駐・メッセージ受信はしない。ファイルを正本とし、`run` のたびに新しい `claude` を起動するだけ。
+Orca の bot を参考に、「設定済みの Claude Code セッションを一発で開く」仕組み。常駐はしない (bot 間メッセージは段階3)。ファイルを正本とし、`run` のたびに新しい `claude` を起動するだけ。
 
 ## 置き場
 
@@ -107,6 +107,79 @@ startup:
           command: minimal-terminal bot run alpha
 ```
 
+## bot 間メッセージ (段階3・実験的)
+
+bot A に「B にこれをやらせて」と言うと、A の claude が `bot send` を実行し、B の**開いているセッションに Claude Code の `@ファイル` メンションとして届く**。Claude Code 専用で、`claude` が PATH に無ければ無効 (下記)。
+
+### 方式と選定理由
+
+「メンション」の実体を調べた (claude 2.1.x の `--help` と公式 docs)。
+
+| 案 | 内容 | 採否 |
+|---|---|---|
+| **A. ファイルのメールボックス + `@ファイル` メンションを相手ペインへ入力 (採用)** | メッセージ本文を相手の `inbox/` に書き、`@<そのファイル> を読んで対応して` の1行を、アプリが相手の pane の PTY へ入力する。claude は `@path` でファイル内容を会話に取り込む | 既存の「アプリが claude の pane を持つ」構造にそのまま乗る。実行中の対話セッションに届く。追加依存なし |
+| B. Channels (`--channels`、MCP の `claude/channel` で外部イベントを実行中セッションへ push) | bot ごとに MCP サーバを同梱して inbox を監視 | 研究プレビュー。独自チャンネルは開発用フラグと許可プロンプトが要り、claude.ai ログイン/組織設定にも依存。サーバ同梱で重い。将来の置換候補 |
+| C. サブエージェントの `@agent-名` メンション | claude 内のサブエージェント呼び出し | 同一プロセス内の話で、別セッション (別 bot) には届かない。不採用 |
+| D. `claude -p --resume <id>` で相手セッションへ追記 | 非対話実行 | 相手のセッションが対話で開いている最中は競合する。不採用 |
+
+A の限界: 届けられるのはサイドバー (BOTS) から起動した、開いているセッションだけ (アプリはそのペインしか知らない。端末から打った `bot run` のペインは対象外)。相手が実行中のターンの途中なら、入力は claude の入力欄に積まれる。
+
+### ファイル (`~/.minimal-terminal/bots/<name>/`、ルートは `$MINIMAL_TERMINAL_BOTS_DIR`)
+
+送信元 bot の `peers.yaml` (宛先の事前登録。無ければ `bot peers add` が作る。手書きでもよい。**宛先が登録されるまで `send` は送れない**):
+
+```yaml
+peers:
+  - bot: reviewer              # 宛先 bot 名 (必須)
+    alias: [レビュアー, review]  # 「レビュアーにやらせて」の呼び名 (任意。大小文字は区別しない)
+    description: コードレビュー担当   # claude が宛先を選ぶ材料 (任意)
+    session: mt-bot-reviewer-01   # 任意。固定のセッション。省略 = 相手の直近に使った開いているセッション
+```
+
+受信側 bot の `inbox/`:
+
+| パス | 内容 |
+|---|---|
+| `inbox/pending/<unix-ms>-<from>.md` | 未配信。同一 ms は `<ms>.<n>-<from>.md`。先頭 `# メッセージ from X to Y`、続けて本文 |
+| `inbox/delivered/<同名>` | 配信済み (相手のペインへ入力できたものをここへ移す。入力した `@` の指す先もこちら) |
+
+宛先は `peers.yaml` に登録したものだけ。名前は bot 名か alias で解決し、不明な宛先は拒否する。メッセージは 64KB まで。
+
+### 流れ
+
+1. claude があれば、`peers.yaml` の有無に関わらず導入文 (`--append-system-prompt`) に短い案内を足す: 依頼は `bot send --from <自分> <宛先> '<内容>'`、宛先は事前登録制で未登録なら先に `bot peers add <自分> <宛先bot> [--alias 呼び名]` (「送信先に XXX を追加して」も同じ)、登録は開いたままのセッションでも `send` が送信時に読む、確認は `bot peers <自分>`、起動時点の宛先候補。これで bot が自分でコマンドを実行して宛先を足せる。
+2. 「XXX にやらせて」で claude がそれを実行する。`send` は peers.yaml から宛先 (bot とセッション) を決め、本文を `inbox/pending/` に書き、`delivered/` へ移して、IPC op `send` でアプリへ依頼する。
+3. アプリは宛先 bot の開いているセッション (指定があればその名前、無ければ直近) の PTY に `bot <from> からメッセージが届きました: @<file> を読んで、依頼内容に対応してください。` + Enter を入力する (制御文字を含む行は IPC で拒否)。
+4. 宛先に開いているセッションが無ければ `pending/` に残し、`bot send` はその旨を表示する。受信側 bot は次のセッション開始時、SessionStart フック (`bot context`) が `# 未読メッセージ` として `@<file>` を一覧するので、そこで拾う (pending から自動では動かさない)。
+
+返信は受信側が同じ仕組みで `bot send` するだけ (相手の peers.yaml に送信元が必要)。
+
+### コマンド
+
+```
+minimal-terminal bot send --from NAME <to> <message...>   # message が `-` なら標準入力
+minimal-terminal bot peers <name>                          # peers.yaml の一覧
+minimal-terminal bot peers add <from> <to> [--alias A]... [--description D] [--session S]
+minimal-terminal bot peers remove <from> <to>
+```
+
+`peers add`:
+- 検証: 送信元・宛先とも作成済みの bot であること、宛先が自分自身でないこと、名前規則 (create と同じ)、`--session` は宛先 bot のセッション名 (`mt-bot-<to>-…`)、alias が他の宛先の名前/alias と衝突しないこと。不正ならエラーで何も書かない。
+- `peers.yaml` が無ければ作成する。
+- **同じ宛先がすでにある場合は重複拒否ではなく更新**: alias は和集合 (大小文字無視で重複排除)、`--description` / `--session` は指定したときだけ置換。
+- コメントの保持: 新しい宛先の追加は末尾へのテキスト追記なので、既存のコメント・体裁・インデントは保たれる。**更新・`remove`・`peers: []` など単純なブロックリストでない形からの追加はファイル全体を書き直すため、コメントは失われる** (内容は保たれる)。
+- `claude` が無いときは `send` と同じく無効 (エラー)。`remove` も同様。
+
+### claude が無いとき
+
+`claude` が PATH に実行可能として無い場合、機能全体を無効にする: `bot send` / `bot peers add|remove` は「無効 (Claude Code 未インストール)」で失敗、導入文に案内を足さず、SessionStart の未読一覧も出さない。`bot peers` は無効である旨を表示する。UI は CLI のみで GUI に新しい要素は無いため、無効時に隠す対象も無い (BOTS 一覧はこれまでどおり)。
+
+### 未確認・制約
+
+- GUI を起動しての実機確認 (相手ペインへの入力と `@` メンションの補完メニューが Enter と干渉しないか) は未実施。ユニットテストはファイル形式・解決・IPC 検証までで、PTY への入力は未検証。
+- 相手の claude が権限確認などで入力待ちの間は、入力した行が別の入力として解釈されうる。
+- Channels (案 B) が安定すれば、PTY への入力をやめて置き換えられる (inbox の形式はそのまま使える)。
+
 ## 今後 (今回はやらない)
 
-常駐・メッセージ受信。startup から bot を単独ペイン (シェルを挟まない) で起動したくなった場合は、startup に bot 専用の指定 (例 `bot: <name>`) を足す必要がある。
+常駐。startup から bot を単独ペイン (シェルを挟まない) で起動したくなった場合は、startup に bot 専用の指定 (例 `bot: <name>`) を足す必要がある。
