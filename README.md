@@ -1,6 +1,6 @@
 # minimal-terminal
 
-A "minimal" terminal emulator that combines a terminal, a simple built-in browser, a file tree, and AI bots in one app.
+A "minimal" terminal emulator that combines a terminal, a simple built-in editor, a file tree, and AI bots in one app.
 
 Minimal is the point. Bots do not assume git worktrees, and the app is not designed to run many bots in parallel. The goal is modest: get two bots to work together, and no more.
 
