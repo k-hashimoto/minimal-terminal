@@ -275,7 +275,7 @@ fn blank() -> Config {
         filetree: FiletreeConfig { root: None, show_hidden: false, respect_gitignore: true, max_entries: 5000 },
         font: FontConfig { family: String::new(), fallback: Vec::new(), size: 0.0, line_height: 0.0 },
         editor: EditorConfig {
-            tab_width: 4,
+            tab_width: 2,
             insert_spaces: true,
             line_numbers: true,
             wrap: false,
@@ -1944,7 +1944,7 @@ mod tests {
     #[test]
     fn editor_defaults_come_from_the_embedded_theme() {
         let c = Config::default();
-        assert_eq!((c.editor.tab_width, c.editor.insert_spaces), (4, true));
+        assert_eq!((c.editor.tab_width, c.editor.insert_spaces), (2, true));
         assert_eq!((c.editor.line_numbers, c.editor.wrap), (true, false));
         assert_eq!(c.editor.font, EditorFont::default());
         // font unset => the terminal font
@@ -1974,14 +1974,14 @@ mod tests {
             "editor:\n  tab_width: 0\n  insert_spaces: maybe\n  line_numbers: false\n  wrap: 3\n  font:\n    size: -1\n    family: Hack\n",
             "t",
         );
-        assert_eq!((c.editor.tab_width, c.editor.insert_spaces, c.editor.line_numbers, c.editor.wrap), (4, true, false, false));
+        assert_eq!((c.editor.tab_width, c.editor.insert_spaces, c.editor.line_numbers, c.editor.wrap), (2, true, false, false));
         assert_eq!((c.editor.font.family.as_deref(), c.editor.font.size), (Some("Hack"), None));
         for bad in ["17", "-2", "x", "1.5"] {
-            assert_eq!(parse(&format!("editor:\n  tab_width: {bad}\n"), "t").editor.tab_width, 4, "{bad}");
+            assert_eq!(parse(&format!("editor:\n  tab_width: {bad}\n"), "t").editor.tab_width, 2, "{bad}");
         }
         assert_eq!(parse("editor:\n  tab_width: 16\n", "t").editor.tab_width, 16);
         // wrong container types
-        assert_eq!(parse("editor: 5\n", "t").editor.tab_width, 4);
+        assert_eq!(parse("editor: 5\n", "t").editor.tab_width, 2);
         assert_eq!(parse("editor:\n  font: 5\n", "t").editor.font, EditorFont::default());
     }
 

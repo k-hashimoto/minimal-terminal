@@ -1026,6 +1026,24 @@
           ],
           "default": "cmd-shift-s"
         },
+        "editor_toggle_comment": {
+          "description": "Toggle Comment (editor scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "cmd-/"
+        },
         "editor_find": {
           "description": "Find… (editor scope).",
           "anyOf": [
@@ -1798,7 +1816,7 @@
           "format": "uint32",
           "minimum": 1,
           "maximum": 16,
-          "default": 4
+          "default": 2
         },
         "insert_spaces": {
           "description": "true: the Tab key inserts spaces; false: it inserts a tab character.",

@@ -35,6 +35,7 @@ actions!(
         SaveAs,
         EditTab,
         EditBackTab,
+        ToggleComment,
         Find,
         FindReplace,
         FindNext,
@@ -1566,6 +1567,19 @@ impl Render for EditorPane {
                 }
                 if this.buf.outdent_lines(config::get().editor.tab_width) {
                     this.edited(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleComment, _, cx| {
+                if this.in_bar() {
+                    return;
+                }
+                match this.path.as_deref().and_then(Lang::from_path).and_then(Lang::comment_style) {
+                    Some(style) => {
+                        if this.buf.toggle_comment_lines(&style) {
+                            this.edited(cx);
+                        }
+                    }
+                    None => cx.emit(PaneEvent::Notice("Toggle comment: not supported for this file type".into())),
                 }
             }))
             .on_action(cx.listener(|_, _: &SaveAs, _, cx| cx.emit(PaneEvent::NeedSavePath)))

@@ -9,6 +9,7 @@ use std::ops::Range;
 
 use ropey::Rope;
 
+use crate::syntax::CommentStyle;
 use crate::terminal::char_cols;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -556,16 +557,22 @@ impl Buffer {
         })
     }
 
-    /// For each selected line, `f(line text)` = (leading chars to remove, text to insert
-    /// at the line start). All edits form one undo group.
-    fn transform_lines(&mut self, f: impl Fn(&str) -> (usize, String)) -> bool {
+    /// Line range (first, last) touched by the selection; a selection ending at column 0
+    /// of a later line does not include that line.
+    fn selected_lines(&self) -> (usize, usize) {
         let sel = self.sel_range();
         let (l0, _) = self.line_col(sel.start);
         let (mut l1, c1) = self.line_col(sel.end);
         if l1 > l0 && c1 == 0 {
             l1 -= 1;
         }
-        // (position, removed text, inserted text) in ascending order.
+        (l0, l1)
+    }
+
+    /// For each selected line, `f(line text)` = (leading chars to remove, text to insert
+    /// at the line start). All edits form one undo group.
+    fn transform_lines(&mut self, f: impl Fn(&str) -> (usize, String)) -> bool {
+        let (l0, l1) = self.selected_lines();
         let mut edits: Vec<(usize, String, String)> = Vec::new();
         for l in l0..=l1 {
             let text = self.line_text(l);
@@ -575,6 +582,70 @@ impl Buffer {
             }
             edits.push((self.line_start(l), text.chars().take(n).collect(), ins));
         }
+        self.apply_line_edits(edits)
+    }
+
+    /// Toggle comments on the selected lines (the cursor line without a selection) as ONE
+    /// undo group; the selection is kept. If every non-blank line is already commented the
+    /// markers are removed, otherwise all non-blank lines get one, aligned to the smallest
+    /// indent among them. Blank lines are left alone. Returns whether anything changed.
+    pub fn toggle_comment_lines(&mut self, style: &CommentStyle) -> bool {
+        let (l0, l1) = self.selected_lines();
+        let lines: Vec<(usize, String)> = (l0..=l1).map(|l| (self.line_start(l), self.line_text(l))).collect();
+        let indent_of = |t: &str| t.chars().take_while(|c| *c == ' ' || *c == '\t').count();
+        let body = |t: &str| -> Option<(usize, usize)> {
+            // (indent, end of the last non-blank char) in chars
+            let n = t.chars().count();
+            let trailing = t.chars().rev().take_while(|c| c.is_whitespace()).count();
+            (trailing < n).then(|| (indent_of(t), n - trailing))
+        };
+        let slice = |t: &str, a: usize, b: usize| -> String { t.chars().skip(a).take(b - a).collect() };
+        let commented = |t: &str| -> bool {
+            let Some((ind, end)) = body(t) else { return true };
+            let rest = slice(t, ind, end);
+            match style {
+                CommentStyle::Line(m) => rest.starts_with(m),
+                CommentStyle::Block(o, c) => {
+                    rest.len() >= o.len() + c.len() && rest.starts_with(o) && rest.ends_with(c)
+                }
+            }
+        };
+        if lines.iter().all(|(_, t)| body(t).is_none()) {
+            return false;
+        }
+        let uncomment = lines.iter().all(|(_, t)| commented(t));
+        let min_indent = lines.iter().filter_map(|(_, t)| body(t).map(|b| b.0)).min().unwrap_or(0);
+        let mut edits: Vec<(usize, String, String)> = Vec::new();
+        for (start, t) in &lines {
+            let Some((ind, end)) = body(t) else { continue };
+            let chars: Vec<char> = t.chars().collect();
+            let (open, close) = match style {
+                CommentStyle::Line(m) => (*m, None),
+                CommentStyle::Block(o, c) => (*o, Some(*c)),
+            };
+            if uncomment {
+                let ol = open.chars().count();
+                let ol = ol + usize::from(chars.get(ind + ol) == Some(&' '));
+                edits.push((start + ind, chars[ind..ind + ol].iter().collect(), String::new()));
+                if let Some(c) = close {
+                    let cl = c.chars().count();
+                    let sp = usize::from(end - cl > ind + ol && chars[end - cl - 1] == ' ');
+                    let from = end - cl - sp;
+                    edits.push((start + from, chars[from..end].iter().collect(), String::new()));
+                }
+            } else {
+                edits.push((start + min_indent, String::new(), format!("{open} ")));
+                if let Some(c) = close {
+                    edits.push((start + end, String::new(), format!(" {c}")));
+                }
+            }
+        }
+        self.apply_line_edits(edits)
+    }
+
+    /// Apply (position, removed text, inserted text) edits, ascending and non-overlapping,
+    /// as one undo group, keeping the selection on the same text.
+    fn apply_line_edits(&mut self, edits: Vec<(usize, String, String)>) -> bool {
         if edits.is_empty() {
             return false;
         }
@@ -1260,6 +1331,113 @@ mod tests {
         assert!(b.undo());
         assert_eq!(b.text(), "    a\n  b\n\tc\nd");
         assert!(!b.undo());
+    }
+
+    // --- toggle comment -------------------------------------------------------
+
+    fn tc(text: &str, style: CommentStyle) -> String {
+        let mut b = buf(text);
+        b.select_all();
+        b.toggle_comment_lines(&style);
+        b.text()
+    }
+
+    #[test]
+    fn comment_symbols_add_and_remove() {
+        use crate::syntax::Lang;
+        for (lang, mark) in [
+            (Lang::Rust, "//"), (Lang::JavaScript, "//"), (Lang::TypeScript, "//"), (Lang::Tsx, "//"),
+            (Lang::Go, "//"), (Lang::C, "//"), (Lang::Cpp, "//"), (Lang::Java, "//"),
+            (Lang::Python, "#"), (Lang::Ruby, "#"), (Lang::Bash, "#"), (Lang::Yaml, "#"),
+            (Lang::Toml, "#"), (Lang::Dockerfile, "#"), (Lang::Sql, "--"),
+        ] {
+            let st = lang.comment_style().unwrap();
+            assert_eq!(format!("{st:?}"), format!("Line({mark:?})"), "{lang:?}");
+            let on = tc("a\n  b", st);
+            assert_eq!(on, format!("{mark} a\n{mark}   b"), "{lang:?}");
+            assert_eq!(tc(&on, st), "a\n  b", "{lang:?}");
+        }
+        assert_eq!(crate::syntax::Lang::Html.comment_style(), Some(CommentStyle::Block("<!--", "-->")));
+        assert_eq!(crate::syntax::Lang::Markdown.comment_style(), Some(CommentStyle::Block("<!--", "-->")));
+        assert_eq!(crate::syntax::Lang::Css.comment_style(), Some(CommentStyle::Block("/*", "*/")));
+        assert_eq!(crate::syntax::Lang::Json.comment_style(), None);
+    }
+
+    #[test]
+    fn comment_aligns_to_min_indent_and_skips_blank_lines() {
+        let st = CommentStyle::Line("//");
+        assert_eq!(tc("    a\n\n      b\n   \n    c", st), "    // a\n\n    //   b\n   \n    // c");
+        assert_eq!(tc("    // a\n\n    //   b", st), "    a\n\n      b");
+    }
+
+    #[test]
+    fn comment_mixed_adds_to_all_and_all_commented_removes() {
+        let st = CommentStyle::Line("#");
+        assert_eq!(tc("# a\nb\n# c", st), "# # a\n# b\n# # c");
+        assert_eq!(tc("# a\n#b\n#", st), "a\nb\n");
+        assert_eq!(tc("\n\n", st), "\n\n", "only blank lines: nothing to do");
+    }
+
+    #[test]
+    fn comment_block_style_wraps_each_line() {
+        let st = CommentStyle::Block("<!--", "-->");
+        assert_eq!(tc("<p>a</p>\n  <b/>  ", st), "<!-- <p>a</p> -->\n<!--   <b/> -->  ");
+        assert_eq!(tc("<!-- a -->\n  <!--b-->", st), "a\n  b");
+        let css = CommentStyle::Block("/*", "*/");
+        assert_eq!(tc("a{}", css), "/* a{} */");
+        assert_eq!(tc("/* a{} */", css), "a{}");
+        assert_eq!(tc("<!---->", st), "");
+    }
+
+    #[test]
+    fn comment_selection_ending_at_column_zero_skips_that_line() {
+        let mut b = buf("a\nb\nc");
+        b.select(0, 4);
+        assert!(b.toggle_comment_lines(&CommentStyle::Line("//")));
+        assert_eq!(b.text(), "// a\n// b\nc");
+        assert_eq!(b.sel_range(), 0..10);
+    }
+
+    #[test]
+    fn comment_cursor_line_without_selection() {
+        let mut b = buf("a\nb");
+        b.set_cursor(b.line_start(1) + 1, false);
+        assert!(b.toggle_comment_lines(&CommentStyle::Line("--")));
+        assert_eq!(b.text(), "a\n-- b");
+        assert_eq!(b.cursor(), b.len_chars());
+    }
+
+    #[test]
+    fn comment_is_one_undo_group_and_keeps_selection() {
+        let mut b = buf("aa\nbb\ncc");
+        b.select(1, 7);
+        b.toggle_comment_lines(&CommentStyle::Line("//"));
+        assert_eq!(b.text(), "// aa\n// bb\n// cc");
+        assert_eq!(b.selected_text().unwrap(), "a\n// bb\n// c");
+        assert!(b.undo());
+        assert_eq!(b.text(), "aa\nbb\ncc");
+        assert_eq!(b.sel_range(), 1..7);
+        assert!(!b.undo());
+        assert!(b.redo());
+        assert_eq!(b.text(), "// aa\n// bb\n// cc");
+    }
+
+    #[test]
+    fn comment_tabs_japanese_and_crlf() {
+        let st = CommentStyle::Line("//");
+        assert_eq!(tc("\t日本語\n\t\tx", st), "\t// 日本語\n\t// \tx");
+        assert_eq!(tc("\t// 日本語\n\t// \tx", st), "\t日本語\n\t\tx");
+        let mut b = Buffer::from_text("a\r\n日本\r\n");
+        b.select_all();
+        assert!(b.toggle_comment_lines(&CommentStyle::Line("#")));
+        assert_eq!(b.text(), "# a\n# 日本\n");
+        assert!(b.toggle_comment_lines(&CommentStyle::Line("#")));
+        assert_eq!(b.text(), "a\n日本\n");
+    }
+
+    #[test]
+    fn comment_removal_without_space_and_unspaced_block() {
+        assert_eq!(tc("//a\n//  b", CommentStyle::Line("//")), "a\n b");
     }
 
     #[test]

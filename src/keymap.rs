@@ -126,6 +126,7 @@ defs! {
     "editor_redo", Editor, "Redo", editor::EditRedo;
     "editor_save", Editor, "Save", editor::Save;
     "editor_save_as", Editor, "Save As…", editor::SaveAs;
+    "editor_toggle_comment", Editor, "Toggle Comment", editor::ToggleComment;
     "editor_find", Editor, "Find…", editor::Find;
     "editor_find_replace", Editor, "Find and Replace…", editor::FindReplace;
     "editor_find_next", Editor, "Find Next", editor::FindNext;
@@ -487,7 +488,7 @@ fn set_menus(cx: &mut App) {
             "Editor",
             &[
                 "new_editor_tab", "split_editor_right", "split_editor_down", "-", "editor_save", "editor_save_as",
-                "-", "editor_find", "editor_find_replace", "editor_find_next", "editor_find_prev",
+                "-", "editor_toggle_comment", "-", "editor_find", "editor_find_replace", "editor_find_next", "editor_find_prev",
             ],
         ),
     ]);

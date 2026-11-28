@@ -40,7 +40,7 @@ font:
 
 # --- editor --- (built-in editor panes; applied immediately on reload. Colors: theme.editor below)
 editor:
-  tab_width: 4            # 1-16; tab stop width, and the number of spaces the Tab key inserts
+  tab_width: 2            # 1-16; tab stop width, and the number of spaces the Tab key inserts
   insert_spaces: true     # true: Tab key inserts spaces / false: inserts a tab character
   line_numbers: true      # show the line number gutter
   wrap: false             # true: soft-wrap long lines / false: horizontal scrolling
@@ -159,6 +159,7 @@ keybindings:
   editor_toggle_regex: "alt-cmd-r"
   editor_toggle_word: "alt-cmd-w"
   editor_replace_all: "alt-cmd-enter"
+  editor_toggle_comment: "cmd-/"
 
 # --- theme (colors) ---
 theme:

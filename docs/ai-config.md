@@ -201,7 +201,7 @@ window:
 | `font.fallback` | string[] | - | `["Symbols Nerd Font Mono"]` | immediate | Fallback font families, tried in order for missing glyphs. |
 | `font.size` | number | > 0 | `11.0` | immediate | Font size in points (> 0). |
 | `font.line_height` | number | > 0 | `1.2` | immediate | Line height as a multiplier of the font size (> 0). |
-| `editor.tab_width` | integer | 1..16 | `4` | immediate | Tab stop width, and the number of spaces the Tab key inserts (1-16). |
+| `editor.tab_width` | integer | 1..16 | `2` | immediate | Tab stop width, and the number of spaces the Tab key inserts (1-16). |
 | `editor.insert_spaces` | boolean | - | `true` | immediate | true: the Tab key inserts spaces; false: it inserts a tab character. |
 | `editor.line_numbers` | boolean | - | `true` | immediate | Show the line number gutter. |
 | `editor.wrap` | boolean | - | `false` | immediate | true: soft-wrap long lines; false: scroll horizontally. |

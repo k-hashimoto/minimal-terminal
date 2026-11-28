@@ -36,7 +36,7 @@ minimal-terminal に、ターミナルペインと並ぶ **エディタペイン
 - 未保存のままペイン/タブ/グループ/アプリ (`Cmd+W`・タブの×・サイドバーの削除・`Cmd+Q`・ウィンドウの閉じるボタン) を閉じるときは確認ダイアログ: 保存 (Enter) / 保存せず閉じる (D) / キャンセル (Esc)。「保存」で無題バッファがあれば保存先を聞き、全て保存できてから閉じる。保存に失敗したら閉じない。
 
 ### 設定・テーマ
-- `editor:` セクション: `tab_width` (1–16、既定 4)、`insert_spaces` (既定 true)、`line_numbers` (既定 true)、`wrap` (既定 false)、`font.family/size/line_height` (未指定ならターミナルの `font`)。見た目系はリロードで即時反映。
+- `editor:` セクション: `tab_width` (1–16、既定 2)、`insert_spaces` (既定 true)、`line_numbers` (既定 true)、`wrap` (既定 false)、`font.family/size/line_height` (未指定ならターミナルの `font`)。見た目系はリロードで即時反映。
 - `theme.editor`: `line_number` / `current_line` / `selection` / `cursor`。dark/light の themes/*.yaml に値を持つ。editor 色を持たない旧形式テーマは、前景/背景から自動導出 (明るいテーマが暗い配色を引き継がない)。
 - 合成ルール・不正値フォールバック・未知キー警告は既存と同じ。
 
@@ -102,6 +102,13 @@ minimal-terminal に、ターミナルペインと並ぶ **エディタペイン
 - 複数行にまたがる選択がある Tab は、選択がかかる全行の行頭に `editor.tab_width` 個の空白 (`insert_spaces: false` ならタブ 1 つ) を足す (空行は変えない)。選択が次の行の 0 桁目で終わるときはその行を含めない。単一行の選択や選択なしの Tab は従来どおり。
 - Shift+Tab は選択行 (選択なしならカーソル行) から 1 段分を外す: 行頭がタブ文字ならそれ 1 つ、そうでなければ先頭の空白を最大 `tab_width` 個。外すものが無ければ何もしない。
 - 1 回の操作 = undo 1 グループ。選択範囲はテキストに追従して維持される (範囲の始点が行頭にあるときは行頭のまま)。検索バーの入力中の Shift+Tab は従来どおりバー内の欄の切り替え。
+
+### コメント切替 (`Cmd+/`、メニュー「Editor」›「Toggle Comment」、`editor_toggle_comment`)
+- 対象は選択行 (選択なしならカーソル行)。選択が次の行の 0 桁目で終わるときはその行を含めない。1 回の操作 = undo 1 グループで、選択範囲は維持される (`Buffer::toggle_comment_lines`)。
+- 記号は拡張子から決まる `Lang::comment_style`: `//` (Rust, JS/JSX, TS/TSX, Go, C, C++, Java)、`#` (Python, Ruby, Bash, YAML, TOML, Dockerfile)、`--` (SQL。dbt の Jinja 入りも同じ)、行ごとに囲む `<!-- -->` (HTML, Markdown) と `/* */` (CSS)。JSON と言語不明 (無題・未対応拡張子) は何もせず、ステータスバーに控えめな通知だけ出す。
+- 空白のみ・空の行は変えない。非空行がすべてコメント済みなら解除、1 行でも非コメントがあれば全非空行に付与する。
+- 付与位置は対象の非空行の最小インデントの桁 (各行の先頭空白は保つ)。記号の後ろに空白 1 つ (`// foo`)。囲む形式は `<!-- foo -->` (末尾の空白は閉じ記号の外に残る)。解除は記号と直後の空白 1 つ (無ければ記号だけ)。
+- 検索バーの入力中は何もしない。キーは `keybindings.editor_toggle_comment` で変更できる (既定 `cmd-/`)。
 
 ### 名前を付けて保存 (`Cmd+Shift+S`、メニュー「Editor」›「Save As…」)
 - 既存のパス入力ミニプロンプトを再利用。初期値は現在のパス (無題は空)。`~` 展開・相対パス・IME は「開く」と同じ。

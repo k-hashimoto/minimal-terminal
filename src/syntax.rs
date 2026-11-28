@@ -195,7 +195,31 @@ pub const LANGS: [Lang; 20] = [
     Lang::MarkdownInline,
 ];
 
+/// How a language writes comments (for `Cmd+/`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommentStyle {
+    /// A marker that comments out the rest of the line (`//`, `#`, `--`).
+    Line(&'static str),
+    /// A pair wrapped around each line (`<!-- -->`, `/* */`).
+    Block(&'static str, &'static str),
+}
+
 impl Lang {
+    /// Comment syntax used to toggle comments; `None` = not supported (JSON has no comments).
+    pub fn comment_style(self) -> Option<CommentStyle> {
+        use CommentStyle::{Block, Line};
+        Some(match self {
+            Lang::Rust | Lang::JavaScript | Lang::TypeScript | Lang::Tsx | Lang::Go | Lang::C | Lang::Cpp | Lang::Java => {
+                Line("//")
+            }
+            Lang::Python | Lang::Ruby | Lang::Bash | Lang::Yaml | Lang::Toml | Lang::Dockerfile => Line("#"),
+            Lang::Sql => Line("--"),
+            Lang::Html | Lang::Markdown => Block("<!--", "-->"),
+            Lang::Css => Block("/*", "*/"),
+            Lang::Json | Lang::MarkdownInline => return None,
+        })
+    }
+
     /// Language from the file name / extension (case-insensitive); `None` = plain text.
     pub fn from_path(path: &Path) -> Option<Lang> {
         let name = path.file_name()?.to_str()?;

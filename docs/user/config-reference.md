@@ -97,7 +97,7 @@ Claude Code に設定を変更させるスキルの自動インストール ([cl
 
 | キー | 型 | 既定値 | 説明 | 反映 |
 |---|---|---|---|---|
-| `editor.tab_width` | 整数 (1–16) | `4` | タブストップの幅 (桁数)。Tab キーで入る空白の数にも使う | 即時 |
+| `editor.tab_width` | 整数 (1–16) | `2` | タブストップの幅 (桁数)。Tab キーで入る空白の数にも使う | 即時 |
 | `editor.insert_spaces` | 真偽値 | `true` | `true`: Tab キーで空白を入力 / `false`: タブ文字を入力 | 即時 |
 | `editor.line_numbers` | 真偽値 | `true` | 行番号を表示 | 即時 |
 | `editor.wrap` | 真偽値 | `false` | `true`: 長い行を折り返す / `false`: 折り返さず横スクロール | 即時 |
