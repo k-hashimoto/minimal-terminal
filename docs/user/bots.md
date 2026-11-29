@@ -1,0 +1,74 @@
+# bot (実験的)
+
+bot は「役割 (ROLE.md) と記憶 (MEMORY.md) を持たせた Claude Code セッション」を一発で開く仕組みです。常駐はせず、起動のたびに新しい `claude` を開きます (`claude` が PATH に必要)。ファイルが正本です。
+
+## 置き場
+
+`~/.minimal-terminal/bots/<name>/` に bot ごとにまとまります (`$MINIMAL_TERMINAL_BOTS_DIR` で変更可)。bot が作業するディレクトリ (workdir) は既定で `~/.minimal-terminal/workdirs/<ランダム文字列>` です (`$MINIMAL_TERMINAL_WORKDIRS_DIR` で変更可)。
+
+| ファイル | 内容 |
+|---|---|
+| `bot.yaml` | `name`、`workdir` (絶対パス)、任意で `claude:` (`model` / `permission_mode` / `extra_args`) |
+| `ROLE.md` | 役割。自分で書く (作成後にエディタで開く) |
+| `MEMORY.md` | 長期記憶。「持ち主の指示」(bot は勝手に変えない) と「学んだこと」(bot が書く) |
+| `AGENTS.md` | 環境の説明。作成時に生成 |
+| `memory/` `memory/journal/` | 詳細メモ / 日ごとの作業記録 |
+| `peers.yaml` | メッセージを送れる相手の bot (任意) |
+
+名前は英数字・`-`・`_` のみ (先頭は `-` 不可、64 文字まで)。
+
+## `minimal-terminal bot` コマンド
+
+アプリのターミナルペイン内で使います (`create` / `run` はペインを開くため)。
+
+| コマンド | 内容 |
+|---|---|
+| `bot create [NAME] [--workdir DIR]` | bot を作る (足りない項目は対話で聞く)。作成後に `ROLE.md` をエディタペインで開く |
+| `bot run <name> [--continue \| --resume ID]` | workdir で新しいペインを開き、bot の文脈つきで `claude` を起動する。`--resume ID` は `sessions` に出る過去セッションを再開 |
+| `bot list` | bot と workdir、`ROLE.md` の 1 行目 |
+| `bot sessions <name>` | その bot の過去の Claude セッション (id・経過時間・要約)。新しい順 |
+| `bot delete <name> [--yes]` | bot のホームをゴミ箱へ移す (確認あり)。workdir には触れない |
+| `bot send --from NAME <to> <message...>` | `NAME` の `peers.yaml` にある相手の開いているセッションへメッセージを送る (`-` で標準入力) |
+| `bot peers add FROM TO [--alias A]... [--description D]` / `peers remove FROM TO` / `peers <name>` | 送信先の登録・削除・一覧 |
+| `bot migrate` | 旧 `/tmp/minimal-terminal/bots/` 配下の workdir を `~/.minimal-terminal/workdirs/` へ移す |
+
+`bot context` と `bot state` は `bot run` が claude の hook から呼ぶ内部用です。
+
+## チーム (`minimal-terminal team`)
+
+| コマンド | 内容 |
+|---|---|
+| `team create <name> [--permission-mode P]` | 司令塔 `<name>-lead` と作業役 `<name>-w1` の 2 bot を、互いに送り合えるよう設定して作る |
+| `team list` | チームと所属 bot |
+| `team delete <name> [--yes]` | チーム定義と 2 bot のホームを削除 (確認あり。workdir は触れない) |
+
+チーム定義は `~/.minimal-terminal/teams/<name>.yaml` です。
+
+## サイドバーの BOTS
+
+グループ一覧の下に、折りたたみできる `BOTS` セクションが出ます (`ui.show_bots`、既定 true)。
+
+- **ヘッダ右のボタン**: `+` = 作成プロンプトを開く (Enter で作成、Esc で中止。**Tab でチーム / 単体 bot を切り替え**。単体 bot は作成後に `ROLE.md` を開くだけで起動はしない)。`⚙` = bot が 1 つ以上あるとき、bots ルートを新しいタブで開き、サイドバーをそこを根にしたファイルツリーに切り替える。`▾/▸` = 開閉。
+- **bot の行をクリック**: 開いているセッションがあれば直近のもののタブへ移動、無ければ `bot run <name>` 相当を、その bot 専用のグループの新規タブで実行します。**Shift+クリック**で必ず新規セッション。
+- **行の `▸`**: セッション一覧を展開 (「＋ 新規セッション」と、過去のセッション)。`●` = 開いている (クリックでそのタブへ)、`○` = 閉じている (クリックで `claude --resume`)。
+- **チーム**: チームがあれば、単体 bot の下にチーム名の見出し (`▾/▸`) と所属 bot が並びます。見出しから削除もできます (確認あり)。
+- 行頭は bot ごとのアイコン (bot のホームに `icon.svg` / `.png` / `.jpg` / `.webp` があればそれ、無ければ名前から決まる組み込み) です。
+- bot 専用のグループは GROUPS 一覧に出ず、グループ切替の巡回にも入りません。セッション復元の対象外です。
+
+### 作業状況の表示
+
+`ui.show_bot_activity` (既定 true) で、bot の行 (と展開した各セッション行) に状況を出します。
+
+| 状態 | 表示 |
+|---|---|
+| 作業中 | 緑の点が脈動 (OS の「視差効果を減らす」が有効なら静止) |
+| 権限確認待ち | 琥珀色の静止点 + bot 名が `theme.attention` 色 ([theme.md](theme.md#承認待ちの色)) |
+| 待機中 | 表示なし |
+
+複数セッションがある bot は、承認待ち > 作業中 の順で一番目立つものを行に出します。`bot run` が claude に渡す hook で判定するため、この機能が入る前から開いていたセッションは開き直すまで表示されません。
+
+通常のグループ (bot ではないペイン) でも、Claude Code が権限確認を待っているとグループ名が `theme.attention` 色になります。
+
+## サンプル bot
+
+初回起動時に `mt-pdm` (プロダクトマネージャー役) と `mt-dev` (開発者役) が 1 回だけ配置されます。互いの `peers.yaml` が設定済みで、すぐ `bot send` で送り合えます。削除しても復活しません (配置済みマーカー `~/.minimal-terminal/bots/.samples-seeded`。消すと再配置)。同名の既存 bot は上書きされません。

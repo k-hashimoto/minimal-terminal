@@ -119,6 +119,15 @@ theme:
 - `mode: system` は起動時に OS の外観に合わせるだけで、OS の light/dark 切り替えへの自動追従はしません。
 - `Cmd+,` が開くのは常に `config.yaml` です (テーマファイルは直接編集してください)。
 
+## 承認待ちの色
+
+`theme.attention` に `"#rrggbb"` で指定します。サイドバーで、Claude Code が権限確認 (許可プロンプト) を待っているグループ名と、BOTS の bot 名 (`ui.show_bot_activity` が有効なとき。[bots.md](bots.md)) をこの色にします。No / Esc で確認が終われば元の色に戻ります。dark 系の組み込みテーマは `#e3b341`、light 系は `#9a6700` です。省略すると、背景色から導出した琥珀色になります。
+
+```yaml
+theme:
+  attention: "#e3b341"
+```
+
 ## エディタの配色
 
 組み込みエディタ ([editor.md](editor.md)) の色は、`theme:` セクション内の `editor:` で指定します (`line_number` 行番号 / `current_line` 現在行の背景 / `selection` 選択範囲 / `cursor` カーソル / `search_match` 検索の一致の背景 / `search_current` 現在の一致の背景 / `syntax` シンタックスハイライト)。dark / light には値が入っています。これらを持たない旧形式のテーマは、前景色と背景色から自動導出されます。エディタの設定項目 (`editor:` セクション: `tab_width` など) もテーマごとに持てます。

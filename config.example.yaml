@@ -51,7 +51,7 @@ theme: dark.yaml
 #   next_tab: ["cmd-shift-]", "ctrl-tab"]
 #   terminal_clear: null              # 無効化
 
-# --- startup --- (applied at launch only; changes need a restart. See docs/startup-spec.md)
+# --- startup --- (applied at launch only; changes need a restart. See docs/startup.md)
 # Omitted = the theme's default layout (groups "標準" + "設定", see themes/dark.yaml): used only when there is
 # no saved session. Writing `startup:` here REPLACES that list and wins over the saved session (session restore/save
 # then stop). Paths accept ~, $HOME, ${config_dir}, ${config_file}. Commands are typed into the

@@ -13,6 +13,7 @@ minimal-terminal の設定方法をまとめたドキュメントです。
 | [keybindings.md](keybindings.md) | キーバインド一覧 |
 | [filetree.md](filetree.md) | サイドバーのファイルツリー (切り替え・ルート・表示・キー操作・エディタで開く・自動更新・設定) |
 | [claude-skill.md](claude-skill.md) | Claude Code スキル (設定を AI に変更させる。自動インストールの規則・オプトアウト・削除方法) |
+| [bots.md](bots.md) | bot (実験的。設定済みの Claude Code セッションを開く)・チーム・サイドバーの BOTS・`bot` / `team` コマンド |
 | [editor.md](editor.md) | 組み込みエディタ (ペインとして開く・シェルから `mt-edit`・`$EDITOR` 連携・編集・インデント・名前を付けて保存・外部変更の検知・起動時のセッション復元・設定) |
 
 ## 設定ファイルの場所
@@ -36,6 +37,20 @@ theme: dark.yaml    # themes/ → themes/builtin/ → 組み込みの順に探�
 ```
 
 優先順位は `埋め込み既定 < テーマファイル < config.yaml に明示したキー` です。詳細は [theme.md](theme.md) を参照してください。
+
+## `config` サブコマンド
+
+ウィンドウを開かずに設定を調べる・検証するコマンドです (スクリプトや AI エージェント向け。`--json` で機械可読)。`--config PATH` / `MINIMAL_TERMINAL_CONFIG` で対象の設定ファイルを選べます。何も書き換えません。
+
+| コマンド | 内容 |
+|---|---|
+| `minimal-terminal config validate [FILE]` | 設定ファイル (省略時は使用中のもの) をアプリと同じローダで検証する。終了コード 0 = 問題なし / 1 = 問題あり (構文エラー・不正な値・未知のキーなど) / 2 = 使い方の誤り・読めない |
+| `minimal-terminal config show [--resolved]` | 有効な値を、既定 / テーマ / config のどこ由来かを添えて表示する |
+| `minimal-terminal config keys [PREFIX]` | 全設定項目の型・取りうる値・既定値・説明・反映タイミング |
+| `minimal-terminal config actions` | キーバインドのアクション名とスコープ・既定のキー ([keybindings.md](keybindings.md)) |
+| `minimal-terminal config schema` | 設定ファイルの JSON Schema を出力する |
+
+ほかに `config path` / `themes` / `theme-export` / `skill ...` があります ([theme.md](theme.md)、[claude-skill.md](claude-skill.md))。
 
 ## 設定の開き方・反映方法
 
@@ -71,4 +86,4 @@ theme: dark.yaml    # themes/ → themes/builtin/ → 組み込みの順に探�
 
 ## サンプル bot
 
-初回起動時に、サンプル bot `mt-pdm` (プロダクトマネージャー役) と `mt-dev` (開発者役) が `~/.minimal-terminal/bots/` (`$MINIMAL_TERMINAL_BOTS_DIR` で変更可) に 1 回だけ配置されます。互いの `peers.yaml` が設定済みで、すぐ `bot send` で送り合えます (`claude` が必要)。workdir は bot ごとに `~/.minimal-terminal/workdirs/<ランダム文字列>` です (`$MINIMAL_TERMINAL_WORKDIRS_DIR` で変更可。以前の `/tmp/minimal-terminal/bots/…` の bot は `minimal-terminal bot migrate` で移せます)。`bot.yaml` / `ROLE.md` は自由に編集できます。削除しても復活しません (配置済みマーカー `.samples-seeded`。消すと再配置)。同名の既存 bot は上書きされません。詳細は docs/bot-spec.md。
+初回起動時に、サンプル bot `mt-pdm` (プロダクトマネージャー役) と `mt-dev` (開発者役) が `~/.minimal-terminal/bots/` (`$MINIMAL_TERMINAL_BOTS_DIR` で変更可) に 1 回だけ配置されます。互いの `peers.yaml` が設定済みで、すぐ `bot send` で送り合えます (`claude` が必要)。workdir は bot ごとに `~/.minimal-terminal/workdirs/<ランダム文字列>` です (`$MINIMAL_TERMINAL_WORKDIRS_DIR` で変更可。以前の `/tmp/minimal-terminal/bots/…` の bot は `minimal-terminal bot migrate` で移せます)。`bot.yaml` / `ROLE.md` は自由に編集できます。削除しても復活しません (配置済みマーカー `.samples-seeded`。消すと再配置)。同名の既存 bot は上書きされません。詳細は [bots.md](bots.md)。
