@@ -166,7 +166,7 @@ fn run_cmd(root: &Path, args: &[String]) -> Result<(), String> {
         (None, true) => bot::Resume::Last,
         _ => bot::Resume::New,
     };
-    let session = bot::pick_session_name(&cfg, resume, &[]);
+    let session = bot::pick_session_name(&cfg, &home, resume, &[]);
     let command = bot::run_command(&cfg, &home, &exe, resume, &session);
     let (_, pane) = app()?;
     send(&Request::term(cfg.workdir.clone(), command, pane))

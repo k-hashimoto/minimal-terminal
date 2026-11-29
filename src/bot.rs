@@ -918,20 +918,44 @@ pub enum Resume<'a> {
     Id(&'a str),
 }
 
-/// The `--name` for a run: a fresh `mt-bot-<bot>-NN` (next number after the sessions on disk and the `open` names),
-/// or, resuming a numbered session, its own name (a legacy unnumbered one gets a fresh number).
-pub fn pick_session_name(cfg: &BotConfig, resume: Resume, open: &[String]) -> String {
+/// `<home>/.run/<session>.reserved`: claims a session number the moment a run picks it (see `pick_session_name`).
+fn reserved_path(home: &Path, session: &str) -> PathBuf {
+    home.join(".run").join(format!("{session}.reserved"))
+}
+
+/// Session names claimed by earlier picks of this bot (the `.reserved` files under `<home>/.run/`).
+fn reserved_names(home: &Path) -> Vec<String> {
+    let Ok(rd) = std::fs::read_dir(home.join(".run")) else { return Vec::new() };
+    rd.flatten().filter_map(|e| e.file_name().to_str()?.strip_suffix(".reserved").map(str::to_string)).collect()
+}
+
+/// The `--name` for a run: a fresh `mt-bot-<bot>-NN` (next number after the sessions on disk, the reserved names
+/// and the `open` names), or, resuming a numbered session, its own name (a legacy unnumbered one gets a fresh number).
+/// A fresh number is reserved by exclusively creating `<home>/.run/<name>.reserved`, so two runs started at nearly
+/// the same time (before either claude has written its session file) cannot get the same number: the loser sees
+/// `AlreadyExists` and takes the next one. If `.run/` cannot be written the pick is unreserved (best effort).
+pub fn pick_session_name(cfg: &BotConfig, home: &Path, resume: Resume, open: &[String]) -> String {
     use crate::bot_sessions as bs;
     let on_disk = bs::projects_dir()
         .map(|p| bs::list(&p, Path::new(&cfg.workdir), &cfg.name, bs::SCAN_MAX))
         .unwrap_or_default();
-    let used: Vec<&str> = on_disk.iter().map(|s| s.name.as_str()).chain(open.iter().map(String::as_str)).collect();
-    match resume {
-        Resume::Id(id) => match on_disk.iter().find(|s| s.id == id) {
-            Some(s) => bs::resume_name(&cfg.name, &s.name, used),
-            None => bs::next_name(&cfg.name, used),
-        },
-        _ => bs::next_name(&cfg.name, used),
+    let reserved = reserved_names(home);
+    let mut used: Vec<String> = on_disk.iter().map(|s| s.name.clone()).chain(open.iter().cloned()).chain(reserved).collect();
+    if let Resume::Id(id) = resume {
+        if let Some(s) = on_disk.iter().find(|s| s.id == id) {
+            let name = bs::resume_name(&cfg.name, &s.name, used.iter().map(String::as_str));
+            if name == s.name {
+                return name; // the session's own name: already taken by definition, nothing to reserve
+            }
+        }
+    }
+    let _ = std::fs::create_dir_all(home.join(".run"));
+    loop {
+        let name = bs::next_name(&cfg.name, used.iter().map(String::as_str));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(reserved_path(home, &name)) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => used.push(name),
+            _ => return name,
+        }
     }
 }
 
@@ -1503,6 +1527,24 @@ mod tests {
         assert!(c.contains("--append-system-prompt-file '") && !c.contains("SessionStart"));
         assert!(std::fs::read_to_string(home.join(".run/mt-bot-b-01.intro.md")).unwrap().contains("bot send"));
         assert!(std::fs::read_to_string(home.join(".run/mt-bot-b-01.settings.json")).unwrap().contains("SessionStart"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn concurrent_picks_get_distinct_numbers() {
+        let root = tmp("concurrent");
+        let home = root.join("b");
+        std::fs::create_dir_all(&home).unwrap();
+        let cfg = BotConfig { name: "b".into(), workdir: root.join("no-such-workdir").to_string_lossy().into_owned(), claude: ClaudeOpts::default() };
+        let names: Vec<String> = std::thread::scope(|sc| {
+            let hs: Vec<_> = (0..16).map(|_| sc.spawn(|| pick_session_name(&cfg, &home, Resume::New, &[]))).collect();
+            hs.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let set: std::collections::BTreeSet<_> = names.iter().collect();
+        assert_eq!(set.len(), 16, "{names:?}");
+        assert!(set.contains(&"mt-bot-b-01".to_string()) && set.contains(&"mt-bot-b-16".to_string()), "{names:?}");
+        // a later pick continues after the reserved ones
+        assert_eq!(pick_session_name(&cfg, &home, Resume::New, &[]), "mt-bot-b-17");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

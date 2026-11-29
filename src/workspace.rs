@@ -2353,7 +2353,7 @@ impl Workspace {
         let Ok(exe) = std::env::current_exe() else { return self.set_notice("cannot locate the minimal-terminal executable".into(), cx) };
         let live: Vec<EntityId> = self.all_panes().iter().map(|p| p.id()).collect();
         let open = self.bot_panes.open_names(name, |id| live.contains(&id));
-        let session = crate::bot::pick_session_name(&cfg, how, &open);
+        let session = crate::bot::pick_session_name(&cfg, &root.join(name), how, &open);
         let command = crate::bot::run_command(&cfg, &root.join(name), &exe, how, &session);
         let pane = self.new_pane(window, cx, Some(cwd), Some(command));
         self.bot_panes.add(name, &session, pane.entity_id());
