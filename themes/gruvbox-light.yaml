@@ -23,6 +23,8 @@ ui:
   show_bots: true
   # Mark bots that are working (pulsing dot) or waiting for a permission (steady dot) in the BOTS list.
   show_bot_activity: true
+  # Show Claude Code's 5-hour (5h) / weekly (週) plan usage in the status bar once `usage tee` has recorded it.
+  show_claude_usage: true
   # Detection rules, first match wins (the foreground processes of the group's terminal panes are checked,
   # the active pane first). `match`: plain text = part of the executable name, `args:text` = part of the
   # arguments (e.g. node scripts), `re:pattern` = regex on the full command line. `icon`: a built-in name
@@ -205,6 +207,7 @@ theme:
     active_file: "#af3a03"     # file shown in the active editor
     muted: "#a89984"           # icons, root path, "...and N more"
   attention: "#9a6700"       # sidebar name of a group / bot whose Claude Code waits for a permission
+  usage: "#0969da"           # status bar: Claude Code 5h / weekly plan usage
 
 # --- startup --- (applied at launch only; changes need a restart. See docs/startup-spec.md)
 # Default layout: group "標準" (a terminal in ~, selected at launch) and group "設定" (left: a terminal in

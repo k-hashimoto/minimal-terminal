@@ -577,6 +577,7 @@ pub fn effective_json(cfg: &Config, raw_startup: Option<&Value>) -> Value {
                 "muted": hex(t.filetree.muted),
             },
             "attention": hex(t.attention),
+            "usage": hex(t.usage),
         },
         "theme_dirs": cfg.theme_dirs.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
         "ui": {
@@ -584,6 +585,7 @@ pub fn effective_json(cfg: &Config, raw_startup: Option<&Value>) -> Value {
             "show_group_icons": cfg.ui.show_group_icons,
             "show_bots": cfg.ui.show_bots,
             "show_bot_activity": cfg.ui.show_bot_activity,
+            "show_claude_usage": cfg.ui.show_claude_usage,
             "group_icons": cfg.ui.group_icons.iter().map(|r| json!({
                 "name": r.name,
                 "match": r.matchers.iter().map(|m| m.to_text()).collect::<Vec<_>>(),

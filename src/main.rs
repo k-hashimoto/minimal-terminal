@@ -2,6 +2,7 @@ mod agent_icons;
 mod bot;
 mod bot_cli;
 mod team;
+mod usage;
 mod bot_sessions;
 mod buffer;
 mod claude_skill;
@@ -63,6 +64,10 @@ fn main() {
     // `minimal-terminal team ...`: bot teams (docs/bot-spec.md); never opens a window.
     if args.first().map(String::as_str) == Some("team") {
         std::process::exit(team::run(&args[1..]));
+    }
+    // `minimal-terminal usage tee`: Claude Code statusLine command (src/usage.rs); never opens a window.
+    if args.first().map(String::as_str) == Some("usage") {
+        std::process::exit(usage::run(&args[1..]));
     }
     config::init();
     let cfg = config::get();

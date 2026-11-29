@@ -519,6 +519,10 @@ pub struct Workspace {
     bot_activity: std::collections::HashMap<(String, String), crate::bot::Activity>,
     /// Terminal panes (of normal groups) whose screen shows a Claude Code permission prompt; refreshed by the poller.
     attention_panes: std::collections::HashSet<EntityId>,
+    /// Last read `claude-usage.json` (raw, expiry applied when shown) and the mtime it came from.
+    usage: Option<(crate::usage::Usage, Option<std::time::SystemTime>)>,
+    /// What the status bar shows (`usage.visible(now)`): (label, percent) items and whether any is high.
+    usage_shown: (Vec<(&'static str, u32)>, bool),
     tree: filetree::Tree,
     /// `tree.rows()` of the last change (rebuilt lazily; `None` = stale).
     tree_rows: Option<Rc<Vec<Row>>>,
@@ -572,6 +576,8 @@ impl Workspace {
             team_delete_ask: None,
             bot_activity: Default::default(),
             attention_panes: Default::default(),
+            usage: None,
+            usage_shown: Default::default(),
             tree: filetree::Tree::new(PathBuf::from("/"), Self::tree_opts()),
             tree_rows: None,
             tree_focus: cx.focus_handle(),
@@ -2222,6 +2228,31 @@ impl Workspace {
         if self.refresh_attention(cx) {
             cx.notify();
         }
+        if self.refresh_usage() {
+            cx.notify();
+        }
+    }
+
+    /// Re-read the plan usage file when it changed and recompute what the status bar shows (windows expire by
+    /// the clock). True when the shown value changed.
+    fn refresh_usage(&mut self) -> bool {
+        let shown = if config::get().ui.show_claude_usage {
+            if let Some(path) = crate::usage::file() {
+                let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+                if self.usage.as_ref().map(|(_, t)| *t) != Some(mtime) {
+                    self.usage = crate::usage::read(&path).map(|u| (u, mtime));
+                }
+            }
+            self.usage.as_ref().map(|(u, _)| u.visible(crate::bot::unix_secs()))
+        } else {
+            None
+        };
+        let shown = shown.map(|u| (u.items(), u.is_high())).unwrap_or_default();
+        if shown == self.usage_shown {
+            return false;
+        }
+        self.usage_shown = shown;
+        true
     }
 
     /// Find the terminal panes of normal groups where Claude Code waits for a permission (its prompt is on the
@@ -2251,6 +2282,13 @@ impl Workspace {
         }
         self.attention_panes = now;
         true
+    }
+
+    /// The status bar's `5h 23%  ·  週 41%` (empty when there is nothing to show); `theme.attention` from 90%.
+    fn usage_element(&self, th: &config::ThemeConfig) -> AnyElement {
+        let (items, high) = &self.usage_shown;
+        let text = items.iter().map(|(l, p)| format!("{l} {p}%")).collect::<Vec<_>>().join("  ·  ");
+        div().flex_none().text_color(hsla(if *high { th.attention } else { th.usage })).child(text).into_any_element()
     }
 
     /// Whether a terminal pane of `g` shows a Claude Code permission prompt.
@@ -4010,6 +4048,7 @@ impl Render for Workspace {
                 leaves.len(),
                 self.notice.as_ref().map(|(_, n)| format!("  ·  {n}")).unwrap_or_default()
             ))
+            .when(!self.usage_shown.0.is_empty(), |b| b.right(self.usage_element(th)))
             .right(match &tab.active {
                 Pane::Term(t) => {
                     let (cols, rows) = t.read(cx).size;

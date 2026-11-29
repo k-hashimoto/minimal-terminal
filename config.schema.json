@@ -100,6 +100,18 @@
                     "#1e1e1e"
                   ],
                   "default": "#e3b341"
+                },
+                "usage": {
+                  "description": "Status bar colour of the Claude Code plan usage (`ui.show_claude_usage`; unset => blue/teal derived from the background).",
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^#[0-9a-fA-F]{6}$",
+                  "examples": [
+                    "#1e1e1e"
+                  ],
+                  "default": "#56b6c2"
                 }
               },
               "additionalProperties": false
@@ -1704,6 +1716,15 @@
         },
         "show_bot_activity": {
           "description": "Show which bots are busy in the BOTS section: a pulsing green dot while a bot's claude is working, a\nsteady amber dot (and the bot's name in `theme.attention`) while it waits for a permission prompt, nothing while idle. A bot with several open\nsessions shows the busiest one, and each session row shows its own. Needs the activity hooks that `bot run`\npasses to claude, so sessions that were already open before this version show nothing until reopened.\nThe pulse is static when the OS \"Reduce motion\" setting is on.",
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "x-apply": "immediate",
+          "default": true
+        },
+        "show_claude_usage": {
+          "description": "Show Claude Code's plan usage in the bottom status bar, as `5h 23%  ·  週 41%` (the 5-hour window and the\nweekly one; there is no daily figure). The numbers come from the statusLine data Claude Code hands to\n`minimal-terminal usage tee`, which `bot run` sets up for bot sessions; for other claude sessions chain it\ninto your own statusLine (see the user docs). Nothing is shown until data has arrived, for an expired window,\nor on plans that report no limits. 90% and above use `theme.attention`; otherwise `theme.usage`.",
           "type": [
             "boolean",
             "null"

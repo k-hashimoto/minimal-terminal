@@ -29,6 +29,7 @@
 | `ui.sidebar_width` | 数値 (px) | `200` | グループサイドバーの既定幅。範囲 140–400 (範囲外は警告して 200)。ドラッグで変えた幅は `session.json` に保存され ([editor.md](editor.md#起動時の復元-セッション))、保存されていればこの値より優先される (リロード後も保持。`session.restore: false` のときは保存されないので、その起動中だけ) | 即時 |
 | `ui.show_group_icons` | 真偽値 | `true` | グループ一覧の名前の左に、そのグループで動いている AI エージェント CLI (Claude Code / Antigravity CLI など) のアイコンを出す。各ターミナルペインのフォアグラウンドプロセスを約 1 秒ごとにバックグラウンドで調べる (false またはグループ一覧が非表示の間は調べない) | 即時 |
 | `ui.show_bot_activity` | 真偽値 | `true` | BOTS の行に作業状況を出す。作業中 = 緑の点が脈動、権限確認待ち = 琥珀色の静止点 (bot 名は `theme.attention` 色)、待機中 = 表示なし。複数セッションは一番忙しいものを行に、各セッション行にも個別に出す。OS の「視差効果を減らす」が有効なら静止。この版以前に開いたセッションには出ない (開き直すと有効)。詳細は [bots.md](bots.md) | 即時 |
+| `ui.show_claude_usage` | 真偽値 | `true` | 下バー右側に Claude Code のプラン使用率を `5h 23%  ·  週 41%` で出す (5 時間枠と週枠。日次の値は無い)。データが無い間・窓が期限切れ・`rate_limits` を返さないプランでは非表示。90% 以上は `theme.attention` の色。取得方法は [claude-usage.md](claude-usage.md) | 即時 |
 | `ui.show_bots` | 真偽値 | `true` | グループ一覧の下に BOTS セクション (実験的。`~/.minimal-terminal/bots` の bot 一覧) を出す。クリックで `bot run <name>` 相当を新規タブで実行。bot が無い間は出ない。詳細は [bots.md](bots.md) | 即時 |
 | `ui.group_icons` | リスト | claude (`claude` / 引数 `claude-code` / パス `…/claude/versions/…`) と antigravity (`agy` / `antigravity`) の 2 件 | 検出ルール (上から順、最初に一致したものを採用)。`[]` で無効。不正な項目は警告してその項目だけ無視 | 即時 |
 
@@ -150,6 +151,7 @@ Claude Code に設定を変更させるスキルの自動インストール ([cl
 | `theme.background` | `"#rrggbb"` | `"#1e1e1e"` | 背景色 | 即時 |
 | `theme.ansi.normal` | `"#rrggbb"` のリスト (最大 8) | `["#000000", "#cd3131", "#0dbc79", "#e5e510", "#2472c8", "#bc3fbc", "#11a8cd", "#e5e5e5"]` | ANSI 色 0–7 (黒・赤・緑・黄・青・マゼンタ・シアン・白)。一部だけの指定可 (残りは既定) | 即時 |
 | `theme.ansi.bright` | `"#rrggbb"` のリスト (最大 8) | `["#666666", "#f14c4c", "#23d18b", "#f5f543", "#3b8eea", "#d670d6", "#29b8db", "#ffffff"]` | ANSI 色 8–15 (明るい版) | 即時 |
+| `theme.usage` | `"#rrggbb"` | `"#56b6c2"` | 下バーの Claude Code 使用率の色 (未指定なら背景の明暗から導出) | 即時 |
 | `theme.filetree.foreground` | `"#rrggbb"` | `"#d4d4d4"` | ファイルツリーの文字色 | 即時 |
 | `theme.filetree.directory` | `"#rrggbb"` | `"#569cd6"` | ディレクトリ名と `▸/▾` の色 | 即時 |
 | `theme.filetree.selection` | `"#rrggbb"` | `"#37373d"` | 選択行の背景色 | 即時 |

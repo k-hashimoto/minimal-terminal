@@ -14,6 +14,7 @@ minimal-terminal の設定方法をまとめたドキュメントです。
 | [filetree.md](filetree.md) | サイドバーのファイルツリー (切り替え・ルート・表示・キー操作・エディタで開く・自動更新・設定) |
 | [claude-skill.md](claude-skill.md) | Claude Code スキル (設定を AI に変更させる。自動インストールの規則・オプトアウト・削除方法) |
 | [bots.md](bots.md) | bot (実験的。設定済みの Claude Code セッションを開く)・チーム・サイドバーの BOTS・`bot` / `team` コマンド |
+| [claude-usage.md](claude-usage.md) | 下バーの Claude Code 使用量 (5h / 週の %。データの取り方・statusLine への組み込み・設定) |
 | [editor.md](editor.md) | 組み込みエディタ (ペインとして開く・シェルから `mt-edit`・`$EDITOR` 連携・編集・インデント・名前を付けて保存・外部変更の検知・起動時のセッション復元・設定) |
 
 ## 設定ファイルの場所

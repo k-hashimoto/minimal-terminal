@@ -1122,7 +1122,8 @@ pub fn aggregate(sessions: impl IntoIterator<Item = Option<Activity>>) -> Option
 /// `<exe> bot context --home <home> --part <part>` (one hook's output is capped at 10,000 chars, so the text is split),
 /// plus activity hooks that run `<exe> bot state --home <home> --session <session> <state>` (UserPromptSubmit and
 /// PostToolUse = working, a permission Notification = waiting, Stop and SessionEnd = idle).
-/// claude merges it with user/project settings; nothing is overwritten.
+/// plus a `statusLine` (`<exe> usage tee`) that records the plan usage for the status bar (it replaces the user's own
+/// statusLine in these sessions). claude merges the rest with user/project settings; nothing is overwritten.
 pub fn settings_json(exe: &Path, home: &Path, session: &str) -> String {
     let (exe_q, home_q) = (shell_quote(&exe.to_string_lossy()), shell_quote(&home.to_string_lossy()));
     let session_start: Vec<_> = context_parts()
@@ -1132,6 +1133,8 @@ pub fn settings_json(exe: &Path, home: &Path, session: &str) -> String {
     let state = |s: &str| format!("{exe_q} bot state --home {home_q} --session {} {s}", shell_quote(session));
     let hook = |c: String| serde_json::json!([{ "hooks": [ { "type": "command", "command": c } ] }]);
     serde_json::json!({
+        // Feeds the status bar's Claude usage (`usage tee` prints a one-line summary for claude to show).
+        "statusLine": { "type": "command", "command": format!("{exe_q} usage tee") },
         "hooks": {
             "SessionStart": [ {
                 "matcher": "startup|resume|clear|compact",
@@ -1671,6 +1674,7 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&settings_json(exe, home, "mt-bot-b-01")).unwrap();
         let e = &v["hooks"]["SessionStart"][0];
         assert_eq!(e["matcher"], "startup|resume|clear|compact");
+        assert_eq!(v["statusLine"]["command"], "'/app/Mini Terminal/it'\\''s' usage tee");
         assert_eq!(e["hooks"][0]["type"], "command");
         assert_eq!(e["hooks"][0]["command"], r"'/app/Mini Terminal/it'\''s' bot context --home '/h/my bot' --session 'mt-bot-b-01' --part AGENTS.md:1");
         assert_eq!(e["hooks"].as_array().unwrap().len(), context_parts().len());

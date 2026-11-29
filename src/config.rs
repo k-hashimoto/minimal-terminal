@@ -85,6 +85,8 @@ pub struct ThemeConfig {
     pub filetree: FiletreeColors,
     /// Sidebar name colour of a group / bot whose Claude Code waits for a permission (`theme.attention`).
     pub attention: u32,
+    /// Status bar colour of the Claude Code plan usage (`theme.usage`).
+    pub usage: u32,
 }
 
 /// Colors of the sidebar file tree (`theme.filetree`).
@@ -193,6 +195,8 @@ pub struct UiConfig {
     pub show_bots: bool,
     /// Mark the BOTS rows whose claude is working / waiting for a permission (needs the hooks `bot run` passes).
     pub show_bot_activity: bool,
+    /// Show Claude Code's 5-hour / weekly plan usage in the status bar (needs the data `usage tee` records).
+    pub show_claude_usage: bool,
     /// Agent detection rules (first match wins); `[]` = no icons.
     pub group_icons: Vec<crate::agent_icons::IconRule>,
 }
@@ -273,7 +277,7 @@ const DEFAULT_CONFIG_YAML: &str = DARK_THEME_YAML;
 /// Empty starting point that the embedded YAML is applied onto.
 fn blank() -> Config {
     Config {
-        ui: UiConfig { sidebar_width: 0.0, show_group_icons: false, show_bots: false, show_bot_activity: false, group_icons: Vec::new() },
+        ui: UiConfig { sidebar_width: 0.0, show_group_icons: false, show_bots: false, show_bot_activity: false, show_claude_usage: false, group_icons: Vec::new() },
         session: SessionConfig { restore: true, restore_window: true, resume_claude: true, save_interval_secs: 2 },
         ai: AiConfig { claude_skill_install: crate::claude_skill::InstallMode::Ask },
         filetree: FiletreeConfig { root: None, show_hidden: false, respect_gitignore: true, max_entries: 5000 },
@@ -312,6 +316,7 @@ fn blank() -> Config {
             editor: derive_editor_colors(0, 0),
             filetree: derive_filetree_colors(0, 0),
             attention: derive_attention_color(0, 0),
+            usage: derive_usage_color(0, 0),
         },
         theme_source: None,
         theme_dirs: Vec::new(),
@@ -898,7 +903,7 @@ pub(crate) fn expand_tilde(v: &str) -> PathBuf {
 }
 
 fn read_ui(m: &Mapping, out: &mut UiConfig) {
-    check_keys(m, "ui.", &["sidebar_width", "show_group_icons", "show_bots", "show_bot_activity", "group_icons"]);
+    check_keys(m, "ui.", &["sidebar_width", "show_group_icons", "show_bots", "show_bot_activity", "show_claude_usage", "group_icons"]);
     if let Some(v) = field::<bool>(m, "ui", "show_group_icons") {
         out.show_group_icons = v;
     }
@@ -907,6 +912,9 @@ fn read_ui(m: &Mapping, out: &mut UiConfig) {
     }
     if let Some(v) = field::<bool>(m, "ui", "show_bot_activity") {
         out.show_bot_activity = v;
+    }
+    if let Some(v) = field::<bool>(m, "ui", "show_claude_usage") {
+        out.show_claude_usage = v;
     }
     if let Some(v) = m.get("group_icons").filter(|v| !v.is_null()) {
         out.group_icons = crate::agent_icons::parse_rules(v);
@@ -1270,7 +1278,7 @@ fn load_theme_layer(spec: &str, dir: Option<&std::path::Path>, theme_dirs: &[Pat
 }
 
 fn read_theme(m: &Mapping, sec: &str, out: &mut ThemeConfig) {
-    check_keys(m, &format!("{sec}."), &["mode", "foreground", "background", "ansi", "editor", "filetree", "attention"]);
+    check_keys(m, &format!("{sec}."), &["mode", "foreground", "background", "ansi", "editor", "filetree", "attention", "usage"]);
     if let Some(s) = field::<String>(m, sec, "mode") {
         match s.as_str() {
             "dark" => out.mode = ThemeModeSetting::Dark,
@@ -1293,6 +1301,13 @@ fn read_theme(m: &Mapping, sec: &str, out: &mut ThemeConfig) {
         Some(c) => out.attention = c,
         None if ["foreground", "background"].iter().any(|k| m.get(*k).is_some_and(|v| !v.is_null())) => {
             out.attention = derive_attention_color(out.foreground, out.background)
+        }
+        None => {}
+    }
+    match color_field(m, sec, "usage") {
+        Some(c) => out.usage = c,
+        None if ["foreground", "background"].iter().any(|k| m.get(*k).is_some_and(|v| !v.is_null())) => {
+            out.usage = derive_usage_color(out.foreground, out.background)
         }
         None => {}
     }
@@ -1419,6 +1434,12 @@ fn read_filetree_colors(m: &Mapping, sec: &str, out: &mut ThemeConfig) {
 pub fn derive_attention_color(_fg: u32, bg: u32) -> u32 {
     let light = (((bg >> 16) & 0xff) * 299 + ((bg >> 8) & 0xff) * 587 + (bg & 0xff) * 114) > 128_000;
     if light { 0x9a6700 } else { 0xe3b341 }
+}
+
+/// Status bar usage colour (blue / teal) derived from the background's lightness.
+pub fn derive_usage_color(_fg: u32, bg: u32) -> u32 {
+    let light = (((bg >> 16) & 0xff) * 299 + ((bg >> 8) & 0xff) * 587 + (bg & 0xff) * 114) > 128_000;
+    if light { 0x0969da } else { 0x56b6c2 }
 }
 
 /// File tree colors derived from the terminal's foreground/background.
@@ -1593,7 +1614,7 @@ mod tests {
             let v: Value = serde_yaml_ng::from_str(y).unwrap();
             let m = v.as_mapping().unwrap();
             for (sec, keys) in [
-                ("ui", &["sidebar_width", "show_group_icons", "show_bots", "show_bot_activity", "group_icons"][..]),
+                ("ui", &["sidebar_width", "show_group_icons", "show_bots", "show_bot_activity", "show_claude_usage", "group_icons"][..]),
                 (
                     "editor",
                     &["tab_width", "insert_spaces", "line_numbers", "wrap", "open_split", "set_editor_env", "syntax_highlight", "syntax_max_bytes", "large_file_warn_bytes"],
@@ -1602,7 +1623,7 @@ mod tests {
                 ("font", &["family", "fallback", "size", "line_height"]),
                 ("window", &["columns", "rows", "opacity", "blur"]),
                 ("terminal", &["working_directory", "scrollback", "env"]),
-                ("theme", &["mode", "foreground", "background", "ansi", "attention"]),
+                ("theme", &["mode", "foreground", "background", "ansi", "attention", "usage"]),
             ] {
                 let s = m.get(sec).and_then(|s| s.as_mapping()).unwrap_or_else(|| panic!("{name}: {sec}"));
                 for k in keys {
