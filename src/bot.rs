@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 
 /// Overrides the bots root (tests, sandboxes).
 pub const ENV_BOTS_DIR: &str = "MINIMAL_TERMINAL_BOTS_DIR";
+/// Overrides the workdirs root (tests, sandboxes).
+pub const ENV_WORKDIRS_DIR: &str = "MINIMAL_TERMINAL_WORKDIRS_DIR";
 const MAX_NAME: usize = 64;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,6 +43,21 @@ pub fn default_root() -> Option<PathBuf> {
     let env = std::env::var_os(ENV_BOTS_DIR).map(PathBuf::from);
     let home = std::env::var_os("HOME").map(PathBuf::from);
     bots_root(env.as_deref(), home.as_deref())
+}
+
+/// `$MINIMAL_TERMINAL_WORKDIRS_DIR`, else `<home>/.minimal-terminal/workdirs`.
+pub fn workdirs_root(env_dir: Option<&Path>, home: Option<&Path>) -> Option<PathBuf> {
+    match env_dir.filter(|p| p.is_absolute()) {
+        Some(d) => Some(d.to_path_buf()),
+        None => Some(home?.join(".minimal-terminal/workdirs")),
+    }
+}
+
+/// Where new bots' workdirs go. Without `$HOME` (nothing else works then either) falls back to the legacy /tmp base.
+pub fn default_workdirs_root() -> PathBuf {
+    let env = std::env::var_os(ENV_WORKDIRS_DIR).map(PathBuf::from);
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    workdirs_root(env.as_deref(), home.as_deref()).unwrap_or_else(|| PathBuf::from(LEGACY_WORKDIR_BASE))
 }
 
 pub fn validate_name(name: &str) -> Result<(), String> {
@@ -142,7 +159,7 @@ pub const SAMPLES_MARKER: &str = ".samples-seeded";
 const ROLE_PDM: &str = "\
 # mt-pdm (プロダクトマネージャー)
 
-サンプル bot。自由に書き換えてよい。作業ディレクトリ (workdir) は bot.yaml の `workdir` で変更できる (初期値は /tmp/minimal-terminal/bots/ 配下の専用ディレクトリ。/tmp は消えることがあるが、bot 起動時に自動で作り直される)。
+サンプル bot。自由に書き換えてよい。作業ディレクトリ (workdir) は bot.yaml の `workdir` で変更できる (初期値は ~/.minimal-terminal/workdirs/ 配下の専用ディレクトリ)。
 
 ## 役割
 - ユーザーの要望を聞き、要件・背景・受け入れ条件を整理する。
@@ -153,7 +170,7 @@ const ROLE_PDM: &str = "\
 const ROLE_DEV: &str = "\
 # mt-dev (開発者)
 
-サンプル bot。自由に書き換えてよい。作業ディレクトリ (workdir) は bot.yaml の `workdir` で変更できる (初期値は /tmp/minimal-terminal/bots/ 配下の専用ディレクトリ。/tmp は消えることがあるが、bot 起動時に自動で作り直される)。
+サンプル bot。自由に書き換えてよい。作業ディレクトリ (workdir) は bot.yaml の `workdir` で変更できる (初期値は ~/.minimal-terminal/workdirs/ 配下の専用ディレクトリ)。
 
 ## 役割
 - 依頼された issue を実装し、テストを書いて、PR を作成する。
@@ -174,8 +191,9 @@ peers:
     description: プロダクトマネージャー。要件・仕様の確認、issue 作成、優先度付けを担当
 ";
 
-/// Base of the sample bots' workdirs (`<base>/<random>`). Only directories below it are re-created on launch.
-pub const SAMPLE_WORKDIR_BASE: &str = "/tmp/minimal-terminal/bots";
+/// Where workdirs lived before issue #59 (`<base>/<random>`). Still accepted by [`ensure_workdir`] so bots that
+/// have not been through `bot migrate` keep working; new workdirs are made under [`default_workdirs_root`].
+pub const LEGACY_WORKDIR_BASE: &str = "/tmp/minimal-terminal/bots";
 
 /// 8 lowercase alphanumerics, different per call (std hasher keys + time + pid + counter; no extra crate).
 pub fn random_suffix() -> String {
@@ -195,22 +213,125 @@ pub fn random_suffix() -> String {
         .collect()
 }
 
-/// Make sure a bot's workdir exists before launching. A missing directory under [`SAMPLE_WORKDIR_BASE`]
-/// (lost to a reboot / tmp cleanup) is re-created; any other missing workdir is an error as before.
+/// Make sure a bot's workdir exists before launching. A missing directory under the workdirs root or the
+/// legacy /tmp base is re-created; any other missing workdir is an error as before.
 pub fn ensure_workdir(workdir: &Path) -> Result<(), String> {
-    ensure_workdir_under(workdir, Path::new(SAMPLE_WORKDIR_BASE))
+    ensure_workdir_under(workdir, &[&default_workdirs_root(), Path::new(LEGACY_WORKDIR_BASE)])
 }
 
-pub fn ensure_workdir_under(workdir: &Path, base: &Path) -> Result<(), String> {
+pub fn ensure_workdir_under(workdir: &Path, bases: &[&Path]) -> Result<(), String> {
     if workdir.is_dir() {
         return Ok(());
     }
-    use std::path::Component;
-    let inside = workdir.starts_with(base) && workdir != base && !workdir.components().any(|c| matches!(c, Component::ParentDir));
-    if workdir.exists() || !inside {
+    if workdir.exists() || !is_strictly_below_any(workdir, bases) {
         return Err(format!("workdir does not exist: {}", workdir.display()));
     }
     std::fs::create_dir_all(workdir).map_err(|e| format!("cannot re-create workdir {}: {e}", workdir.display()))
+}
+
+fn is_strictly_below_any(path: &Path, bases: &[&Path]) -> bool {
+    use std::path::Component;
+    !path.components().any(|c| matches!(c, Component::ParentDir)) && bases.iter().any(|b| path.starts_with(b) && path != *b)
+}
+
+/// One bot touched by [`migrate_workdirs`].
+#[derive(Debug, PartialEq, Eq)]
+pub struct Migrated {
+    pub bot: String,
+    pub from: PathBuf,
+    pub to: PathBuf,
+    /// The old directory existed and was moved (else only `bot.yaml` changed and the new dir is empty).
+    pub moved: bool,
+}
+
+/// `bot migrate`: bots whose `workdir` is directly below `legacy_base` get `<new_base>/<same name>`: the old
+/// directory is moved there (if it still exists) and `bot.yaml` is updated. User-chosen workdirs are not touched.
+/// Nothing is overwritten or deleted: a bot whose target already exists is skipped with an error in the second
+/// element. Bots sharing one old workdir end up sharing the new one.
+pub fn migrate_workdirs(root: &Path, legacy_base: &Path, new_base: &Path) -> (Vec<Migrated>, Vec<String>) {
+    let (mut done, mut errs) = (Vec::new(), Vec::new());
+    let Ok(rd) = std::fs::read_dir(root) else { return (done, errs) };
+    let mut names: Vec<String> = rd
+        .flatten()
+        .filter(|e| e.path().join("bot.yaml").is_file())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    names.sort();
+    for name in names {
+        let cfg = match load(root, &name) {
+            Ok(c) => c,
+            Err(e) => {
+                errs.push(e);
+                continue;
+            }
+        };
+        let from = PathBuf::from(&cfg.workdir);
+        let direct = from.parent() == Some(legacy_base) && from.file_name().is_some();
+        if !direct {
+            continue;
+        }
+        let to = new_base.join(from.file_name().unwrap());
+        let moved = from.is_dir() && !to.exists();
+        if from.is_dir() && to.exists() {
+            // another bot sharing this workdir was already moved (or a stray dir): only point at it
+            if !done.iter().any(|m: &Migrated| m.to == to) {
+                errs.push(format!("{name}: {} already exists; left as is", to.display()));
+                continue;
+            }
+        }
+        if moved {
+            if let Err(e) = std::fs::create_dir_all(new_base).and_then(|()| move_dir(&from, &to)) {
+                errs.push(format!("{name}: cannot move {} to {}: {e}", from.display(), to.display()));
+                continue;
+            }
+        } else if !from.is_dir() {
+            if let Err(e) = std::fs::create_dir_all(&to) {
+                errs.push(format!("{name}: cannot create {}: {e}", to.display()));
+                continue;
+            }
+        }
+        if let Err(e) = set_workdir(root, &name, &to) {
+            errs.push(format!("{name}: {e}"));
+            continue;
+        }
+        done.push(Migrated { bot: name, from, to, moved });
+    }
+    (done, errs)
+}
+
+/// rename, falling back to copy + remove across filesystems (/tmp is often a different one).
+fn move_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    if std::fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    copy_dir(from, to)?;
+    std::fs::remove_dir_all(from)
+}
+
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        let (src, dst) = (e.path(), to.join(e.file_name()));
+        let ty = e.file_type()?;
+        if ty.is_symlink() {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(std::fs::read_link(&src)?, &dst)?;
+        } else if ty.is_dir() {
+            copy_dir(&src, &dst)?;
+        } else {
+            std::fs::copy(&src, &dst)?;
+        }
+    }
+    Ok(())
+}
+
+fn set_workdir(root: &Path, name: &str, workdir: &Path) -> Result<(), String> {
+    let mut cfg = load(root, name)?;
+    cfg.workdir = workdir.to_string_lossy().into_owned();
+    let yaml = serde_yaml_ng::to_string(&cfg).map_err(|e| e.to_string())?;
+    let p = root.join(name).join("bot.yaml");
+    std::fs::write(&p, yaml).map_err(|e| format!("cannot write {}: {e}", p.display()))
 }
 
 /// First-run sample bots `mt-pdm` / `mt-dev` (messaging pre-wired). Does nothing if the marker exists.
@@ -239,11 +360,11 @@ pub fn seed_samples(root: &Path, workdir_base: &Path) -> Result<Vec<String>, Str
     Ok(made)
 }
 
-/// App start: seed the samples in the background (workdirs below [`SAMPLE_WORKDIR_BASE`]). Failures only warn.
+/// App start: seed the samples in the background (workdirs below [`default_workdirs_root`]). Failures only warn.
 pub fn spawn_seed_samples() {
     let Some(root) = default_root() else { return };
     let _ = std::thread::Builder::new().name("seed-bots".into()).spawn(move || {
-        if let Err(e) = seed_samples(&root, Path::new(SAMPLE_WORKDIR_BASE)) {
+        if let Err(e) = seed_samples(&root, &default_workdirs_root()) {
             eprintln!("minimal-terminal: bots: cannot seed sample bots: {e}");
         }
     });
@@ -1390,24 +1511,79 @@ mod tests {
     }
 
     #[test]
+    fn workdirs_root_follows_env_then_home() {
+        let home = Path::new("/h");
+        assert_eq!(workdirs_root(None, Some(home)), Some(PathBuf::from("/h/.minimal-terminal/workdirs")));
+        assert_eq!(workdirs_root(Some(Path::new("/x/w")), Some(home)), Some(PathBuf::from("/x/w")));
+        assert_eq!(workdirs_root(Some(Path::new("rel")), Some(home)), Some(PathBuf::from("/h/.minimal-terminal/workdirs")));
+        assert_eq!(workdirs_root(None, None), None);
+    }
+
+    #[test]
+    fn migrate_moves_only_legacy_workdirs() {
+        let t = tmp("migrate");
+        let (root, old, new) = (t.join("bots"), t.join("old"), t.join("new"));
+        let user = t.join("mine");
+        for d in ["aaaa1111", "bbbb2222"] {
+            std::fs::create_dir_all(old.join(d)).unwrap();
+        }
+        std::fs::write(old.join("aaaa1111/out.txt"), "x").unwrap();
+        std::fs::create_dir_all(&user).unwrap();
+        create(&root, "moved", &old.join("aaaa1111")).unwrap();
+        create(&root, "gone", &old.join("cccc3333")).unwrap(); // dir lost: yaml updated, dir created
+        create(&root, "mine", &user).unwrap(); // user's own workdir: untouched
+        create(&root, "nested", &old.join("bbbb2222/sub")).unwrap(); // not directly below: untouched
+        let (done, errs) = migrate_workdirs(&root, &old, &new);
+        assert!(errs.is_empty(), "{errs:?}");
+        assert_eq!(done.len(), 2);
+        assert_eq!(std::fs::read_to_string(new.join("aaaa1111/out.txt")).unwrap(), "x");
+        assert!(!old.join("aaaa1111").exists() && old.join("bbbb2222").exists());
+        assert_eq!(load(&root, "moved").unwrap().workdir, new.join("aaaa1111").to_string_lossy());
+        assert!(new.join("cccc3333").is_dir());
+        assert_eq!(load(&root, "mine").unwrap().workdir, user.to_string_lossy());
+        assert_eq!(load(&root, "nested").unwrap().workdir, old.join("bbbb2222/sub").to_string_lossy());
+        // idempotent
+        assert!(migrate_workdirs(&root, &old, &new).0.is_empty());
+        std::fs::remove_dir_all(&t).unwrap();
+    }
+
+    #[test]
+    fn migrate_does_not_overwrite_existing_target() {
+        let t = tmp("migrate-clash");
+        let (root, old, new) = (t.join("bots"), t.join("old"), t.join("new"));
+        std::fs::create_dir_all(old.join("dddd4444")).unwrap();
+        std::fs::create_dir_all(new.join("dddd4444")).unwrap();
+        create(&root, "b", &old.join("dddd4444")).unwrap();
+        let (done, errs) = migrate_workdirs(&root, &old, &new);
+        assert!(done.is_empty() && errs.len() == 1);
+        assert_eq!(load(&root, "b").unwrap().workdir, old.join("dddd4444").to_string_lossy());
+        std::fs::remove_dir_all(&t).unwrap();
+    }
+
+    #[test]
     fn ensure_workdir_recreates_only_below_base() {
         let base = tmp("ensure");
         let gone = base.join("abc12345");
         assert!(!gone.exists());
-        ensure_workdir_under(&gone, &base).unwrap();
+        ensure_workdir_under(&gone, &[&base]).unwrap();
         assert!(gone.is_dir());
-        ensure_workdir_under(&gone, &base).unwrap(); // already there
+        ensure_workdir_under(&gone, &[&base]).unwrap(); // already there
         // outside the base, the base itself, and `..` escapes stay errors
         let other = tmp("ensure-other").join("x");
-        assert!(ensure_workdir_under(&other, &base).is_err() && !other.exists());
+        assert!(ensure_workdir_under(&other, &[&base]).is_err() && !other.exists());
         std::fs::remove_dir_all(&base).unwrap();
-        assert!(ensure_workdir_under(&base, &base).is_err());
+        assert!(ensure_workdir_under(&base, &[&base]).is_err());
         let esc = base.join("../mt-escape-x");
-        assert!(ensure_workdir_under(&esc, &base).is_err());
+        assert!(ensure_workdir_under(&esc, &[&base]).is_err());
         // a regular file is not re-created over
         std::fs::create_dir_all(&base).unwrap();
         std::fs::write(base.join("f"), "").unwrap();
-        assert!(ensure_workdir_under(&base.join("f"), &base).is_err());
+        assert!(ensure_workdir_under(&base.join("f"), &[&base]).is_err());
+        // several bases: either one is accepted
+        let (b1, b2) = (tmp("ensure-b1"), tmp("ensure-b2"));
+        ensure_workdir_under(&b2.join("x"), &[&b1, &b2]).unwrap();
+        assert!(b2.join("x").is_dir());
+        std::fs::remove_dir_all(&b2).unwrap();
         // the real base is honoured by the public wrapper
         assert!(ensure_workdir(Path::new("/nonexistent-mt/x")).is_err());
         std::fs::remove_dir_all(&base).unwrap();

@@ -28,6 +28,8 @@ commands:
                                   existing TO is updated: aliases merged); needs `claude` on PATH
   peers remove FROM TO            drop a destination from FROM's peers.yaml
   peers <name>                    the destinations in the bot's peers.yaml and whether each has an open session
+  migrate                         move workdirs under /tmp/minimal-terminal/bots/ to ~/.minimal-terminal/workdirs/
+                                  ($MINIMAL_TERMINAL_WORKDIRS_DIR) and update bot.yaml; your own workdirs are untouched
   list                            bots with their workdir and the first line of ROLE.md
 
 `create` / `run` open panes, so run them inside a minimal-terminal pane. Bots live in
@@ -50,6 +52,7 @@ pub fn run(args: &[String]) -> i32 {
         Some("list") => list_cmd(&root),
         Some("sessions") => sessions_cmd(&root, rest),
         Some("delete") => delete_cmd(&root, rest),
+        Some("migrate") => migrate_cmd(&root),
         Some("send") => send_cmd(&root, rest),
         Some("peers") => peers_cmd(&root, rest),
         Some("context") => return context_cmd(rest),
@@ -185,6 +188,19 @@ fn sessions_cmd(root: &Path, args: &[String]) -> Result<(), String> {
         println!("{}\t{}\t{}\t{}", s.id, s.name, crate::bot_sessions::ago(s.modified, now), s.summary);
     }
     Ok(())
+}
+
+fn migrate_cmd(root: &Path) -> Result<(), String> {
+    let new = bot::default_workdirs_root();
+    let (done, errs) = bot::migrate_workdirs(root, Path::new(bot::LEGACY_WORKDIR_BASE), &new);
+    for m in &done {
+        let how = if m.moved { "moved" } else { "created (old dir was gone)" };
+        println!("{}: {how} {} -> {}", m.bot, m.from.display(), m.to.display());
+    }
+    if done.is_empty() && errs.is_empty() {
+        println!("nothing to migrate");
+    }
+    if errs.is_empty() { Ok(()) } else { Err(errs.join("\n")) }
 }
 
 fn delete_cmd(root: &Path, args: &[String]) -> Result<(), String> {

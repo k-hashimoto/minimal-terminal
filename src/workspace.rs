@@ -1542,7 +1542,7 @@ impl Workspace {
     /// BOTS "＋": create the team (same code as `team create`); a bad name stays in the prompt as an error.
     fn commit_new_team(&mut self, mut p: PromptState, window: &mut Window, cx: &mut Context<Self>) {
         let made = crate::bot::default_root().and_then(|r| crate::team::teams_root(&r).map(|t| (r, t))).ok_or_else(|| "$HOME is not set".to_string()).and_then(|(r, t)| {
-            crate::team::create_from_input(&r, &t, &p.input.text(), std::path::Path::new(crate::bot::SAMPLE_WORKDIR_BASE))
+            crate::team::create_from_input(&r, &t, &p.input.text(), &crate::bot::default_workdirs_root())
         });
         match made {
             Ok(cfg) => {
@@ -1562,7 +1562,7 @@ impl Workspace {
     /// A bad name stays in the prompt as an error. The bot is not started.
     fn commit_new_bot(&mut self, mut p: PromptState, window: &mut Window, cx: &mut Context<Self>) {
         let made = crate::bot::default_root().ok_or_else(|| "$HOME is not set".to_string()).and_then(|r| {
-            crate::bot::create_from_input(&r, &p.input.text(), std::path::Path::new(crate::bot::SAMPLE_WORKDIR_BASE))
+            crate::bot::create_from_input(&r, &p.input.text(), &crate::bot::default_workdirs_root())
         });
         match made {
             Ok(home) => {

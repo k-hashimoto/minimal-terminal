@@ -305,7 +305,7 @@ fn create_cmd(root: &Path, teams: &Path, args: &[String]) -> Result<(), String> 
         }
     }
     let name = name.ok_or(USAGE)?;
-    let cfg = create(root, teams, &name, mode.as_deref(), Path::new(bot::SAMPLE_WORKDIR_BASE))?;
+    let cfg = create(root, teams, &name, mode.as_deref(), &bot::default_workdirs_root())?;
     println!("created team `{}`: lead `{}`, worker `{}` ({})", cfg.name, cfg.lead, cfg.worker, team_file(teams, &cfg.name).display());
     println!("start the lead: minimal-terminal bot run {}", cfg.lead);
     Ok(())

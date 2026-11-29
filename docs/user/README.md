@@ -71,4 +71,4 @@ theme: dark.yaml    # themes/ → themes/builtin/ → 組み込みの順に探�
 
 ## サンプル bot
 
-初回起動時に、サンプル bot `mt-pdm` (プロダクトマネージャー役) と `mt-dev` (開発者役) が `~/.minimal-terminal/bots/` (`$MINIMAL_TERMINAL_BOTS_DIR` で変更可) に 1 回だけ配置されます。互いの `peers.yaml` が設定済みで、すぐ `bot send` で送り合えます (`claude` が必要)。workdir は bot ごとに `/tmp/minimal-terminal/bots/<ランダム文字列>` です (`/tmp` が消えても起動時に作り直します)。`bot.yaml` / `ROLE.md` は自由に編集できます。削除しても復活しません (配置済みマーカー `.samples-seeded`。消すと再配置)。同名の既存 bot は上書きされません。詳細は docs/bot-spec.md。
+初回起動時に、サンプル bot `mt-pdm` (プロダクトマネージャー役) と `mt-dev` (開発者役) が `~/.minimal-terminal/bots/` (`$MINIMAL_TERMINAL_BOTS_DIR` で変更可) に 1 回だけ配置されます。互いの `peers.yaml` が設定済みで、すぐ `bot send` で送り合えます (`claude` が必要)。workdir は bot ごとに `~/.minimal-terminal/workdirs/<ランダム文字列>` です (`$MINIMAL_TERMINAL_WORKDIRS_DIR` で変更可。以前の `/tmp/minimal-terminal/bots/…` の bot は `minimal-terminal bot migrate` で移せます)。`bot.yaml` / `ROLE.md` は自由に編集できます。削除しても復活しません (配置済みマーカー `.samples-seeded`。消すと再配置)。同名の既存 bot は上書きされません。詳細は docs/bot-spec.md。

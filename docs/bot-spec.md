@@ -68,11 +68,13 @@ minimal-terminal bot delete <name> [--yes]
 アプリの初回起動時に、サンプル bot `mt-pdm` (プロダクトマネージャー: 要件整理・issue 作成・優先度付け。実装は mt-dev に依頼) と `mt-dev` (開発者: 実装・テスト・PR 作成。仕様は mt-pdm に質問) をバックグラウンドで配置する。
 
 - 構成は `bot create` と同じ。`ROLE.md` に役割を日本語で書き、`peers.yaml` で mt-pdm→mt-dev (alias `開発者`, `dev`) / mt-dev→mt-pdm (alias `PM`, `プロダクトマネージャー`, `pdm`) を description 付きで登録済み。すぐ `bot send` で送り合える (`claude` が PATH に必要)。
-- workdir は bot ごとに別々の `/tmp/minimal-terminal/bots/<8 桁の英数字小文字>` (配置時に作成し `bot.yaml` に書く。乱数は標準ライブラリのハッシュキー+時刻+PID+カウンタで生成し、依存は増やさない)。サンプルなので `bot.yaml` の `workdir` や `ROLE.md` は自由に編集してよい。
+- workdir は bot ごとに別々の `~/.minimal-terminal/workdirs/<8 桁の英数字小文字>` (配置時に作成し `bot.yaml` に書く。乱数は標準ライブラリのハッシュキー+時刻+PID+カウンタで生成し、依存は増やさない)。サンプルなので `bot.yaml` の `workdir` や `ROLE.md` は自由に編集してよい。
 - 配置は **1 回きり**: bots ルートに空のマーカー `.samples-seeded` を作る。マーカーがあれば何もしないので、ユーザーが bot を削除しても復活しない。再配置したいときはマーカーを消す。
 - **既存は上書きしない**: 同名のディレクトリがあればその bot は飛ばす (中身も触らない)。他の bot があっても、同名がなければ追加する。
-- ルートは `$MINIMAL_TERMINAL_BOTS_DIR` に従う (workdir の置き場 `/tmp/minimal-terminal/bots` は固定。テストでは `seed_samples` の引数で差し替える)。失敗は stderr の警告のみ。
-- **workdir が消えたとき**: `/tmp` は再起動やクリーンアップで消えうる。`bot run` とサイドバー起動は、workdir が無ければ従来エラーだが、`/tmp/minimal-terminal/bots/` 配下 (`..` を含まない絶対パス) の場合に限り `create_dir_all` で再作成して続行する (`bot::ensure_workdir`)。理由: サンプル bot が再起動後に毎回エラーになるのは不便で、再作成しても失うものが無い (中身は元々使い捨ての置き場)。それ以外のパス (ユーザーが指定した workdir) はタイプミスや外付けディスクの未接続を黙って作ってしまわないよう、従来どおりエラーにする。会話履歴は cwd 単位なので、消えた workdir の過去セッションは残らない場合がある。
+- ルートは `$MINIMAL_TERMINAL_BOTS_DIR` に従う (workdir の置き場は `~/.minimal-terminal/workdirs`、環境変数 `MINIMAL_TERMINAL_WORKDIRS_DIR` で差し替え可。bots ルートの兄弟にして、bot 一覧の走査や home の `CLAUDE.md` の自動読み込みに混ざらないようにする)。失敗は stderr の警告のみ。
+- **workdir が消えたとき** (issue #59): `bot run` とサイドバー起動は、workdir が無ければ従来エラーだが、`~/.minimal-terminal/workdirs/` 配下、または旧置き場 `/tmp/minimal-terminal/bots/` 配下 (どちらも `..` を含まない絶対パス) の場合に限り `create_dir_all` で再作成して続行する (`bot::ensure_workdir`)。旧置き場も許すのは、`bot migrate` 前の既存 bot も動かすため。それ以外のパス (ユーザーが指定した workdir) はタイプミスや外付けディスクの未接続を黙って作ってしまわないよう、従来どおりエラーにする。
+- **`bot migrate`** (issue #59): 既存 bot の移行は黙って自動で行わず、明示コマンドにする (SOUL.md → ROLE.md の改名と同じく、ユーザーの `bot.yaml` を黙って書き換えない)。`bot.yaml` の `workdir` が `/tmp/minimal-terminal/bots/<name>` (直下) の bot だけが対象で、残っているディレクトリを `~/.minimal-terminal/workdirs/<name>` へ移動 (rename、別ファイルシステムなら copy + 削除) し、`bot.yaml` の `workdir` を更新する。ディレクトリが既に無ければ新置き場に空で作る。ユーザー指定の workdir には触らない。移動先が既にあれば上書きせずエラーにして、その bot はそのまま残す。冪等 (2 回目は何もしない)。`/tmp` に残った他のディレクトリは消さない。
+- **会話履歴**: Claude の会話履歴 (`~/.claude/projects/`) は cwd 単位で、移行しない。workdir のパスが変わる (消えて作り直す場合も含む) と、以前のセッションは `--continue` / `--resume` で見つからなくなる。切れるものとして割り切る。
 
 ## サイドバー連携 (段階2)
 
@@ -258,14 +260,14 @@ minimal-terminal team list
 minimal-terminal team delete <name> [--yes]
 ```
 
-- `create`: `bot create` と同じ手順で 2 体を作る (`bot::create_with`)。workdir は bot ごとに別 (サンプル bot と同じ `/tmp/minimal-terminal/bots/<random>`)。`--permission-mode` は両方の `bot.yaml` の `claude.permission_mode` に同じ値を入れる (省略時は未設定 = `bot create` と同じ)。司令塔の `peers.yaml` に作業、作業の `peers.yaml` に司令塔を description 付きで登録する。`ROLE.md` は司令塔用・作業用の雛形 (作業の雛形に「報告先は司令塔」と書く)。途中で失敗したら作りかけの bot home・workdir・チームファイルを片付ける。アプリ外でも使える。
+- `create`: `bot create` と同じ手順で 2 体を作る (`bot::create_with`)。workdir は bot ごとに別 (サンプル bot と同じ `~/.minimal-terminal/workdirs/<random>`)。`--permission-mode` は両方の `bot.yaml` の `claude.permission_mode` に同じ値を入れる (省略時は未設定 = `bot create` と同じ)。司令塔の `peers.yaml` に作業、作業の `peers.yaml` に司令塔を description 付きで登録する。`ROLE.md` は司令塔用・作業用の雛形 (作業の雛形に「報告先は司令塔」と書く)。途中で失敗したら作りかけの bot home・workdir・チームファイルを片付ける。アプリ外でも使える。
 - `list`: チーム名・司令塔・作業を表示する。
 - `delete`: 確認 (y/N、`--yes` で省略) のあと、所属 bot 2 体 (「削除」節と同じ: macOS は Trash へ移動、他は完全削除) と `teams/<name>.yaml` を消す。**workdir には触れない**。名前はパストラバーサルを拒否し、チームファイル内の bot 名も同じ規則で検証する。既に無い bot はスキップする。
 
 ### チームの作成と削除 (サイドバー、段階3)
 
-- **作成**: BOTS ヘッダの `+` (⚙ の左。GROUPS ヘッダの `+` と同じ作法) で、画面上部にチーム名の入力プロンプト (Open file などと同じミニプロンプト) を開く。Enter で作成、Esc で中止。中身は CLI と同じ `team::create` (`team::create_from_input`: 前後の空白を除いて呼ぶだけ)。permission_mode は未設定 (CLI の省略時と同じ)、workdir は bot ごとに `/tmp/minimal-terminal/bots/<random>`。名前の検証エラー (不正文字・長さ・既存チーム/bot) はプロンプト内に赤字で出し、プロンプトは開いたまま (入力すると消える)。成功すると一覧を即更新し、「Team X created」を通知する (外部の変更と同じ stamp 監視でも拾える)。bot が 0 件でも `+` は押せる。
-- **単独 bot の作成** (issue #58): 同じプロンプトで Tab を押すと「チーム」と「単独 bot」を切り替える (ラベルとヒントで現在の種別を表示)。単独 bot では名前を入力して Enter で `bot::create_from_input` (検証後に `bot::create`、workdir は入力せずチーム作成と同じ `/tmp/minimal-terminal/bots/<random>`、`claude:` 欄は未指定) を呼ぶ。作成後は一覧を即更新し「Bot X created」を通知、`ROLE.md` をエディタペインで開く (CLI の `bot create` と同じ)。起動はしない。検証エラーはプロンプト内に赤字で出し、開いたまま。
+- **作成**: BOTS ヘッダの `+` (⚙ の左。GROUPS ヘッダの `+` と同じ作法) で、画面上部にチーム名の入力プロンプト (Open file などと同じミニプロンプト) を開く。Enter で作成、Esc で中止。中身は CLI と同じ `team::create` (`team::create_from_input`: 前後の空白を除いて呼ぶだけ)。permission_mode は未設定 (CLI の省略時と同じ)、workdir は bot ごとに `~/.minimal-terminal/workdirs/<random>`。名前の検証エラー (不正文字・長さ・既存チーム/bot) はプロンプト内に赤字で出し、プロンプトは開いたまま (入力すると消える)。成功すると一覧を即更新し、「Team X created」を通知する (外部の変更と同じ stamp 監視でも拾える)。bot が 0 件でも `+` は押せる。
+- **単独 bot の作成** (issue #58): 同じプロンプトで Tab を押すと「チーム」と「単独 bot」を切り替える (ラベルとヒントで現在の種別を表示)。単独 bot では名前を入力して Enter で `bot::create_from_input` (検証後に `bot::create`、workdir は入力せずチーム作成と同じ `~/.minimal-terminal/workdirs/<random>`、`claude:` 欄は未指定) を呼ぶ。作成後は一覧を即更新し「Bot X created」を通知、`ROLE.md` をエディタペインで開く (CLI の `bot create` と同じ)。起動はしない。検証エラーはプロンプト内に赤字で出し、開いたまま。
 - **削除**: チーム見出しにホバーで出る `×` を押すと見出しが「削除? <チーム名> ✓ ✗」に変わり、下に「<lead> と <worker> も削除します (workdir は消えません)」と出す。`✓` で `team::delete` (CLI の `team delete` と同じ関数。所属 bot の home と `teams/<name>.yaml` だけを消し、macOS は Trash へ移動) を実行し、結果を通知する。
 - **開いているセッション**: 「削除」節の bot 削除と同じ方針で、ペインは閉じない (実行中の bot があれば確認文に「実行中のペインは閉じません」と出す)。サイドバーの紐づけ・セッション一覧の開閉は外す。
 - 範囲外: 作業 bot の追加 (1体固定)、チーム名の変更。
