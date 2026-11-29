@@ -385,13 +385,15 @@ pub fn record_rules(session: &str, home: &Path) -> String {
         {h}/MEMORY.md は長期記憶で、「持ち主の指示」と「学んだこと」の 2 欄がある。持ち主の欄は勝手に変えない・消さない。矛盾したら持ち主の欄を優先する。\
         訂正された・決定した・失敗の原因が分かった時点ですぐ「学んだこと」に `- YYYY-MM-DD 事実` を 1 行書く。詳しい説明は {h}/memory/<topic>.md に書き、MEMORY.md には要点と参照だけ置く。\
         書く前に読み直し、同じ事実があればその行を直す。ファイル全体を書き直さない。\
-        作業の引き継ぎは journal に書く。次の 3 点は必ず守る。\
-        ① 最初のツール(Bash など)を実行する前に、開始の行を書く。② 区切り(1 つ終えた・方針を変えた)ごとに途中の行を書く。③ 最後の返事を書く前に、完了(または中断)の行を書く。\
+        作業の引き継ぎは journal に書く。ただし書くのは「作業」だけ。作業とは、ファイル・設定・コードを作る/変える、状態を変えるコマンドを実行するなど、結果が後に残るもの。\
+        質問への回答(ファイルを読む・grep する・行数を数える・調べて答えるなど、ツールを使っても読むだけのもの)は作業ではなく、journal に何も書かない。調べ物の途中で作業(ファイルを変えるなど)に変わったら、その時点で開始を書く。\
+        作業のときは次の 3 点を必ず守る。\
+        ① 最初に状態を変えるツール(Bash など)を実行する前に、開始の行を書く。② 区切りごとに途中の行を書く。区切りとは、複数ある成果物・手順のうち 1 つを終えたとき(ファイルを 5 つ作るなら 1 つ作るたび、コマンドを順に何度も実行するなら 1 回済むたび)と、方針を変えたとき。成果物や手順が 1 つだけの作業に途中は要らない。③ 最後の返事を書く前に、完了(または中断)の行を書く。\
         作業が 1 コマンドで済む短いものでも、開始と完了の 2 行は書く。作業のコマンドを打つ前に、まず記録のコマンドを打つこと。\
         そのまま実行できる例(`何を / 次の一手 / 場所` の部分だけ書き換える。既存の行は書き換えず、必ず `>>` で追記する):\
         `echo \"- $(date +%H:%M) [{session}] 開始 何を / 次の一手 / 場所\" >> {h}/memory/journal/$(date +%F).md`\
         行の形式は `- HH:MM [{session}] [開始|途中|完了|中断] 何を / 次の一手 / 場所`。\
-        質問に答えただけの会話、「記録した」という報告、秘密情報は journal にも MEMORY.md にも書かない。"
+        「記録した」という報告と秘密情報は journal にも MEMORY.md にも書かない。"
     )
 }
 
@@ -1461,7 +1463,10 @@ mod tests {
         // a copy-pasteable command with the session name and absolute path baked in
         let ex = format!("echo \"- $(date +%H:%M) [mt-bot-b-07] 開始 何を / 次の一手 / 場所\" >> {}/memory/journal/$(date +%F).md", home.display());
         assert!(t.contains(&ex), "{t}");
-        assert!(t.contains("最初のツール") && t.contains("最後の返事を書く前に") && t.contains("短いものでも"));
+        assert!(t.contains("最初に状態を変えるツール") && t.contains("最後の返事を書く前に") && t.contains("短いものでも"));
+        // questions and look-ups are not work; a break is one finished item of several
+        assert!(t.contains("質問への回答") && t.contains("行数を数える") && t.contains("journal に何も書かない"));
+        assert!(t.contains("ファイルを 5 つ作るなら 1 つ作るたび") && t.contains("1 つだけの作業に途中は要らない"));
         assert!(t.contains("古い記録ルールが残っていても、これを優先"));
         assert!(t.contains(&format!("{}/memory/journal/$(date +%F).md", home.display())));
         std::fs::remove_dir_all(&root).unwrap();
