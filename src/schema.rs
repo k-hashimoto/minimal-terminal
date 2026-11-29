@@ -150,7 +150,7 @@ pub struct UiSection {
     #[schemars(extend("x-apply" = "immediate"))]
     pub show_bots: Option<bool>,
     /// Show which bots are busy in the BOTS section: a pulsing green dot while a bot's claude is working, a
-    /// steady amber dot while it waits for a permission prompt, nothing while idle. A bot with several open
+    /// steady amber dot (and the bot's name in `theme.attention`) while it waits for a permission prompt, nothing while idle. A bot with several open
     /// sessions shows the busiest one, and each session row shows its own. Needs the activity hooks that `bot run`
     /// passes to claude, so sessions that were already open before this version show nothing until reopened.
     /// The pulse is static when the OS "Reduce motion" setting is on.
@@ -416,6 +416,8 @@ pub struct ThemeColors {
     pub editor: Option<EditorColorsSection>,
     /// Sidebar file tree colours (unset => derived from foreground/background).
     pub filetree: Option<FiletreeColorsSection>,
+    /// Sidebar name colour of a group (or BOTS row) whose Claude Code is waiting for a permission prompt (unset => amber derived from the background).
+    pub attention: Option<Color>,
 }
 
 /// Light or dark UI.

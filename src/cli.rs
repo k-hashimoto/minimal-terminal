@@ -576,6 +576,7 @@ pub fn effective_json(cfg: &Config, raw_startup: Option<&Value>) -> Value {
                 "active_file": hex(t.filetree.active_file),
                 "muted": hex(t.filetree.muted),
             },
+            "attention": hex(t.attention),
         },
         "theme_dirs": cfg.theme_dirs.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
         "ui": {

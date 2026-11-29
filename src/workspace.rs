@@ -517,6 +517,8 @@ pub struct Workspace {
     team_delete_ask: Option<String>,
     /// Activity of the open sessions of each bot, from the hook state files (bot::read_state); refreshed by the poller.
     bot_activity: std::collections::HashMap<(String, String), crate::bot::Activity>,
+    /// Terminal panes (of normal groups) whose screen shows a Claude Code permission prompt; refreshed by the poller.
+    attention_panes: std::collections::HashSet<EntityId>,
     tree: filetree::Tree,
     /// `tree.rows()` of the last change (rebuilt lazily; `None` = stale).
     tree_rows: Option<Rc<Vec<Row>>>,
@@ -569,6 +571,7 @@ impl Workspace {
             bot_delete_ask: None,
             team_delete_ask: None,
             bot_activity: Default::default(),
+            attention_panes: Default::default(),
             tree: filetree::Tree::new(PathBuf::from("/"), Self::tree_opts()),
             tree_rows: None,
             tree_focus: cx.focus_handle(),
@@ -2218,6 +2221,47 @@ impl Workspace {
         if self.refresh_bot_activity() {
             cx.notify();
         }
+        if self.refresh_attention(cx) {
+            cx.notify();
+        }
+    }
+
+    /// Find the terminal panes of normal groups where Claude Code waits for a permission (its prompt is on the
+    /// screen). Bot groups are not scanned: their `bot run` hooks report the same through `bot_activity`. Only panes
+    /// whose foreground process is claude are read (the probe result is cached), so an idle shell costs nothing.
+    /// True when the set changed.
+    fn refresh_attention(&mut self, cx: &App) -> bool {
+        let mut now = std::collections::HashSet::new();
+        if let Some(rule) = crate::agent_icons::builtin_rule("claude") {
+            for g in self.groups.iter().filter(|g| g.bot.is_none()) {
+                for t in &g.tabs {
+                    let mut leaves = Vec::new();
+                    t.root.leaves(&mut leaves);
+                    for l in leaves {
+                        let Pane::Term(p) = &l else { continue };
+                        let p = p.read(cx);
+                        let runs_claude = p.probe.as_ref().is_some_and(|pr| pr.procs().iter().any(|i| rule.matches(i)));
+                        if runs_claude && crate::agent_icons::claude_asks_permission(&p.screen_tail(14)) {
+                            now.insert(l.id());
+                        }
+                    }
+                }
+            }
+        }
+        if now == self.attention_panes {
+            return false;
+        }
+        self.attention_panes = now;
+        true
+    }
+
+    /// Whether a terminal pane of `g` shows a Claude Code permission prompt.
+    fn group_needs_attention(&self, g: &Group) -> bool {
+        g.tabs.iter().any(|t| {
+            let mut leaves = Vec::new();
+            t.root.leaves(&mut leaves);
+            leaves.iter().any(|l| self.attention_panes.contains(&l.id()))
+        })
     }
 
     /// Re-read the activity state files of the bots' open sessions (a handful of tiny files, only for panes this
@@ -3229,6 +3273,8 @@ impl Workspace {
             self.groups.iter().map(|g| if icons_on { self.group_agent(g, cx) } else { None }).collect();
         // Reserve the icon slot in every row once any group shows one, so the names line up.
         let any_icon = agents.iter().any(|a| a.is_some());
+        let attn = hsla(th.attention);
+        let attention: Vec<bool> = self.groups.iter().map(|g| g.bot.is_none() && self.group_needs_attention(g)).collect();
         let new_g = this.clone();
         let grab = this.clone();
         let items = self.groups.iter().enumerate().filter(|(_, g)| g.bot.is_none()).map(|(i, g)| {
@@ -3280,7 +3326,7 @@ impl Workspace {
                         .child(t)
                         .children(self.rename_marked.as_ref().map(|(m, _)| div().underline().child(m.clone())))
                         .child("▏"),
-                    None => div().flex_1().min_w(px(0.)).truncate().child(g.name.clone()),
+                    None => div().flex_1().min_w(px(0.)).truncate().when(attention[i], |d| d.text_color(attn)).child(g.name.clone()),
                 })
                 .child(div().flex_none().text_size(px(11.)).text_color(fg_dim).child(count.to_string()))
                 .when(can_delete, |d| {
@@ -3505,7 +3551,7 @@ impl Workspace {
                         Some(p) => bot_icon_slot(p, if live { fg } else { fg_dim }).opacity(if live { 1.0 } else { 0.5 }),
                         None => div().flex_none().size(px(GROUP_ICON_PX)).flex().items_center().justify_center().text_size(px(9.)).child(if live { "●" } else { "○" }),
                     })
-                    .child(div().flex_1().min_w(px(0.)).truncate().child(if asking {
+                    .child(div().flex_1().min_w(px(0.)).truncate().when(show_activity && busy == Some(crate::bot::Activity::Waiting), |d| d.text_color(attn)).child(if asking {
                         format!("削除? {name}{}", if live { " (実行中のペインは閉じない)" } else { "" })
                     } else {
                         name.clone()
@@ -3552,7 +3598,7 @@ impl Workspace {
                             .flex()
                             .items_center()
                             .text_size(px(11.))
-                            .text_color(fg_dim)
+                            .text_color(if show_activity && act == Some(crate::bot::Activity::Waiting) { attn } else { fg_dim })
                             .hover(|h| h.bg(hover))
                             .cursor_pointer()
                             .on_mouse_down(MouseButton::Left, move |_, window, cx| {

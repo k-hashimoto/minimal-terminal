@@ -425,6 +425,21 @@ impl TerminalPane {
         shell_cwd(self.pid)
     }
 
+    /// Text of the last `n` rows of the visible screen (trailing blanks trimmed), top to bottom. Used to
+    /// spot Claude Code's permission prompt; ignores the scrollback.
+    pub fn screen_tail(&self, n: usize) -> Vec<String> {
+        use alacritty_terminal::index::{Column, Line, Point};
+        let term = self.term.lock();
+        let grid = term.grid();
+        let rows = grid.screen_lines();
+        (rows.saturating_sub(n)..rows)
+            .map(|l| {
+                let line: String = (0..grid.columns()).map(|c| grid[Point::new(Line(l as i32), Column(c))].c).collect();
+                line.trim_end().to_string()
+            })
+            .collect()
+    }
+
     /// Terminate the PTY / shell of this pane.
     pub fn shutdown(&self) {
         let _ = self.sender.send(Msg::Shutdown);
