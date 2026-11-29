@@ -408,6 +408,87 @@ pub const CONTEXT_SLOTS: [(&str, usize); 3] = [("AGENTS.md", 2), ("ROLE.md", 1),
 /// `--part` value of the hook that prints the unread messages.
 pub const UNREAD_PART: &str = "unread";
 
+/// `--part` value of the hook that prints the recent journal. Its own hook (not a MEMORY.md slot) so that its output
+/// never competes with the files for the 10,000-char cap (#62).
+pub const JOURNAL_PART: &str = "journal";
+/// The newest lines of the journal that are injected.
+pub const JOURNAL_LINES: usize = 10;
+/// A line longer than this is cut (journal lines are `何を / 次の一手 / 場所`, normally well under 200).
+pub const JOURNAL_LINE_CHARS: usize = 240;
+/// How many journal files (newest first) are read: today's, and the days before when today has few lines.
+pub const JOURNAL_FILES: usize = 3;
+/// Unfinished sessions (last line `開始`/`途中`) whose lines fell out of the newest ones are kept, up to this many.
+pub const JOURNAL_UNFINISHED: usize = 5;
+
+/// `(session, state)` of a journal line `- HH:MM [session] state ...` (the state, with or without brackets, is `""` when missing).
+fn journal_fields(line: &str) -> Option<(&str, &str)> {
+    let rest = line.strip_prefix("- ")?;
+    let rest = rest.split_once(' ')?.1.trim_start().strip_prefix('[')?;
+    let (session, rest) = rest.split_once(']')?;
+    // the state is the word after the session; the format line writes it as `[開始|途中|完了|中断]` (a choice), the example without brackets
+    let word = rest.split_whitespace().next().unwrap_or("");
+    Some((session, word.trim_matches(|c| c == '[' || c == ']')))
+}
+
+/// What the `journal` hook prints: the newest `JOURNAL_LINES` lines of `<home>/memory/journal/` (newest
+/// `JOURNAL_FILES` files, so a day boundary does not empty it), each prefixed with its date, oldest first. When many
+/// sessions fill those lines, the last line of each session that is still unfinished (`開始`/`途中`) is added too
+/// (at most `JOURNAL_UNFINISHED`), so an open piece of work is not pushed out by chatty finished ones. Lines of
+/// `session` (this very session, as after resume/`/clear`/compact) are marked, not dropped: they are its own context.
+/// Empty when there is no journal or it has no lines.
+pub fn journal_context(home: &Path, session: Option<&str>) -> String {
+    let dir = home.join("memory/journal");
+    let Ok(rd) = std::fs::read_dir(&dir) else { return String::new() };
+    let is_day = |n: &str| n.len() == 13 && n.ends_with(".md") && n[..10].chars().enumerate().all(|(i, c)| if i == 4 || i == 7 { c == '-' } else { c.is_ascii_digit() });
+    let mut days: Vec<String> = rd.flatten().filter_map(|e| e.file_name().into_string().ok()).filter(|n| is_day(n)).collect();
+    days.sort();
+    let skip = days.len().saturating_sub(JOURNAL_FILES);
+    let mut all: Vec<(String, String)> = Vec::new();
+    for d in &days[skip..] {
+        let text = std::fs::read_to_string(dir.join(d)).unwrap_or_default();
+        all.extend(text.lines().map(str::trim_end).filter(|l| l.starts_with("- ")).map(|l| (d[..10].to_string(), l.to_string())));
+    }
+    if all.is_empty() {
+        return String::new();
+    }
+    let start = all.len().saturating_sub(JOURNAL_LINES);
+    let mut keep: Vec<usize> = (start..all.len()).collect();
+    let mut last: Vec<(&str, usize)> = Vec::new();
+    for (i, (_, l)) in all.iter().enumerate() {
+        if let Some((s, _)) = journal_fields(l) {
+            match last.iter_mut().find(|(n, _)| *n == s) {
+                Some(e) => e.1 = i,
+                None => last.push((s, i)),
+            }
+        }
+    }
+    let mut open: Vec<usize> = last
+        .iter()
+        .map(|&(_, i)| i)
+        .filter(|&i| i < start && matches!(journal_fields(&all[i].1), Some((_, "開始" | "途中"))))
+        .collect();
+    open.sort();
+    let from = open.len().saturating_sub(JOURNAL_UNFINISHED);
+    keep.splice(0..0, open[from..].iter().copied());
+    let mut out = format!(
+        "# 直近の journal ({}) — 前のセッションの作業の記録\n\n\
+         他のセッションが `[開始]`/`[途中]` のまま終わっている作業は、そのセッションがまだ動いている可能性がある。持ち主に確認せずに引き継がない (勝手に続き・やり直しをしない)。\n\n",
+        dir.display()
+    );
+    for i in keep {
+        let (date, l) = &all[i];
+        let body: String = l[2..].chars().take(JOURNAL_LINE_CHARS).collect();
+        let cut = if l[2..].chars().count() > JOURNAL_LINE_CHARS { "…" } else { "" };
+        let own = match (session, journal_fields(l)) {
+            (Some(me), Some((s, _))) if me == s => " ← このセッション",
+            _ => "",
+        };
+        out.push_str(&format!("- {date} {body}{cut}{own}\n"));
+    }
+    out.push('\n');
+    out
+}
+
 /// Splits `text` into pieces of at most `max` chars, at line boundaries (a longer line is cut).
 pub fn split_chunks(text: &str, max: usize) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -462,7 +543,11 @@ pub fn context_part(home: &Path, file: &str, part: usize, slots: usize) -> Strin
 }
 
 /// What the SessionStart hook for `part` prints: `AGENTS.md:1`, `MEMORY.md:3`, ... or `unread`.
-pub fn context_for(home: &Path, part: &str) -> String {
+/// `session` is the running session's name (`--session` of the hook), used only to mark its own journal lines.
+pub fn context_for(home: &Path, part: &str, session: Option<&str>) -> String {
+    if part == JOURNAL_PART {
+        return journal_context(home, session);
+    }
     if part == UNREAD_PART {
         return if claude_available() { unread_section(home) } else { String::new() };
     }
@@ -479,13 +564,15 @@ pub fn context(home: &Path) -> String {
             out.push_str(&context_part(home, f, n, slots));
         }
     }
-    out.push_str(&context_for(home, UNREAD_PART));
+    out.push_str(&context_for(home, JOURNAL_PART, None));
+    out.push_str(&context_for(home, UNREAD_PART, None));
     out
 }
 
 /// The `--part` values of the SessionStart hooks, in order.
 pub fn context_parts() -> Vec<String> {
     let mut v: Vec<String> = CONTEXT_SLOTS.iter().flat_map(|(f, k)| (1..=*k).map(move |n| format!("{f}:{n}"))).collect();
+    v.push(JOURNAL_PART.to_string());
     v.push(UNREAD_PART.to_string());
     v
 }
@@ -890,7 +977,7 @@ pub fn settings_json(exe: &Path, home: &Path, session: &str) -> String {
     let (exe_q, home_q) = (shell_quote(&exe.to_string_lossy()), shell_quote(&home.to_string_lossy()));
     let session_start: Vec<_> = context_parts()
         .iter()
-        .map(|p| serde_json::json!({ "type": "command", "command": format!("{exe_q} bot context --home {home_q} --part {p}") }))
+        .map(|p| serde_json::json!({ "type": "command", "command": format!("{exe_q} bot context --home {home_q} --session {} --part {p}", shell_quote(session)) }))
         .collect();
     let state = |s: &str| format!("{exe_q} bot state --home {home_q} --session {} {s}", shell_quote(session));
     let hook = |c: String| serde_json::json!([{ "hooks": [ { "type": "command", "command": c } ] }]);
@@ -1359,7 +1446,7 @@ mod tests {
         let e = &v["hooks"]["SessionStart"][0];
         assert_eq!(e["matcher"], "startup|resume|clear|compact");
         assert_eq!(e["hooks"][0]["type"], "command");
-        assert_eq!(e["hooks"][0]["command"], r"'/app/Mini Terminal/it'\''s' bot context --home '/h/my bot' --part AGENTS.md:1");
+        assert_eq!(e["hooks"][0]["command"], r"'/app/Mini Terminal/it'\''s' bot context --home '/h/my bot' --session 'mt-bot-b-01' --part AGENTS.md:1");
         assert_eq!(e["hooks"].as_array().unwrap().len(), context_parts().len());
         // the whole --settings argument survives one level of shell quoting
         assert!(run_command(&BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default() }, home, exe, Resume::New, "mt-bot-b-01")
@@ -1384,6 +1471,59 @@ mod tests {
     }
 
     #[test]
+    fn journal_hook_shows_recent_lines_across_days_and_marks_own() {
+        let d = tmp("jr");
+        assert_eq!(context_for(&d, JOURNAL_PART, None), ""); // no journal dir
+        std::fs::create_dir_all(d.join("memory/journal")).unwrap();
+        assert_eq!(context_for(&d, JOURNAL_PART, None), ""); // empty
+        std::fs::write(d.join("memory/journal/.gitkeep"), "").unwrap();
+        std::fs::write(d.join("memory/journal/2026-11-28.md"), "- 22:00 [mt-bot-b-01] 開始 夜の作業 / 続き / /w\n- 22:30 [mt-bot-b-01] 完了 夜の作業 / なし / /w\n").unwrap();
+        std::fs::write(d.join("memory/journal/2026-11-29.md"), "- 09:00 [mt-bot-b-02] 開始 朝の作業 / 続き / /w\n").unwrap();
+        let c = context_for(&d, JOURNAL_PART, Some("mt-bot-b-02"));
+        // previous day's lines come along, oldest first, dated; own line marked, not dropped
+        assert!(c.find("2026-11-28 22:00").unwrap() < c.find("2026-11-29 09:00").unwrap());
+        assert!(c.contains("2026-11-29 09:00 [mt-bot-b-02] 開始 朝の作業 / 続き / /w ← このセッション"));
+        assert!(!c.contains("22:30 [mt-bot-b-01] 完了 夜の作業 / なし / /w ←"));
+        assert!(c.contains("持ち主に確認せずに引き継がない"));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn journal_hook_caps_lines_and_keeps_unfinished_sessions() {
+        let d = tmp("jr-cap");
+        std::fs::create_dir_all(d.join("memory/journal")).unwrap();
+        let mut text = String::from("- 08:00 [mt-bot-b-09] 途中 まだ途中の作業 / 続き / /w\n");
+        for i in 0..30 {
+            text.push_str(&format!("- 09:{i:02} [mt-bot-b-01] 完了 作業{i} / なし / /w\n"));
+        }
+        text.push_str(&format!("- 10:00 [mt-bot-b-01] 完了 長い {}\n", "あ".repeat(500)));
+        std::fs::write(d.join("memory/journal/2026-11-29.md"), text).unwrap();
+        let c = context_for(&d, JOURNAL_PART, None);
+        let n = c.lines().filter(|l| l.starts_with("- 2026")).count();
+        assert_eq!(n, JOURNAL_LINES + 1, "10 newest + the unfinished one:\n{c}");
+        assert!(c.contains("まだ途中の作業") && c.contains("作業29") && !c.contains("作業20 "));
+        assert!(c.contains('…') && !c.contains(&"あ".repeat(JOURNAL_LINE_CHARS + 1)));
+        assert!(c.chars().count() < 9_000);
+        // unfinished sessions are capped
+        let many: String = (0..9).map(|i| format!("- 07:0{i} [mt-bot-b-0{i}] 開始 x{i} / y / z\n")).collect::<String>() + &text_lines(20);
+        std::fs::write(d.join("memory/journal/2026-11-29.md"), many).unwrap();
+        let c = context_for(&d, JOURNAL_PART, None);
+        assert_eq!(c.lines().filter(|l| l.starts_with("- 2026")).count(), JOURNAL_LINES + JOURNAL_UNFINISHED);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    fn text_lines(n: usize) -> String {
+        (0..n).map(|i| format!("- 09:{i:02} [mt-bot-b-99] 完了 f{i} / なし / /w\n")).collect()
+    }
+
+    #[test]
+    fn journal_part_is_a_hook_between_memory_and_unread() {
+        let parts = context_parts();
+        assert_eq!(parts[parts.len() - 2..], ["journal".to_string(), "unread".to_string()]);
+        assert_eq!(parts.len(), 9);
+    }
+
+    #[test]
     fn long_files_are_split_across_hooks_without_loss() {
         let d = tmp("ctx-long");
         // 30 lines of 1,000 chars: 3 hooks' worth (9 lines per piece)
@@ -1391,7 +1531,7 @@ mod tests {
         std::fs::write(d.join("MEMORY.md"), lines.join("\n") + "\n").unwrap();
         let mut got = String::new();
         for n in 1..=4 {
-            let part = context_for(&d, &format!("MEMORY.md:{n}"));
+            let part = context_for(&d, &format!("MEMORY.md:{n}"), None);
             assert!(part.chars().count() < 10_000, "part {n} is {}", part.chars().count());
             if n <= 4 && !part.is_empty() {
                 assert!(part.contains(&format!("[{n}/4]")));
@@ -1402,8 +1542,8 @@ mod tests {
             assert!(got.contains(l.as_str()));
         }
         assert!(!got.contains("⚠"));
-        assert_eq!(context_for(&d, "AGENTS.md:1"), "");
-        assert_eq!(context_for(&d, "bogus"), "");
+        assert_eq!(context_for(&d, "AGENTS.md:1", None), "");
+        assert_eq!(context_for(&d, "bogus", None), "");
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -1413,9 +1553,9 @@ mod tests {
         let lines: Vec<String> = (0..50).map(|i| format!("{i:03}{}", "y".repeat(996))).collect();
         std::fs::write(d.join("MEMORY.md"), lines.join("\n")).unwrap();
         for n in 1..=3 {
-            assert!(!context_for(&d, &format!("MEMORY.md:{n}")).contains("⚠"));
+            assert!(!context_for(&d, &format!("MEMORY.md:{n}"), None).contains("⚠"));
         }
-        let last = context_for(&d, "MEMORY.md:4");
+        let last = context_for(&d, "MEMORY.md:4", None);
         assert!(last.contains("⚠") && last.contains(&d.join("MEMORY.md").display().to_string()));
         assert!(last.chars().count() < 10_000);
         std::fs::remove_dir_all(&d).unwrap();
@@ -1626,7 +1766,7 @@ mod tests {
         assert_eq!(v["hooks"]["Notification"][0]["matcher"], "permission_prompt");
         assert_eq!(cmd("Stop"), format!("{base} idle"));
         assert_eq!(cmd("SessionEnd"), format!("{base} idle"));
-        assert!(v["hooks"]["SessionStart"][0]["hooks"][0]["command"].as_str().unwrap().starts_with(r"'/app/it'\''s/minimal-terminal' bot context --home '/h/my bot' --part "));
+        assert!(v["hooks"]["SessionStart"][0]["hooks"][0]["command"].as_str().unwrap().starts_with(r"'/app/it'\''s/minimal-terminal' bot context --home '/h/my bot' --session 'mt-bot-b-01' --part "));
     }
 
     #[test]
