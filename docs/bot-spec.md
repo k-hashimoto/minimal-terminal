@@ -265,6 +265,7 @@ minimal-terminal team delete <name> [--yes]
 ### チームの作成と削除 (サイドバー、段階3)
 
 - **作成**: BOTS ヘッダの `+` (⚙ の左。GROUPS ヘッダの `+` と同じ作法) で、画面上部にチーム名の入力プロンプト (Open file などと同じミニプロンプト) を開く。Enter で作成、Esc で中止。中身は CLI と同じ `team::create` (`team::create_from_input`: 前後の空白を除いて呼ぶだけ)。permission_mode は未設定 (CLI の省略時と同じ)、workdir は bot ごとに `/tmp/minimal-terminal/bots/<random>`。名前の検証エラー (不正文字・長さ・既存チーム/bot) はプロンプト内に赤字で出し、プロンプトは開いたまま (入力すると消える)。成功すると一覧を即更新し、「Team X created」を通知する (外部の変更と同じ stamp 監視でも拾える)。bot が 0 件でも `+` は押せる。
+- **単独 bot の作成** (issue #58): 同じプロンプトで Tab を押すと「チーム」と「単独 bot」を切り替える (ラベルとヒントで現在の種別を表示)。単独 bot では名前を入力して Enter で `bot::create_from_input` (検証後に `bot::create`、workdir は入力せずチーム作成と同じ `/tmp/minimal-terminal/bots/<random>`、`claude:` 欄は未指定) を呼ぶ。作成後は一覧を即更新し「Bot X created」を通知、`ROLE.md` をエディタペインで開く (CLI の `bot create` と同じ)。起動はしない。検証エラーはプロンプト内に赤字で出し、開いたまま。
 - **削除**: チーム見出しにホバーで出る `×` を押すと見出しが「削除? <チーム名> ✓ ✗」に変わり、下に「<lead> と <worker> も削除します (workdir は消えません)」と出す。`✓` で `team::delete` (CLI の `team delete` と同じ関数。所属 bot の home と `teams/<name>.yaml` だけを消し、macOS は Trash へ移動) を実行し、結果を通知する。
 - **開いているセッション**: 「削除」節の bot 削除と同じ方針で、ペインは閉じない (実行中の bot があれば確認文に「実行中のペインは閉じません」と出す)。サイドバーの紐づけ・セッション一覧の開閉は外す。
 - 範囲外: 作業 bot の追加 (1体固定)、チーム名の変更。

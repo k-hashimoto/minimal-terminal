@@ -118,6 +118,24 @@ pub fn create_with(root: &Path, name: &str, workdir: &Path, claude: ClaudeOpts) 
     Ok(home)
 }
 
+/// Sidebar "new bot": make a standalone bot named by `input`, with its own workdir `<workdir_base>/<random>`
+/// (same place as team bots). Nothing is left behind on failure.
+pub fn create_from_input(root: &Path, input: &str, workdir_base: &Path) -> Result<PathBuf, String> {
+    let name = input.trim();
+    if name.is_empty() {
+        return Err("Enter a bot name".into());
+    }
+    validate_name(name)?;
+    if root.join(name).exists() {
+        return Err(format!("bot `{name}` already exists"));
+    }
+    let workdir = workdir_base.join(random_suffix());
+    std::fs::create_dir_all(&workdir).map_err(|e| format!("cannot create {}: {e}", workdir.display()))?;
+    create(root, name, &workdir).inspect_err(|_| {
+        let _ = std::fs::remove_dir(&workdir);
+    })
+}
+
 /// Marker in the bots root: sample bots were seeded once; never seed again (even if the user deleted them).
 pub const SAMPLES_MARKER: &str = ".samples-seeded";
 
@@ -1190,6 +1208,22 @@ mod tests {
         assert_eq!(pick_normal_group(&[true, true], 0, None), None);
     }
     use super::*;
+
+    #[test]
+    fn create_from_input_makes_bot_with_own_workdir_and_keeps_errors_clean() {
+        let d = tmp("from-input");
+        let (root, base) = (d.join("bots"), d.join("wd"));
+        assert!(create_from_input(&root, "  ", &base).is_err());
+        assert!(create_from_input(&root, "bad name!", &base).is_err());
+        assert!(!base.exists(), "no workdir for an invalid name");
+        let home = create_from_input(&root, " solo ", &base).unwrap();
+        assert_eq!(home, root.join("solo"));
+        assert!(home.join("ROLE.md").exists());
+        let cfg = std::fs::read_to_string(home.join("bot.yaml")).unwrap();
+        assert!(cfg.contains(base.to_str().unwrap()));
+        assert!(create_from_input(&root, "solo", &base).unwrap_err().contains("already exists"));
+        assert_eq!(std::fs::read_dir(&base).unwrap().count(), 1);
+    }
 
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("mt-bot-{}-{name}", std::process::id()));

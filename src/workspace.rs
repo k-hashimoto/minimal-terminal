@@ -384,6 +384,8 @@ enum PromptKind {
     SaveAs { pane: EntityId, then: Option<Closing> },
     /// Name of the team to create (BOTS "＋"): a lead bot and a worker bot.
     NewTeam,
+    /// Name of a standalone bot to create (BOTS "＋", switched from `NewTeam` with Tab).
+    NewBot,
 }
 
 /// The in-window mini prompt (path input). IME composition text lives in `rename_marked`.
@@ -1556,6 +1558,31 @@ impl Workspace {
         cx.notify();
     }
 
+    /// BOTS "＋" (bot mode): create a standalone bot (same `bot::create_with` as `bot create`), then open its ROLE.md.
+    /// A bad name stays in the prompt as an error. The bot is not started.
+    fn commit_new_bot(&mut self, mut p: PromptState, window: &mut Window, cx: &mut Context<Self>) {
+        let made = crate::bot::default_root().ok_or_else(|| "$HOME is not set".to_string()).and_then(|r| {
+            crate::bot::create_from_input(&r, &p.input.text(), std::path::Path::new(crate::bot::SAMPLE_WORKDIR_BASE))
+        });
+        match made {
+            Ok(home) => {
+                self.refresh_bots();
+                let name = home.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let role = home.join("ROLE.md");
+                match editor::load(Some(&role)) {
+                    Ok(buf) => self.open_loaded(buf, Some(role), OpenTarget::Tab, window, cx),
+                    Err(_) => self.focus_active(window, cx),
+                }
+                self.set_notice(format!("Bot {name} created (write its role in ROLE.md)"), cx);
+            }
+            Err(e) => {
+                p.error = Some(e);
+                self.prompt = Some(p);
+            }
+        }
+        cx.notify();
+    }
+
     /// Delete a team: its bot homes and the team file (workdirs untouched). Open panes are left running, as in `delete_bot`.
     fn delete_team(&mut self, name: &str, cx: &mut Context<Self>) {
         self.team_delete_ask = None;
@@ -1577,12 +1604,14 @@ impl Workspace {
     fn commit_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(mut p) = self.prompt.take() else { return };
         self.rename_marked = None;
-        if matches!(p.kind, PromptKind::NewTeam) {
-            return self.commit_new_team(p, window, cx);
+        match p.kind {
+            PromptKind::NewTeam => return self.commit_new_team(p, window, cx),
+            PromptKind::NewBot => return self.commit_new_bot(p, window, cx),
+            _ => {}
         }
         let path = prompt::resolve_input_path(&p.input.text(), &prompt::default_base());
         match &p.kind {
-            PromptKind::NewTeam => {}
+            PromptKind::NewTeam | PromptKind::NewBot => {}
             PromptKind::Open(target) => {
                 let target = *target;
                 if let Some((path, size)) = path.as_ref().and_then(|f| Some((f.clone(), self.large_size(f)?))) {
@@ -1887,6 +1916,9 @@ impl Workspace {
         let Some(p) = self.prompt.as_mut() else { return };
         match ks.key.as_str() {
             "enter" => return self.commit_prompt_key(window, cx),
+            "tab" if matches!(p.kind, PromptKind::NewTeam | PromptKind::NewBot) => {
+                p.kind = if matches!(p.kind, PromptKind::NewTeam) { PromptKind::NewBot } else { PromptKind::NewTeam };
+            }
             "escape" => {
                 self.cancel_prompt(window, cx);
                 return cx.stop_propagation();
@@ -1955,7 +1987,11 @@ impl Workspace {
                 ),
                 PromptKind::NewTeam => (
                     "New team (lead bot `<name>-lead` + worker bot `<name>-w1`)".to_string(),
-                    "Enter: 作成  ·  Esc: 中止".to_string(),
+                    "Enter: 作成  ·  Tab: 単独 bot に切替  ·  Esc: 中止".to_string(),
+                ),
+                PromptKind::NewBot => (
+                    "New bot (standalone; ROLE.md opens after creating)".to_string(),
+                    "Enter: 作成  ·  Tab: チームに切替  ·  Esc: 中止".to_string(),
                 ),
                 PromptKind::SaveAs { .. } => (
                     format!("Save as (relative paths: {})", prompt::default_base().display()),
