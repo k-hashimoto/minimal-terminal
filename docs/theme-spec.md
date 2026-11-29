@@ -49,7 +49,7 @@ font:
 - 値が不正な項目: 項目単位で既定 + 警告。未知キー: 警告のみ。
 
 ## リロードと反映
-mtime ポーリング (500ms) / Reload Config (Cmd+Shift+R) が config.yaml と使用中のテーマファイルを監視する。テーマファイルの変更・`theme:` の指定変更の両方を検知する。Cmd+, が開くのは従来どおり config.yaml。
+mtime ポーリング (500ms) / Reload Config (Cmd+Shift+R) が config.yaml と使用中のテーマファイルを監視する。テーマファイルの変更・`theme:` の指定変更の両方を検知する。Cmd+, が開くのは従来どおり config.yaml (内蔵エディタ)。
 
 | 項目 | テーマ切替/リロード時 |
 |---|---|

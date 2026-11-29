@@ -680,13 +680,11 @@ impl Workspace {
         }
     }
 
-    /// Open the config YAML in TextEdit (saving triggers the auto-reload).
-    fn open_config(&mut self, cx: &mut Context<Self>) {
-        let res = config::path_for_editing().and_then(|p| {
-            config::open_in_text_editor(&p).map(|()| p)
-        });
-        match res {
-            Ok(p) => self.set_notice(format!("Opened {} (saving reloads it)", p.display()), cx),
+    /// Open the config YAML in the built-in editor (an already open tab is just revealed). Saving
+    /// there changes the file's mtime, which `watch_config` picks up and reloads.
+    fn open_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match config::path_for_editing() {
+            Ok(p) => self.tree_open(p, window, cx),
             Err(e) => {
                 eprintln!("minimal-terminal: open config failed: {e}");
                 self.set_notice(format!("Cannot open config: {e}"), cx);
@@ -4080,7 +4078,7 @@ impl Render for Workspace {
                 .on_action(cx.listener(|this, _: &NextGroup, w, cx| this.cycle_group(1, w, cx)))
                 .on_action(cx.listener(|this, _: &PrevGroup, w, cx| this.cycle_group(-1, w, cx)))
                 .on_action(cx.listener(|this, _: &NewTab, w, cx| this.new_tab(w, cx)))
-                .on_action(cx.listener(|this, _: &OpenConfig, _, cx| this.open_config(cx)))
+                .on_action(cx.listener(|this, _: &OpenConfig, w, cx| this.open_config(w, cx)))
                 .on_action(cx.listener(|this, _: &InstallClaudeSkill, w, cx| this.run_skill_installer(true, w, cx)))
                 .on_action(cx.listener(|this, _: &ReloadConfig, w, cx| this.reload_config(w, cx)))
                 .on_action(cx.listener(|this, _: &ClosePane, w, cx| {

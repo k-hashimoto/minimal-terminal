@@ -41,7 +41,7 @@ theme: dark.yaml    # themes/ → themes/builtin/ → 組み込みの順に探�
 
 | 操作 | 内容 |
 |---|---|
-| `Cmd+,` (メニュー「Settings…」) | `config.yaml` を TextEdit で開く。既定パスで無ければ生成してから開く |
+| `Cmd+,` (メニュー「Settings…」) | `config.yaml` を内蔵エディタで開く (開いていればそのタブへ移動、保存で自動リロード)。既定パスで無ければ生成してから開く |
 | `Cmd+Shift+R` (メニュー「Reload Config」) | 設定を手動でリロード |
 | 自動リロード | `config.yaml` と使用中のテーマファイルを約 0.5 秒間隔で監視し、保存すると自動反映 |
 

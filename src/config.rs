@@ -425,27 +425,6 @@ pub fn path_for_editing() -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// Open `path` in TextEdit (`open -a TextEdit`), falling back to `open -t`.
-pub fn open_in_text_editor(path: &std::path::Path) -> Result<(), String> {
-    use std::process::Command;
-    let run = |args: &[&str]| -> Result<(), String> {
-        let out = Command::new("open")
-            .args(args)
-            .arg(path)
-            .output()
-            .map_err(|e| format!("failed to run open: {e}"))?;
-        if out.status.success() {
-            Ok(())
-        } else {
-            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
-        }
-    };
-    run(&["-a", "TextEdit"]).or_else(|e1| {
-        eprintln!("minimal-terminal: open -a TextEdit failed ({e1}); trying open -t");
-        run(&["-t"])
-    })
-}
-
 pub struct ReloadOutcome {
     /// Warnings (invalid items etc.) printed to stderr during this reload.
     pub warnings: usize,

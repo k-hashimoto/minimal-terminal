@@ -9,7 +9,7 @@ macOS 前提です (`Cmd` = ⌘、`Ctrl` = ⌃、`Opt` = ⌥)。表のキーは�
 | キー | 動作 | アクション名 |
 |---|---|---|
 | `Cmd+Q` | 終了 (未保存のエディタは確認) | `quit` |
-| `Cmd+,` | 設定ファイル (config.yaml) を TextEdit で開く | `open_config` |
+| `Cmd+,` | 設定ファイル (config.yaml) を内蔵エディタで開く (既に開いていればそのタブへ移動。保存すると自動リロード) | `open_config` |
 | `Cmd+Shift+R` | 設定をリロード (キーバインドも再適用) | `reload_config` |
 | (なし) | メニュー「Install Claude Code Skill…」: スキルのインストーラを新しいタブで実行 ([claude-skill.md](claude-skill.md)) | `install_claude_skill` |
 | `Cmd+Shift+/` | ショートカット一覧を開く | `show_shortcuts` |
