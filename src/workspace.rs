@@ -128,7 +128,7 @@ actions!(
         NextPane, ToggleSidebar, NewGroup, NextGroup, PrevGroup, NewEditorTab, SplitEditorRight,
         SplitEditorDown, ToggleFileTree, RevealInTree, PrevPane, ShowShortcuts, HideApp,
         MinimizeWindow, ToggleFullscreen, SelectTab1, SelectTab2, SelectTab3, SelectTab4,
-        SelectTab5, SelectTab6, SelectTab7, SelectTab8, SelectTab9
+        SelectTab5, SelectTab6, SelectTab7, SelectTab8, SelectTab9, PromptTab
     ]
 );
 
@@ -1909,6 +1909,18 @@ impl Workspace {
         self.drop_confirm();
         self.focus_active(window, cx);
         cx.notify();
+    }
+
+    /// Tab in the BOTS "＋" prompt: switch between creating a team and a standalone bot.
+    /// Returns false when the open prompt is not one of those two.
+    fn toggle_new_prompt_kind(&mut self) -> bool {
+        let Some(p) = self.prompt.as_mut() else { return false };
+        p.kind = match p.kind {
+            PromptKind::NewTeam => PromptKind::NewBot,
+            PromptKind::NewBot => PromptKind::NewTeam,
+            _ => return false,
+        };
+        true
     }
 
     fn on_prompt_key(&mut self, ks: &gpui_kit::Keystroke, window: &mut Window, cx: &mut Context<Self>) {
@@ -3988,9 +4000,18 @@ impl Render for Workspace {
 
         div()
             .id("workspace")
-            .key_context("Workspace")
+            // "Prompt" lets a fixed `tab` binding (keymap.rs) beat gpui-base Root's focus-move
+            // binding, which would otherwise swallow Tab before `on_key_down` sees it.
+            .key_context(if self.prompt.is_some() { "Workspace Prompt" } else { "Workspace" })
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
+            .on_action(cx.listener(|this, _: &PromptTab, _, cx| {
+                if this.toggle_new_prompt_kind() {
+                    cx.notify();
+                } else {
+                    cx.propagate();
+                }
+            }))
             .when(!modal, |d| d
                 .on_action(cx.listener(|this, _: &Quit, w, cx| this.request_close(Closing::Quit, w, cx)))
                 .on_action(cx.listener(|this, _: &NewEditorTab, w, cx| this.open_editor(OpenTarget::Tab, w, cx)))

@@ -422,7 +422,8 @@ fn build(cx: &App, kb: &Keybindings) -> Vec<KeyBinding> {
     // Fixed bindings: gpui-base's `Root` binds tab/shift-tab to focus movement and cmd-c to
     // its own Copy, which would swallow the keys before the panes see them. The deeper
     // "Terminal"/"Editor" contexts win, so these stay bound to the panes (not configurable).
-    let fixed: [(&str, Box<dyn Action>, &str); 4] = [
+    let fixed: [(&str, Box<dyn Action>, &str); 5] = [
+        ("tab", Box::new(w::PromptTab), "Prompt"),
         ("tab", Box::new(terminal::SendTab), "Terminal"),
         ("shift-tab", Box::new(terminal::SendBackTab), "Terminal"),
         ("tab", Box::new(editor::EditTab), "Editor"),
@@ -523,6 +524,14 @@ mod tests {
 
     fn yaml(s: &str) -> Value {
         serde_yaml_ng::from_str(s).unwrap()
+    }
+
+    /// Root (gpui-base) binds `tab` in its own context; the BOTS prompt needs Tab to reach
+    /// the workspace, so a fixed `tab` binding must exist for the deeper "Prompt" context.
+    #[test]
+    fn prompt_tab_has_fixed_binding() {
+        let src = include_str!("keymap.rs");
+        assert!(src.contains(r#"("tab", Box::new(w::PromptTab), "Prompt")"#));
     }
 
     #[test]
