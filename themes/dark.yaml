@@ -199,6 +199,7 @@ theme:
     selection: "#37373d"       # background of the selected row
     active_file: "#e5c07b"     # file shown in the active editor
     muted: "#858585"           # icons, root path, "...and N more"
+  attention: "#e3b341"       # sidebar name of a group / bot whose Claude Code waits for a permission
 
 # --- startup --- (applied at launch only; changes need a restart. See docs/startup-spec.md)
 # Default layout: group "標準" (a terminal in ~, selected at launch) and group "設定" (left: a terminal in

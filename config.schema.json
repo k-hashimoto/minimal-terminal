@@ -88,6 +88,18 @@
                       "type": "null"
                     }
                   ]
+                },
+                "attention": {
+                  "description": "Sidebar name colour of a group (or BOTS row) whose Claude Code is waiting for a permission prompt (unset => amber derived from the background).",
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^#[0-9a-fA-F]{6}$",
+                  "examples": [
+                    "#1e1e1e"
+                  ],
+                  "default": "#e3b341"
                 }
               },
               "additionalProperties": false
@@ -1691,7 +1703,7 @@
           "default": true
         },
         "show_bot_activity": {
-          "description": "Show which bots are busy in the BOTS section: a pulsing green dot while a bot's claude is working, a\nsteady amber dot while it waits for a permission prompt, nothing while idle. A bot with several open\nsessions shows the busiest one, and each session row shows its own. Needs the activity hooks that `bot run`\npasses to claude, so sessions that were already open before this version show nothing until reopened.\nThe pulse is static when the OS \"Reduce motion\" setting is on.",
+          "description": "Show which bots are busy in the BOTS section: a pulsing green dot while a bot's claude is working, a\nsteady amber dot (and the bot's name in `theme.attention`) while it waits for a permission prompt, nothing while idle. A bot with several open\nsessions shows the busiest one, and each session row shows its own. Needs the activity hooks that `bot run`\npasses to claude, so sessions that were already open before this version show nothing until reopened.\nThe pulse is static when the OS \"Reduce motion\" setting is on.",
           "type": [
             "boolean",
             "null"

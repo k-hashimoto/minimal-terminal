@@ -83,6 +83,8 @@ pub struct ThemeConfig {
     pub ansi: [u32; 16],
     pub editor: EditorColors,
     pub filetree: FiletreeColors,
+    /// Sidebar name colour of a group / bot whose Claude Code waits for a permission (`theme.attention`).
+    pub attention: u32,
 }
 
 /// Colors of the sidebar file tree (`theme.filetree`).
@@ -309,6 +311,7 @@ fn blank() -> Config {
             ansi: [0; 16],
             editor: derive_editor_colors(0, 0),
             filetree: derive_filetree_colors(0, 0),
+            attention: derive_attention_color(0, 0),
         },
         theme_source: None,
         theme_dirs: Vec::new(),
@@ -1288,7 +1291,7 @@ fn load_theme_layer(spec: &str, dir: Option<&std::path::Path>, theme_dirs: &[Pat
 }
 
 fn read_theme(m: &Mapping, sec: &str, out: &mut ThemeConfig) {
-    check_keys(m, &format!("{sec}."), &["mode", "foreground", "background", "ansi", "editor", "filetree"]);
+    check_keys(m, &format!("{sec}."), &["mode", "foreground", "background", "ansi", "editor", "filetree", "attention"]);
     if let Some(s) = field::<String>(m, sec, "mode") {
         match s.as_str() {
             "dark" => out.mode = ThemeModeSetting::Dark,
@@ -1307,6 +1310,13 @@ fn read_theme(m: &Mapping, sec: &str, out: &mut ThemeConfig) {
     }
     read_editor_colors(m, sec, out);
     read_filetree_colors(m, sec, out);
+    match color_field(m, sec, "attention") {
+        Some(c) => out.attention = c,
+        None if ["foreground", "background"].iter().any(|k| m.get(*k).is_some_and(|v| !v.is_null())) => {
+            out.attention = derive_attention_color(out.foreground, out.background)
+        }
+        None => {}
+    }
     match m.get("ansi") {
         None | Some(Value::Null) => {}
         Some(Value::Mapping(am)) => {
@@ -1424,6 +1434,12 @@ fn read_filetree_colors(m: &Mapping, sec: &str, out: &mut ThemeConfig) {
     pick("selection", &mut out.filetree.selection, d.selection);
     pick("active_file", &mut out.filetree.active_file, d.active_file);
     pick("muted", &mut out.filetree.muted, d.muted);
+}
+
+/// Attention colour (amber) derived from the background's lightness.
+pub fn derive_attention_color(_fg: u32, bg: u32) -> u32 {
+    let light = (((bg >> 16) & 0xff) * 299 + ((bg >> 8) & 0xff) * 587 + (bg & 0xff) * 114) > 128_000;
+    if light { 0x9a6700 } else { 0xe3b341 }
 }
 
 /// File tree colors derived from the terminal's foreground/background.
@@ -1607,7 +1623,7 @@ mod tests {
                 ("font", &["family", "fallback", "size", "line_height"]),
                 ("window", &["columns", "rows", "opacity", "blur"]),
                 ("terminal", &["working_directory", "scrollback", "env"]),
-                ("theme", &["mode", "foreground", "background", "ansi"]),
+                ("theme", &["mode", "foreground", "background", "ansi", "attention"]),
             ] {
                 let s = m.get(sec).and_then(|s| s.as_mapping()).unwrap_or_else(|| panic!("{name}: {sec}"));
                 for k in keys {

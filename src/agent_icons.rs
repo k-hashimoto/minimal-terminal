@@ -278,6 +278,22 @@ pub fn pick<'a>(rules: &'a [IconRule], panes: &[Vec<ProcInfo>]) -> Option<&'a Ic
     panes.iter().find_map(|procs| first_match(rules, procs))
 }
 
+/// Whether the bottom of a Claude Code screen shows a permission / approval prompt: a numbered menu whose
+/// first choice is "Yes" and which also offers a "No" (`1. Yes` ... `3. No, and tell Claude ...`). Plain
+/// numbered lists in output do not match because both choices must be there, as menu items, in order.
+pub fn claude_asks_permission(lines: &[String]) -> bool {
+    // `❯ 1. Yes`, `  2. Yes, allow ...`, `3. No, ...`: optional cursor glyph, number, dot, text.
+    let item = |l: &str| -> Option<(u32, String)> {
+        let t = l.trim_start().trim_start_matches(['❯', '>', '›']).trim_start();
+        let (num, rest) = t.split_once(". ")?;
+        Some((num.parse().ok().filter(|n| (1..=9).contains(n))?, rest.to_string()))
+    };
+    let items: Vec<(u32, String)> = lines.iter().filter_map(|l| item(l)).collect();
+    let yes = items.iter().position(|(n, t)| *n == 1 && t.starts_with("Yes"));
+    let no = items.iter().rposition(|(n, t)| *n >= 2 && (t == "No" || t.starts_with("No,") || t.starts_with("No ")));
+    matches!((yes, no), (Some(y), Some(n)) if y < n)
+}
+
 // --- process probing ------------------------------------------------------
 
 /// A terminal pane's PTY, probed for its foreground process group. Shared with the
@@ -420,6 +436,19 @@ impl gpui_kit::AssetSource for IconAssets {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn permission_prompt_detection() {
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let bash = v(&[" Bash command", "   rm -rf x", " Do you want to proceed?", " ❯ 1. Yes", "   2. Yes, and don't ask again for rm commands", "   3. No, and tell Claude what to do differently (esc)"]);
+        assert!(super::claude_asks_permission(&bash));
+        assert!(super::claude_asks_permission(&v(&["  1. Yes", "  2. No"])));
+        // idle prompt / ordinary lists
+        assert!(!super::claude_asks_permission(&v(&["❯ ", "  ? for shortcuts"])));
+        assert!(!super::claude_asks_permission(&v(&["1. Yes we can", "2. Maybe", "3. Later"])));
+        assert!(!super::claude_asks_permission(&v(&["1. No", "2. Yes"])));
+        assert!(!super::claude_asks_permission(&[]));
+    }
+
     use super::*;
     use gpui_kit::AssetSource as _;
 
