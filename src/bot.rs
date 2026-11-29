@@ -1094,6 +1094,17 @@ fn parse_state(text: &str, now: u64) -> Option<Activity> {
     }
 }
 
+/// The hooks have no event for "the user answered No at the permission prompt" (claude then just waits for the
+/// next input; no PostToolUse / Stop fires), so a `waiting` state can outlive its prompt. Trust it only while the
+/// prompt is still on the pane's screen; once the prompt is gone it is not waiting any more (and not working
+/// either: a Yes would have written `working` through PostToolUse).
+pub fn confirm_waiting(state: Option<Activity>, prompt_on_screen: bool) -> Option<Activity> {
+    match state {
+        Some(Activity::Waiting) if !prompt_on_screen => None,
+        s => s,
+    }
+}
+
 /// One bot's row state from its sessions: any waiting beats any working (it needs the user), else working, else none.
 /// Pass only sessions whose pane is still open: the state of a closed pane (claude killed without a Stop) is ignored.
 pub fn aggregate(sessions: impl IntoIterator<Item = Option<Activity>>) -> Option<Activity> {
@@ -1281,6 +1292,11 @@ impl<T: Copy + PartialEq> PaneTracker<T> {
     /// Names of the bot's open sessions (panes for which `alive` holds), oldest first.
     pub fn open_names(&self, bot: &str, alive: impl Fn(T) -> bool) -> Vec<String> {
         self.panes.get(bot).map(|v| v.iter().filter(|(_, id)| alive(*id)).map(|(n, _)| n.clone()).collect()).unwrap_or_default()
+    }
+
+    /// The bot's open sessions with their panes (panes for which `alive` holds), oldest first.
+    pub fn open(&self, bot: &str, alive: impl Fn(T) -> bool) -> Vec<(String, T)> {
+        self.panes.get(bot).map(|v| v.iter().filter(|(_, id)| alive(*id)).cloned().collect()).unwrap_or_default()
     }
 
     /// The pane running session `name`, if open. It becomes the most recent.
@@ -1931,6 +1947,15 @@ mod tests {
         assert!(write_state(&home, "../x", "idle", t).is_err());
         assert!(write_state(&home, ".hidden", "idle", t).is_err());
         std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn waiting_needs_the_prompt_on_screen() {
+        use Activity::*;
+        assert_eq!(confirm_waiting(Some(Waiting), true), Some(Waiting));
+        assert_eq!(confirm_waiting(Some(Waiting), false), None);
+        assert_eq!(confirm_waiting(Some(Working), false), Some(Working));
+        assert_eq!(confirm_waiting(None, true), None);
     }
 
     #[test]

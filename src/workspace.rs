@@ -2218,7 +2218,7 @@ impl Workspace {
             self.refresh_bots();
             cx.notify();
         }
-        if self.refresh_bot_activity() {
+        if self.refresh_bot_activity(cx) {
             cx.notify();
         }
         if self.refresh_attention(cx) {
@@ -2266,15 +2266,25 @@ impl Workspace {
 
     /// Re-read the activity state files of the bots' open sessions (a handful of tiny files, only for panes this
     /// app launched, so a closed pane's leftover `working` is never looked at). True when something changed.
-    fn refresh_bot_activity(&mut self) -> bool {
+    fn refresh_bot_activity(&mut self, cx: &App) -> bool {
         let mut now_map = std::collections::HashMap::new();
         if config::get().ui.show_bots && config::get().ui.show_bot_activity {
             if let Some(root) = crate::bot::default_root() {
-                let live: std::collections::HashSet<EntityId> = self.all_panes().iter().map(|p| p.id()).collect();
+                let panes = self.all_panes();
+                let live: std::collections::HashSet<EntityId> = panes.iter().map(|p| p.id()).collect();
                 let now = crate::bot::unix_secs();
                 for (name, _, _) in &self.bots {
-                    for session in self.bot_panes.open_names(name, |id| live.contains(&id)) {
-                        if let Some(a) = crate::bot::read_state(&root.join(name), &session, now) {
+                    for (session, id) in self.bot_panes.open(name, |id| live.contains(&id)) {
+                        let mut a = crate::bot::read_state(&root.join(name), &session, now);
+                        if a == Some(crate::bot::Activity::Waiting) {
+                            // A No / Esc at the prompt leaves `waiting` behind: require the prompt on screen.
+                            let on_screen = panes.iter().any(|p| match p {
+                                Pane::Term(t) if p.id() == id => crate::agent_icons::claude_asks_permission(&t.read(cx).screen_tail(14)),
+                                _ => false,
+                            });
+                            a = crate::bot::confirm_waiting(a, on_screen);
+                        }
+                        if let Some(a) = a {
                             now_map.insert((name.clone(), session), a);
                         }
                     }
