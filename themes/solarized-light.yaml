@@ -130,6 +130,7 @@ keybindings:
   next_pane: "cmd-]"
   prev_pane: "cmd-["
   toggle_minimize_pane: "cmd-shift-m"
+  toggle_maximize_pane: "cmd-shift-enter"
   # -- sidebar / groups --
   toggle_sidebar: "ctrl-cmd-s"
   toggle_file_tree: "cmd-shift-b"

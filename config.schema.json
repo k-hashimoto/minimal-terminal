@@ -719,6 +719,24 @@
           ],
           "default": "cmd-shift-m"
         },
+        "toggle_maximize_pane": {
+          "description": "Maximize / Restore Pane (global scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "cmd-shift-enter"
+        },
         "toggle_sidebar": {
           "description": "Toggle Sidebar (global scope).",
           "anyOf": [

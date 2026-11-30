@@ -107,6 +107,7 @@ defs! {
     "next_pane", Global, "Next Pane", w::NextPane;
     "prev_pane", Global, "Previous Pane", w::PrevPane;
     "toggle_minimize_pane", Global, "Minimize / Restore Pane", w::ToggleMinimizePane;
+    "toggle_maximize_pane", Global, "Maximize / Restore Pane", w::ToggleMaximizePane;
     "toggle_sidebar", Global, "Toggle Sidebar", w::ToggleSidebar;
     "toggle_file_tree", Global, "Toggle File Tree", w::ToggleFileTree;
     "reveal_in_tree", Global, "Reveal Active File in Tree", w::RevealInTree;
@@ -481,7 +482,7 @@ fn set_menus(cx: &mut App) {
             "Terminal",
             &[
                 "open_config", "reload_config", "install_claude_skill", "show_shortcuts", "-", "new_tab", "close_pane", "split_right",
-                "split_down", "next_tab", "prev_tab", "next_pane", "prev_pane", "toggle_minimize_pane", "terminal_copy", "terminal_paste",
+                "split_down", "next_tab", "prev_tab", "next_pane", "prev_pane", "toggle_minimize_pane", "toggle_maximize_pane", "terminal_copy", "terminal_paste",
                 "terminal_clear", "-", "toggle_sidebar", "toggle_file_tree", "reveal_in_tree", "new_group",
                 "next_group", "prev_group", "-", "hide_app", "minimize_window", "toggle_fullscreen", "quit",
             ],
