@@ -111,6 +111,50 @@ enum Unit {
     Line,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Axis {
+    V,
+    H,
+}
+
+/// Scrollbar thickness (px) and the shortest thumb.
+const SB_W: f32 = 8.0;
+const SB_MIN: f32 = 24.0;
+/// Columns of empty space allowed after the longest line.
+const H_MARGIN: usize = 2;
+
+/// Largest first-visible line. Without wrapping the last line may sit at the bottom
+/// edge but not scroll past it; with wrapping rows != lines, so any line may be first.
+fn max_top(lines: usize, rows: usize, wrap: bool) -> usize {
+    if wrap { lines.saturating_sub(1) } else { lines.saturating_sub(rows) }
+}
+
+/// Largest first-visible column: the longest line plus a small margin ends at the right edge.
+fn max_left(widest: usize, cols: usize) -> usize {
+    (widest + H_MARGIN).saturating_sub(cols)
+}
+
+/// Scrollbar thumb `(offset, length)` inside a track of `track` px, or `None` when
+/// nothing scrolls. `max` = largest scroll position, `visible` = size of the window.
+fn thumb(max: usize, visible: usize, pos: usize, track: f32, min: f32) -> Option<(f32, f32)> {
+    if max == 0 || track <= 0.0 {
+        return None;
+    }
+    let total = (max + visible) as f32;
+    let len = (track * visible as f32 / total).clamp(min.min(track), track);
+    let off = (track - len) * pos.min(max) as f32 / max as f32;
+    Some((off, len))
+}
+
+/// Inverse of `thumb`: scroll position for a thumb whose top edge is at `off` px.
+fn pos_from_thumb(max: usize, track: f32, len: f32, off: f32) -> usize {
+    let room = track - len;
+    if room <= 0.0 {
+        return 0;
+    }
+    ((off / room).clamp(0.0, 1.0) * max as f32).round() as usize
+}
+
 struct Drag {
     unit: Unit,
     base: Range<usize>,
@@ -129,6 +173,10 @@ pub struct EditorPane {
     left: usize,
     wheel: (f32, f32),
     drag: Option<Drag>,
+    /// Scrollbar thumb being dragged: axis and the grab offset inside the thumb (px).
+    sb_drag: Option<(Axis, f32)>,
+    /// Widest line (display columns) of the buffer, cached per buffer revision.
+    widest: std::cell::Cell<(u64, usize)>,
     /// IME composition text, drawn at the cursor.
     marked: Option<String>,
     marked_sel: Range<usize>,
@@ -170,6 +218,8 @@ impl EditorPane {
             left: 0,
             wheel: (0.0, 0.0),
             drag: None,
+            sb_drag: None,
+            widest: std::cell::Cell::new((u64::MAX, 0)),
             marked: None,
             marked_sel: 0..0,
             search: SearchModel::default(),
@@ -612,6 +662,80 @@ impl EditorPane {
         }
     }
 
+    fn widest_cols(&self) -> usize {
+        let rev = self.buf.revision();
+        let (r, w) = self.widest.get();
+        if r == rev {
+            return w;
+        }
+        let tab = self.tab();
+        let w = (0..self.buf.line_count()).map(|l| col_of(&self.buf.line_text(l), usize::MAX, tab)).max().unwrap_or(0);
+        self.widest.set((rev, w));
+        w
+    }
+
+    fn max_top(&self) -> usize {
+        max_top(self.buf.line_count(), self.rows(), self.wrap())
+    }
+
+    fn max_left(&self) -> usize {
+        if self.wrap() { 0 } else { max_left(self.widest_cols(), self.text_cols()) }
+    }
+
+    fn clamp_scroll(&mut self) {
+        self.top = self.top.min(self.max_top());
+        self.left = self.left.min(self.max_left());
+    }
+
+    /// Track rectangles `(x, y, w, h)` in pane coordinates for the vertical / horizontal bars.
+    fn tracks(&self) -> ((f32, f32, f32, f32), (f32, f32, f32, f32)) {
+        let (w, th, by) = (f32::from(self.view.width), f32::from(self.text_h()), f32::from(self.banner_h()));
+        let x0 = f32::from(self.text_x0());
+        let v_on = self.max_top() > 0;
+        let v = (w - SB_W, by, SB_W, th);
+        let h = (x0, by + th - SB_W, w - x0 - if v_on { SB_W } else { 0.0 }, SB_W);
+        (v, h)
+    }
+
+    /// Thumb `(offset, length)` of an axis, in px along its track.
+    fn thumb_of(&self, axis: Axis) -> Option<(f32, f32)> {
+        let (v, h) = self.tracks();
+        match axis {
+            Axis::V => thumb(self.max_top(), self.rows(), self.top, v.3, SB_MIN),
+            Axis::H => thumb(self.max_left(), self.text_cols(), self.left, h.2, SB_MIN),
+        }
+    }
+
+    fn set_scroll_from_thumb(&mut self, axis: Axis, thumb_off: f32) {
+        let (v, h) = self.tracks();
+        match (axis, self.thumb_of(axis)) {
+            (Axis::V, Some((_, len))) => self.top = pos_from_thumb(self.max_top(), v.3, len, thumb_off),
+            (Axis::H, Some((_, len))) => self.left = pos_from_thumb(self.max_left(), h.2, len, thumb_off),
+            _ => {}
+        }
+    }
+
+    /// A press on a scrollbar: start dragging (jumping the thumb there if the press was on the track).
+    fn scrollbar_press(&mut self, pos: gpui_kit::Point<Pixels>) -> bool {
+        let (px_, py) = (f32::from(pos.x - self.origin.x), f32::from(pos.y - self.origin.y));
+        let (v, h) = self.tracks();
+        let inside = |r: (f32, f32, f32, f32)| px_ >= r.0 && px_ < r.0 + r.2 && py >= r.1 && py < r.1 + r.3;
+        let axis = if self.thumb_of(Axis::V).is_some() && inside(v) {
+            Axis::V
+        } else if self.thumb_of(Axis::H).is_some() && !self.wrap() && inside(h) {
+            Axis::H
+        } else {
+            return false;
+        };
+        let (along, origin) = if axis == Axis::V { (py, v.1) } else { (px_, h.0) };
+        let (off, len) = self.thumb_of(axis).unwrap();
+        let rel = along - origin;
+        let grab = if rel >= off && rel <= off + len { rel - off } else { len / 2.0 };
+        self.sb_drag = Some((axis, grab));
+        self.set_scroll_from_thumb(axis, rel - grab);
+        true
+    }
+
     // --- mouse ---------------------------------------------------------------
 
     /// Document position under a window point (clamped to the text).
@@ -641,6 +765,10 @@ impl EditorPane {
     fn on_mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle, cx);
         cx.emit(PaneEvent::Focused);
+        if self.scrollbar_press(e.position) {
+            self.changed(cx);
+            return;
+        }
         self.search.field = None;
         self.marked = None;
         let p = self.hit(e.position);
@@ -660,6 +788,16 @@ impl EditorPane {
     }
 
     fn on_mouse_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some((axis, grab)) = self.sb_drag {
+            let (v, h) = self.tracks();
+            let rel = match axis {
+                Axis::V => f32::from(e.position.y - self.origin.y) - v.1,
+                Axis::H => f32::from(e.position.x - self.origin.x) - h.0,
+            };
+            self.set_scroll_from_thumb(axis, rel - grab);
+            cx.notify();
+            return;
+        }
         let Some(d) = &self.drag else { return };
         let (unit, base) = (d.unit, d.base.clone());
         // Dragging past the top/bottom edge scrolls.
@@ -667,7 +805,7 @@ impl EditorPane {
         if e.position.y < text_top {
             self.top = self.top.saturating_sub(1);
         } else if e.position.y > text_top + self.text_h() {
-            self.top = (self.top + 1).min(self.buf.line_count() - 1);
+            self.top = (self.top + 1).min(self.max_top());
         }
         let p = self.hit(e.position);
         let r = self.unit_range(unit, p);
@@ -681,8 +819,11 @@ impl EditorPane {
         self.changed(cx);
     }
 
-    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.drag = None;
+        if self.sb_drag.take().is_some() {
+            cx.notify();
+        }
     }
 
     fn on_wheel(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -692,15 +833,11 @@ impl EditorPane {
         let (dy, dx) = (self.wheel.1.trunc(), self.wheel.0.trunc());
         self.wheel.1 -= dy;
         self.wheel.0 -= dx;
-        let max_top = self.buf.line_count() as isize - 1;
+        let max_top = self.max_top() as isize;
         self.top = (self.top as isize - dy as isize).clamp(0, max_top) as usize;
         if !self.wrap() && dx != 0.0 {
-            let tab = self.tab();
-            let widest = (self.top..(self.top + self.rows()).min(self.buf.line_count()))
-                .map(|l| col_of(&self.buf.line_text(l), usize::MAX, tab))
-                .max()
-                .unwrap_or(0);
-            self.left = (self.left as isize - dx as isize).clamp(0, widest as isize) as usize;
+            let max_left = self.max_left() as isize;
+            self.left = (self.left as isize - dx as isize).clamp(0, max_left) as usize;
         }
         cx.notify();
         cx.stop_propagation();
@@ -759,8 +896,10 @@ impl EditorPane {
             "right" if m.alt => b.move_word_right(ext),
             "right" => b.move_right(ext),
             "up" if m.platform => b.move_doc_start(ext),
+            "up" if m.alt => b.move_paragraph_up(ext),
             "up" => b.move_vertical(-1, tab, ext),
             "down" if m.platform => b.move_doc_end(ext),
+            "down" if m.alt => b.move_paragraph_down(ext),
             "down" => b.move_vertical(1, tab, ext),
             "home" => b.move_line_start(ext),
             "end" => b.move_line_end(ext),
@@ -1324,6 +1463,7 @@ impl EntityInputHandler for EditorPane {
 
 impl Render for EditorPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.clamp_scroll();
         self.sync_syntax();
         self.search.refresh(&self.buf);
         let cfg = config::get();
@@ -1617,7 +1757,21 @@ impl Render for EditorPane {
         root.text_style().font_fallbacks = Some(FontFallbacks::from_fonts(cfg.font.fallback.clone()));
         let bar = self.search.open.then(|| self.render_bar(&sel, cx));
         let banner = self.render_banner(cx);
-        root.children(banner).children(row_els).children(bar)
+        let (vt, ht) = self.tracks();
+        let bars = [(Axis::V, vt), (Axis::H, ht)].into_iter().filter(|(a, _)| *a == Axis::V || !wrap).filter_map(|(a, t)| {
+            let (off, len) = self.thumb_of(a)?;
+            let alpha = if self.sb_drag.map(|d| d.0) == Some(a) { 0.5 } else { 0.28 };
+            let mut c = fg;
+            c.a = alpha;
+            let (x, y, w, h) = t;
+            let (tx, ty, tw, th) = if a == Axis::V { (1.0, off, SB_W - 2.0, len) } else { (off, 1.0, len, SB_W - 2.0) };
+            Some(
+                div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).child(
+                    div().absolute().left(px(tx)).top(px(ty)).w(px(tw)).h(px(th)).rounded(px(3.0)).bg(c),
+                ),
+            )
+        });
+        root.children(banner).children(row_els).children(bar).children(bars)
     }
 }
 
@@ -1630,6 +1784,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn scroll_limits() {
+        // 100 lines, 20 rows: the last line may reach the bottom edge, not beyond.
+        assert_eq!(max_top(100, 20, false), 80);
+        assert_eq!(max_top(10, 20, false), 0);
+        assert_eq!(max_top(100, 20, true), 99);
+        // widest line 150 cols + margin, 80 visible
+        assert_eq!(max_left(150, 80), 72);
+        assert_eq!(max_left(30, 80), 0);
+    }
+
+    #[test]
+    fn thumb_geometry_and_inverse() {
+        assert_eq!(thumb(0, 20, 0, 400.0, 24.0), None);
+        let (off, len) = thumb(80, 20, 0, 400.0, 24.0).unwrap();
+        assert_eq!((off, len), (0.0, 80.0));
+        let (off, len) = thumb(80, 20, 80, 400.0, 24.0).unwrap();
+        assert!((off + len - 400.0).abs() < 1e-3);
+        // very long document: the thumb keeps a minimum length
+        assert_eq!(thumb(1_000_000, 20, 5, 400.0, 24.0).unwrap().1, 24.0);
+        // out-of-range positions are clamped
+        assert_eq!(thumb(80, 20, 500, 400.0, 24.0), thumb(80, 20, 80, 400.0, 24.0));
+        for pos in [0, 1, 37, 80] {
+            let (off, len) = thumb(80, 20, pos, 400.0, 24.0).unwrap();
+            assert_eq!(pos_from_thumb(80, 400.0, len, off), pos);
+        }
+        assert_eq!(pos_from_thumb(80, 400.0, 80.0, -50.0), 0);
+        assert_eq!(pos_from_thumb(80, 400.0, 80.0, 9999.0), 80);
+        assert_eq!(pos_from_thumb(80, 20.0, 20.0, 5.0), 0);
     }
 
     #[test]

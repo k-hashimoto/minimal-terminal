@@ -330,6 +330,45 @@ impl Buffer {
         self.set_cursor(self.word_right(self.cursor), extend);
     }
 
+    fn is_blank_line(&self, l: usize) -> bool {
+        self.line_text(l).chars().all(char::is_whitespace)
+    }
+
+    /// Jump to the previous blank line (paragraph boundary), or the document start.
+    pub fn move_paragraph_up(&mut self, extend: bool) {
+        let (mut l, _) = self.line_col(self.cursor);
+        while l > 0 && self.is_blank_line(l) && self.is_blank_line(l - 1) {
+            l -= 1;
+        }
+        let mut pos = 0;
+        while l > 0 {
+            l -= 1;
+            if self.is_blank_line(l) {
+                pos = self.line_start(l);
+                break;
+            }
+        }
+        self.set_cursor(pos, extend);
+    }
+
+    /// Jump to the next blank line (paragraph boundary), or the document end.
+    pub fn move_paragraph_down(&mut self, extend: bool) {
+        let (mut l, _) = self.line_col(self.cursor);
+        let last = self.line_count() - 1;
+        while l < last && self.is_blank_line(l) && self.is_blank_line(l + 1) {
+            l += 1;
+        }
+        let mut pos = self.len_chars();
+        while l < last {
+            l += 1;
+            if self.is_blank_line(l) {
+                pos = self.line_start(l);
+                break;
+            }
+        }
+        self.set_cursor(pos, extend);
+    }
+
     /// Move by `delta` lines keeping the display column. Past the first/last
     /// line the cursor goes to the start/end of the document.
     pub fn move_vertical(&mut self, delta: isize, tab: usize, extend: bool) {
@@ -965,6 +1004,26 @@ mod tests {
         assert_eq!(b.line_col(b.cursor()), (0, 2));
         b.move_vertical(-1, 4, false);
         assert_eq!(b.cursor(), 0);
+    }
+
+    #[test]
+    fn paragraph_moves() {
+        // 0:"日本語です" 1:"二行目" 2:"" 3:"  " 4:"abc" 5:"" 6:"end"
+        let mut b = buf("日本語です\n二行目\n\n  \nabc\n\nend");
+        b.move_paragraph_down(false);
+        assert_eq!(b.line_col(b.cursor()), (2, 0));
+        b.move_paragraph_down(false); // skips the blank run, stops at the next blank line
+        assert_eq!(b.line_col(b.cursor()), (5, 0));
+        b.move_paragraph_down(false); // no blank line left -> end
+        assert_eq!(b.cursor(), b.len_chars());
+        b.move_paragraph_up(false);
+        assert_eq!(b.line_col(b.cursor()), (5, 0));
+        b.move_paragraph_up(false);
+        assert_eq!(b.line_col(b.cursor()), (3, 0)); // blank run: nearest blank above paragraph
+        b.move_paragraph_up(false);
+        assert_eq!(b.cursor(), 0);
+        b.move_paragraph_down(true); // Shift extends the selection
+        assert_eq!(b.sel_range(), 0..b.line_start(2));
     }
 
     #[test]
