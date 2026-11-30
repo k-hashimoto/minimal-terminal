@@ -9,7 +9,7 @@ use gpui_kit::{
     div, prelude::*, px, AnyElement, ElementId, MouseButton, App, Axis, Context, Entity, EntityId, FocusHandle, Focusable,
     KeyDownEvent, Window, uniform_list, ScrollStrategy, UniformListScrollHandle,
     Bounds, WindowBounds, ElementInputHandler, EntityInputHandler, Hsla, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    UTF16Selection,
+    UTF16Selection, Point,
 };
 use std::{ops::Range, path::PathBuf, rc::Rc};
 
@@ -510,6 +510,15 @@ struct OpenJob {
     /// (so a chain of files all go the same way).
     /// Axis and whether the new editor goes before (left / above) the anchor; decided once per request.
     axis: Option<(Axis, bool)>,
+    /// A direction chosen explicitly (file tree context menu): the first new editor always
+    /// splits that way, never reusing an editor pane, regardless of `editor.open_split`.
+    forced: Option<openplan::SplitAxis>,
+}
+
+/// The file tree's right-click menu: the file and where the menu was opened (window coords).
+struct TreeMenu {
+    path: PathBuf,
+    pos: Point<Pixels>,
 }
 
 pub struct Workspace {
@@ -529,6 +538,7 @@ pub struct Workspace {
     prompt: Option<PromptState>,
     confirm: Option<ConfirmState>,
     large: Option<LargeState>,
+    tree_menu: Option<TreeMenu>,
     /// Startup `editor:` files left closed for their size (reported once the layout is built).
     startup_skipped: Vec<PathBuf>,
     /// Set right before quitting so the window-close hook lets it through.
@@ -614,6 +624,7 @@ impl Workspace {
             prompt: None,
             confirm: None,
             large: None,
+            tree_menu: None,
             startup_skipped: Vec::new(),
             force_quit: false,
             notice: None,
@@ -2403,7 +2414,7 @@ impl Workspace {
     /// Serve an `mt-edit` request. Per file: an editor that already has it is focused;
     /// otherwise the first file reuses the calling tab's last focused editor (its buffer
     /// is swapped; unsaved changes are asked about first) or, with no editor in that
-    /// tab, is split in next to the calling pane; later files split next to the previous
+    /// tab, is split in next to the calling pane (`split`: always a new editor split that way); later files split next to the previous
     /// one. `wait` requests are answered again when their files are closed/replaced.
     fn handle_ipc(&mut self, inc: Incoming, window: &mut Window, cx: &mut Context<Self>) {
         let Incoming { req, reply } = inc;
@@ -2420,7 +2431,14 @@ impl Workspace {
         let anchor = req
             .pane
             .and_then(|n| self.all_panes().into_iter().map(|p| p.id()).find(|id| id.as_u64() == n));
-        self.open_files(files, anchor, req.wait, reply, window, cx);
+        let forced = req.split.as_deref().and_then(|s| match s {
+            "right" => Some(openplan::SplitAxis::Right),
+            "down" => Some(openplan::SplitAxis::Down),
+            "left" => Some(openplan::SplitAxis::Left),
+            "up" => Some(openplan::SplitAxis::Up),
+            _ => None,
+        });
+        self.open_files(files, anchor, req.wait, forced, reply, window, cx);
     }
 
     /// Called from the config poll tick: re-read the list when the bots dir changed (e.g. `bot create`
@@ -2810,6 +2828,7 @@ impl Workspace {
         files: Vec<(PathBuf, Option<u32>)>,
         anchor: Option<EntityId>,
         wait: bool,
+        forced: Option<openplan::SplitAxis>,
         reply: smol::channel::Sender<Reply>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -2838,7 +2857,7 @@ impl Workspace {
                 },
             }
         }
-        let job = OpenJob { plans, anchor, ids: Vec::new(), first: true, wait, reply, replacing: None, axis: None };
+        let job = OpenJob { plans, anchor, ids: Vec::new(), first: true, wait, reply, replacing: None, axis: None, forced };
         self.run_open_job(job, window, cx);
     }
 
@@ -2905,7 +2924,7 @@ impl Workspace {
                     // Only the first file may take over an editor (a decided reuse is kept).
                     let target = match job.replacing.take() {
                         Some(t) => Some(t),
-                        None if job.first => self.reuse_target(job.anchor),
+                        None if job.first && job.forced.is_none() => self.reuse_target(job.anchor),
                         None => None,
                     };
                     let dest = openplan::decide(None, target.as_ref().map(|t| t.entity_id()));
@@ -2945,7 +2964,10 @@ impl Workspace {
                             let (axis, before) = match job.axis {
                                 Some(a) => a,
                                 None => {
-                                    let a = self.open_axis(at);
+                                    let a = match job.forced {
+                                        Some(f) => axis_of(f),
+                                        None => self.open_axis(at),
+                                    };
                                     job.axis = Some(a);
                                     a
                                 }
@@ -2984,12 +3006,7 @@ impl Workspace {
             .flat_map(|g| &g.tabs)
             .find_map(|t| t.root.in_side_by_side(at, false))
             .unwrap_or(false);
-        match openplan::split_axis(config::get().editor.open_split, sbs) {
-            openplan::SplitAxis::Right => (Axis::Horizontal, false),
-            openplan::SplitAxis::Down => (Axis::Vertical, false),
-            openplan::SplitAxis::Left => (Axis::Horizontal, true),
-            openplan::SplitAxis::Up => (Axis::Vertical, true),
-        }
+        axis_of(openplan::split_axis(config::get().editor.open_split, sbs))
     }
 
     /// Load `buf`/`path` into the editor pane `t`; whoever waited for its old file is released.
@@ -3212,6 +3229,100 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Right click on a file row: select it and show the open-in-direction menu.
+    fn tree_menu_open(&mut self, path: PathBuf, pos: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.modal_active() {
+            return;
+        }
+        self.commit_rename();
+        window.focus(&self.tree_focus, cx);
+        self.tree.select(Some(path.clone()));
+        self.tree_menu = Some(TreeMenu { path, pos });
+        cx.notify();
+    }
+
+    /// A menu entry was chosen: open the file once in that direction.
+    fn tree_menu_pick(&mut self, dir: openplan::SplitAxis, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(m) = self.tree_menu.take() {
+            self.tree_open_dir(m.path, Some(dir), window, cx);
+        }
+        cx.notify();
+    }
+
+    fn render_tree_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let m = self.tree_menu.as_ref()?;
+        let th = &config::get().theme;
+        let towards = if luminance(th.background) < 0.5 { 0xffffff } else { 0x000000 };
+        let fg = hsla(th.foreground);
+        let panel = hsla(mix(th.background, towards, 0.10));
+        let edge = hsla(mix(th.background, towards, 0.28));
+        let hover = hsla(mix(th.background, towards, 0.20));
+        let this = cx.entity();
+        let close = this.clone();
+        let mut list = div()
+            .absolute()
+            .left(m.pos.x)
+            .top(m.pos.y)
+            .w(px(140.))
+            .py(px(4.))
+            .rounded(px(6.))
+            .bg(panel)
+            .border_1()
+            .border_color(edge)
+            .text_size(px(12.))
+            .text_color(fg)
+            .flex()
+            .flex_col();
+        for (i, (label, dir)) in [
+            ("右に開く", openplan::SplitAxis::Right),
+            ("下に開く", openplan::SplitAxis::Down),
+            ("左に開く", openplan::SplitAxis::Left),
+            ("上に開く", openplan::SplitAxis::Up),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let t = this.clone();
+            list = list.child(
+                div()
+                    .id(ElementId::NamedInteger("ft-menu".into(), i as u64))
+                    .h(px(24.))
+                    .px(px(10.))
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .hover(|h| h.bg(hover))
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        cx.stop_propagation();
+                        t.update(cx, |t, cx| t.tree_menu_pick(dir, window, cx));
+                    })
+                    .child(label),
+            );
+        }
+        Some(
+            div()
+                .id("ft-menu-backdrop")
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .occlude()
+                .on_mouse_down(MouseButton::Left, {
+                    let c = close.clone();
+                    move |_, _, cx| c.update(cx, |t, cx| t.tree_menu_close(cx))
+                })
+                .on_mouse_down(MouseButton::Right, move |_, _, cx| close.update(cx, |t, cx| t.tree_menu_close(cx)))
+                .child(list)
+                .into_any_element(),
+        )
+    }
+
+    fn tree_menu_close(&mut self, cx: &mut Context<Self>) {
+        if self.tree_menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
     /// Enter / double click on the selection.
     fn tree_activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.tree.activate_selected() {
@@ -3222,10 +3333,15 @@ impl Workspace {
 
     /// Open a file from the tree like `mt-edit` does, based on the current group's active tab.
     fn tree_open(&mut self, file: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.tree_open_dir(file, None, window, cx)
+    }
+
+    /// Like `tree_open`; `forced` (context menu) splits a new editor that way for this one open.
+    fn tree_open_dir(&mut self, file: PathBuf, forced: Option<openplan::SplitAxis>, window: &mut Window, cx: &mut Context<Self>) {
         let g = self.group();
         let anchor = g.tabs.get(g.active_tab).map(|t| t.active.id());
         let (tx, rx) = smol::channel::bounded(4);
-        self.open_files(vec![(file, None)], anchor, false, tx, window, cx);
+        self.open_files(vec![(file, None)], anchor, false, forced, tx, window, cx);
         cx.spawn(async move |this, cx| {
             if let Ok(Reply { error: Some(e), .. }) = rx.recv().await {
                 if e.starts_with(CANCELLED_PREFIX) {
@@ -3239,6 +3355,12 @@ impl Workspace {
 
     fn on_tree_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let ks = &event.keystroke;
+        if self.tree_menu.is_some() {
+            self.tree_menu = None; // any key dismisses the context menu
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if self.modal_active() || ks.modifiers.platform || ks.modifiers.control || ks.modifiers.alt {
             return;
         }
@@ -4502,6 +4624,17 @@ impl Render for Workspace {
                     ),
             )
             .children(modal_el)
+            .children(self.render_tree_menu(cx))
+    }
+}
+
+/// gpui axis of an open direction, and whether the new editor goes before (left / above) its anchor.
+fn axis_of(d: openplan::SplitAxis) -> (Axis, bool) {
+    match d {
+        openplan::SplitAxis::Right => (Axis::Horizontal, false),
+        openplan::SplitAxis::Down => (Axis::Vertical, false),
+        openplan::SplitAxis::Left => (Axis::Horizontal, true),
+        openplan::SplitAxis::Up => (Axis::Vertical, true),
     }
 }
 
@@ -4556,6 +4689,7 @@ fn tree_row(
                 });
             let path = row.path.clone();
             let click = this.clone();
+            let (menu, menu_path) = (this.clone(), row.path.clone());
             let lead = match row.kind {
                 RowKind::Dir { expanded } => {
                     let (p, t) = (row.path.clone(), this.clone());
@@ -4583,6 +4717,12 @@ fn tree_row(
                 .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, window, cx| {
                     let clicks = e.click_count;
                     click.update(cx, |t, cx| t.tree_click(path.clone(), clicks, window, cx));
+                })
+                .when(!is_dir, |d| {
+                    d.on_mouse_down(MouseButton::Right, move |e: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        menu.update(cx, |t, cx| t.tree_menu_open(menu_path.clone(), e.position, window, cx));
+                    })
                 })
                 .child(lead)
                 .child(name(color, row.name.clone()))
