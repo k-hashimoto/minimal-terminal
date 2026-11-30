@@ -189,6 +189,8 @@ window:
 | `theme.filetree.selection` | string | #rrggbb | `"#37373d"` | immediate | Background of the selected row. |
 | `theme.filetree.active_file` | string | #rrggbb | `"#e5c07b"` | immediate | Text colour of the file shown in the active editor. |
 | `theme.filetree.muted` | string | #rrggbb | `"#858585"` | immediate | Icons, the root path and the "...and N more" row. |
+| `theme.filetree.git_modified` | string | #rrggbb | `"#e2c08d"` | immediate | File name and `M` badge of a file with uncommitted changes (modified or staged). |
+| `theme.filetree.git_added` | string | #rrggbb | `"#73c991"` | immediate | File name and `U` / `A` badge of a new file (untracked or newly staged). |
 | `theme.attention` | string | #rrggbb | `"#e3b341"` | immediate | Sidebar name colour of a group (or BOTS row) whose Claude Code is waiting for a permission prompt (unset => amber derived from the background). |
 | `theme.usage` | string | #rrggbb | `"#56b6c2"` | immediate | Status bar colour of the Claude Code plan usage (`ui.show_claude_usage`; unset => blue/teal derived from the background). |
 | `theme.minimized.background` | string | #rrggbb | `"#343434"` | immediate | Bar background (unset => the background nudged toward the foreground). |

@@ -550,6 +550,10 @@ pub struct FiletreeColorsSection {
     pub active_file: Option<Color>,
     /// Icons, the root path and the "...and N more" row.
     pub muted: Option<Color>,
+    /// File name and `M` badge of a file with uncommitted changes (modified or staged).
+    pub git_modified: Option<Color>,
+    /// File name and `U` / `A` badge of a new file (untracked or newly staged).
+    pub git_added: Option<Color>,
 }
 
 // --- startup -------------------------------------------------------------------

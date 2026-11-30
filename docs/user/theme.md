@@ -146,7 +146,7 @@ theme:
 
 ## ファイルツリーの配色
 
-サイドバーのファイルツリー ([filetree.md](filetree.md)) の色は `theme:` 内の `filetree:` で指定します (`foreground` 文字 / `directory` ディレクトリ / `selection` 選択行の背景 / `active_file` アクティブなエディタのファイル / `muted` アイコン・ルートのパス・「…他 N 件」)。dark / light には値が入っています。持たない旧形式のテーマは前景色と背景色から導出されます。半透明 (`window.opacity`) のときの背景はサイドバーと同じ扱いです。`filetree:` セクション (`root` / `show_hidden` など) もテーマごとに持てます。
+サイドバーのファイルツリー ([filetree.md](filetree.md)) の色は `theme:` 内の `filetree:` で指定します (`foreground` 文字 / `directory` ディレクトリ / `selection` 選択行の背景 / `active_file` アクティブなエディタのファイル / `muted` アイコン・ルートのパス・「…他 N 件」 / `git_modified` git で変更ありのファイル (M) / `git_added` 新規・未追跡のファイル (U/A))。dark / light には値が入っています。持たない旧形式のテーマは前景色と背景色から導出されます。半透明 (`window.opacity`) のときの背景はサイドバーと同じ扱いです。`filetree:` セクション (`root` / `show_hidden` など) もテーマごとに持てます。
 
 ```yaml
 theme:

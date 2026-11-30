@@ -109,6 +109,10 @@ pub struct FiletreeColors {
     pub active_file: u32,
     /// Icons, the root path and the "…more" row.
     pub muted: u32,
+    /// File name / badge of a file with uncommitted changes (modified, staged).
+    pub git_modified: u32,
+    /// File name / badge of a new file (untracked or newly staged).
+    pub git_added: u32,
 }
 
 /// Colors of the built-in editor (`theme.editor`).
@@ -1429,7 +1433,7 @@ fn read_filetree_colors(m: &Mapping, sec: &str, out: &mut ThemeConfig) {
     let fm = match m.get("filetree") {
         None | Some(Value::Null) => None,
         Some(Value::Mapping(fm)) => {
-            check_keys(fm, &format!("{sec}.filetree."), &["foreground", "directory", "selection", "active_file", "muted"]);
+            check_keys(fm, &format!("{sec}.filetree."), &["foreground", "directory", "selection", "active_file", "muted", "git_modified", "git_added"]);
             Some(fm)
         }
         Some(_) => {
@@ -1450,6 +1454,8 @@ fn read_filetree_colors(m: &Mapping, sec: &str, out: &mut ThemeConfig) {
     pick("selection", &mut out.filetree.selection, d.selection);
     pick("active_file", &mut out.filetree.active_file, d.active_file);
     pick("muted", &mut out.filetree.muted, d.muted);
+    pick("git_modified", &mut out.filetree.git_modified, d.git_modified);
+    pick("git_added", &mut out.filetree.git_added, d.git_added);
 }
 
 /// `theme.minimized.*`: same rule as `filetree` (explicit wins; a layer that sets foreground/background
@@ -1504,6 +1510,8 @@ pub fn derive_filetree_colors(fg: u32, bg: u32) -> FiletreeColors {
         selection: mix_rgb(bg, fg, 0.14),
         active_file: if light { 0x953800 } else { 0xe5c07b },
         muted: mix_rgb(bg, fg, 0.5),
+        git_modified: if light { 0x9a6700 } else { 0xe2c08d },
+        git_added: if light { 0x1a7f37 } else { 0x73c991 },
     }
 }
 
@@ -1688,7 +1696,7 @@ mod tests {
                 assert!(ed.contains_key(k), "{name}: theme.editor.{k}");
             }
             let ft = m["theme"]["filetree"].as_mapping().unwrap_or_else(|| panic!("{name}: theme.filetree"));
-            for k in ["foreground", "directory", "selection", "active_file", "muted"] {
+            for k in ["foreground", "directory", "selection", "active_file", "muted", "git_modified", "git_added"] {
                 assert!(ft.contains_key(k), "{name}: theme.filetree.{k}");
             }
             let sy = ed["syntax"].as_mapping().unwrap_or_else(|| panic!("{name}: theme.editor.syntax"));
