@@ -899,6 +899,42 @@
           ],
           "default": "alt-cmd-shift-e"
         },
+        "split_editor_left": {
+          "description": "Split Editor Left (global scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": []
+        },
+        "split_editor_up": {
+          "description": "Split Editor Up (global scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": []
+        },
         "terminal_copy": {
           "description": "Copy (terminal scope).",
           "anyOf": [
@@ -1974,7 +2010,7 @@
           ]
         },
         "open_split": {
-          "description": "Where `mt-edit` (and $EDITOR) opens a NEW editor split. auto: right, but below the calling\npane when it already sits in a side-by-side split; right / down: always that direction.",
+          "description": "Where `mt-edit` (and $EDITOR) opens a NEW editor split. auto: right, but below the calling\npane when it already sits in a side-by-side split; right / down: always that direction;\nleft / up: always that direction, with the editor on the left / top of the calling pane.",
           "type": [
             "string",
             "null"
@@ -1983,6 +2019,8 @@
             "auto",
             "right",
             "down",
+            "left",
+            "up",
             null
           ],
           "default": "auto"

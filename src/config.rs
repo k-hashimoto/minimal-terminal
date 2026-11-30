@@ -182,6 +182,10 @@ pub enum OpenSplit {
     Auto,
     Right,
     Down,
+    /// New editor on the left of the calling pane.
+    Left,
+    /// New editor above the calling pane.
+    Up,
 }
 
 pub const TAB_WIDTH_MAX: usize = 16;
@@ -1030,7 +1034,9 @@ fn read_editor(m: &Mapping, out: &mut EditorConfig) {
             "auto" => out.open_split = OpenSplit::Auto,
             "right" => out.open_split = OpenSplit::Right,
             "down" => out.open_split = OpenSplit::Down,
-            other => warn(format!("invalid `editor.open_split`: `{other}` (expected auto|right|down); using default")),
+            "left" => out.open_split = OpenSplit::Left,
+            "up" => out.open_split = OpenSplit::Up,
+            other => warn(format!("invalid `editor.open_split`: `{other}` (expected auto|right|down|left|up); using default")),
         }
     }
     match m.get("font") {
@@ -2059,7 +2065,7 @@ mod tests {
         let c = parse("editor:\n  open_split: down\n  set_editor_env: true\n", "t");
         assert_eq!((c.editor.open_split, c.editor.set_editor_env), (OpenSplit::Down, true));
         // invalid values fall back per item
-        let c = parse("editor:\n  open_split: left\n  set_editor_env: maybe\n  wrap: true\n", "t");
+        let c = parse("editor:\n  open_split: sideways\n  set_editor_env: maybe\n  wrap: true\n", "t");
         assert_eq!((c.editor.open_split, c.editor.set_editor_env, c.editor.wrap), (OpenSplit::Auto, false, true));
         assert_eq!(parse("editor:\n  open_split: 3\n", "t").editor.open_split, OpenSplit::Auto);
     }

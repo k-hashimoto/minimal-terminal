@@ -126,7 +126,7 @@ actions!(
     [
         Quit, ReloadConfig, InstallClaudeSkill, OpenConfig, NewTab, ClosePane, SplitRight, SplitDown, NextTab, PrevTab,
         NextPane, ToggleSidebar, NewGroup, NextGroup, PrevGroup, NewEditorTab, SplitEditorRight,
-        SplitEditorDown, ToggleFileTree, RevealInTree, PrevPane, ShowShortcuts, HideApp,
+        SplitEditorDown, SplitEditorLeft, SplitEditorUp, ToggleFileTree, RevealInTree, PrevPane, ShowShortcuts, HideApp,
         MinimizeWindow, ToggleFullscreen, SelectTab1, SelectTab2, SelectTab3, SelectTab4,
         SelectTab5, SelectTab6, SelectTab7, SelectTab8, SelectTab9, PromptTab, ToggleMinimizePane, ToggleMaximizePane
     ]
@@ -336,6 +336,7 @@ impl Node {
         id: EntityId,
         axis: Axis,
         new: &Pane,
+        before: bool,
         state: &Entity<ResizableState>,
     ) -> bool {
         match self {
@@ -344,14 +345,18 @@ impl Node {
                 *self = Node::Split {
                     axis,
                     state: state.clone(),
-                    children: vec![Node::Leaf(old), Node::Leaf(new.clone())],
+                    children: if before {
+                        vec![Node::Leaf(new.clone()), Node::Leaf(old)]
+                    } else {
+                        vec![Node::Leaf(old), Node::Leaf(new.clone())]
+                    },
                     init: Vec::new(),
                 };
                 true
             }
             Node::Leaf(_) => false,
             Node::Split { children, .. } => {
-                children.iter_mut().any(|c| c.split(id, axis, new, state))
+                children.iter_mut().any(|c| c.split(id, axis, new, before, state))
             }
         }
     }
@@ -423,6 +428,8 @@ enum OpenTarget {
     Tab,
     Right,
     Down,
+    Left,
+    Up,
 }
 
 enum PromptKind {
@@ -501,7 +508,8 @@ struct OpenJob {
     replacing: Option<Entity<EditorPane>>,
     /// Split direction, decided at the first split of the request and kept for the rest
     /// (so a chain of files all go the same way).
-    axis: Option<Axis>,
+    /// Axis and whether the new editor goes before (left / above) the anchor; decided once per request.
+    axis: Option<(Axis, bool)>,
 }
 
 pub struct Workspace {
@@ -1393,17 +1401,17 @@ impl Workspace {
         // The new pane starts in the directory the focused pane is in (None: configured default).
         let cwd = self.pane_cwd(cx);
         let new = Pane::Term(self.new_pane(window, cx, cwd, None));
-        self.split_with(axis, new, window, cx);
+        self.split_with(axis, false, new, window, cx);
     }
 
-    fn split_with(&mut self, axis: Axis, new: Pane, window: &mut Window, cx: &mut Context<Self>) {
+    fn split_with(&mut self, axis: Axis, before: bool, new: Pane, window: &mut Window, cx: &mut Context<Self>) {
         let state = cx.new(|_| ResizableState::default());
         let g = self.group_mut();
         let Some(tab) = g.tabs.get_mut(g.active_tab) else {
             return;
         };
         let active = tab.active.id();
-        self.split_in_tab(active, axis, new, state, window, cx);
+        self.split_in_tab(active, axis, before, new, state, window, cx);
     }
 
     /// Split the leaf `target` of the current tab; the new pane becomes active.
@@ -1411,6 +1419,7 @@ impl Workspace {
         &mut self,
         target: EntityId,
         axis: Axis,
+        before: bool,
         new: Pane,
         state: Entity<ResizableState>,
         window: &mut Window,
@@ -1421,7 +1430,7 @@ impl Workspace {
             return;
         };
         let active = target;
-        if tab.root.split(active, axis, &new, &state) {
+        if tab.root.split(active, axis, &new, before, &state) {
             tab.active = new;
         }
         self.focus_active(window, cx);
@@ -1899,8 +1908,10 @@ impl Workspace {
         let pane = self.new_editor_pane(buf, path, window, cx);
         match target {
             OpenTarget::Tab => self.new_tab_with(pane, window, cx),
-            OpenTarget::Right => self.split_with(Axis::Horizontal, pane, window, cx),
-            OpenTarget::Down => self.split_with(Axis::Vertical, pane, window, cx),
+            OpenTarget::Right => self.split_with(Axis::Horizontal, false, pane, window, cx),
+            OpenTarget::Down => self.split_with(Axis::Vertical, false, pane, window, cx),
+            OpenTarget::Left => self.split_with(Axis::Horizontal, true, pane, window, cx),
+            OpenTarget::Up => self.split_with(Axis::Vertical, true, pane, window, cx),
         }
     }
 
@@ -2768,7 +2779,7 @@ impl Workspace {
             Some(a) => {
                 self.reveal_pane(a);
                 let state = cx.new(|_| ResizableState::default());
-                self.split_in_tab(a, Axis::Horizontal, new, state, window, cx);
+                self.split_in_tab(a, Axis::Horizontal, false, new, state, window, cx);
             }
             None => self.new_tab_with(new, window, cx),
         }
@@ -2915,7 +2926,7 @@ impl Workspace {
                                 self.reveal_pane(a);
                             }
                             let at = job.anchor.unwrap_or_else(|| self.group().tabs[self.group().active_tab].active.id());
-                            let axis = match job.axis {
+                            let (axis, before) = match job.axis {
                                 Some(a) => a,
                                 None => {
                                     let a = self.open_axis(at);
@@ -2924,7 +2935,7 @@ impl Workspace {
                                 }
                             };
                             let state = cx.new(|_| ResizableState::default());
-                            self.split_in_tab(at, axis, Pane::Edit(e.clone()), state, window, cx);
+                            self.split_in_tab(at, axis, before, Pane::Edit(e.clone()), state, window, cx);
                             e
                         }
                     }
@@ -2950,7 +2961,7 @@ impl Workspace {
     }
 
     /// Axis for a new editor split off pane `at` (`editor.open_split`, `auto` looks at the layout).
-    fn open_axis(&self, at: EntityId) -> Axis {
+    fn open_axis(&self, at: EntityId) -> (Axis, bool) {
         let sbs = self
             .groups
             .iter()
@@ -2958,8 +2969,10 @@ impl Workspace {
             .find_map(|t| t.root.in_side_by_side(at, false))
             .unwrap_or(false);
         match openplan::split_axis(config::get().editor.open_split, sbs) {
-            openplan::SplitAxis::Right => Axis::Horizontal,
-            openplan::SplitAxis::Down => Axis::Vertical,
+            openplan::SplitAxis::Right => (Axis::Horizontal, false),
+            openplan::SplitAxis::Down => (Axis::Vertical, false),
+            openplan::SplitAxis::Left => (Axis::Horizontal, true),
+            openplan::SplitAxis::Up => (Axis::Vertical, true),
         }
     }
 
@@ -4392,6 +4405,8 @@ impl Render for Workspace {
                 .on_action(cx.listener(|this, _: &NewEditorTab, w, cx| this.open_editor(OpenTarget::Tab, w, cx)))
                 .on_action(cx.listener(|this, _: &SplitEditorRight, w, cx| this.open_editor(OpenTarget::Right, w, cx)))
                 .on_action(cx.listener(|this, _: &SplitEditorDown, w, cx| this.open_editor(OpenTarget::Down, w, cx)))
+                .on_action(cx.listener(|this, _: &SplitEditorLeft, w, cx| this.open_editor(OpenTarget::Left, w, cx)))
+                .on_action(cx.listener(|this, _: &SplitEditorUp, w, cx| this.open_editor(OpenTarget::Up, w, cx)))
                 .on_action(cx.listener(|this, _: &ToggleSidebar, w, cx| this.toggle_sidebar(w, cx)))
                 .on_action(cx.listener(|this, _: &ToggleFileTree, w, cx| this.toggle_file_tree(w, cx)))
                 .on_action(cx.listener(|this, _: &RevealInTree, w, cx| this.tree_reveal(w, cx)))

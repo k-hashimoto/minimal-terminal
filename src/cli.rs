@@ -603,7 +603,7 @@ pub fn effective_json(cfg: &Config, raw_startup: Option<&Value>) -> Value {
             "line_numbers": cfg.editor.line_numbers,
             "wrap": cfg.editor.wrap,
             "font": { "family": opt(ef.family.clone()), "size": ef.size.map(num), "line_height": ef.line_height.map(num) },
-            "open_split": match cfg.editor.open_split { OpenSplit::Auto => "auto", OpenSplit::Right => "right", OpenSplit::Down => "down" },
+            "open_split": match cfg.editor.open_split { OpenSplit::Auto => "auto", OpenSplit::Right => "right", OpenSplit::Down => "down", OpenSplit::Left => "left", OpenSplit::Up => "up" },
             "set_editor_env": cfg.editor.set_editor_env,
             "syntax_highlight": cfg.editor.syntax_highlight,
             "syntax_max_bytes": cfg.editor.syntax_max_bytes,

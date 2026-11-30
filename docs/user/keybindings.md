@@ -39,6 +39,8 @@ macOS 前提です (`Cmd` = ⌘、`Ctrl` = ⌃、`Opt` = ⌥)。表のキーは�
 | `Cmd+Shift+E` | 新しいタブでエディタを開く (パス入力欄が出る) | `new_editor_tab` |
 | `Cmd+Opt+E` | 左右に分割してエディタを開く | `split_editor_right` |
 | `Cmd+Opt+Shift+E` | 上下に分割してエディタを開く | `split_editor_down` |
+| (未割り当て) | 左に分割してエディタを開く (エディタが左側) | `split_editor_left` |
+| (未割り当て) | 上に分割してエディタを開く (エディタが上側) | `split_editor_up` |
 
 ## サイドバー (グループ・ファイルツリー)
 

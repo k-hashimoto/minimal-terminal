@@ -117,6 +117,8 @@ defs! {
     "new_editor_tab", Global, "New Editor Tab", w::NewEditorTab;
     "split_editor_right", Global, "Split Editor Right", w::SplitEditorRight;
     "split_editor_down", Global, "Split Editor Down", w::SplitEditorDown;
+    "split_editor_left", Global, "Split Editor Left", w::SplitEditorLeft;
+    "split_editor_up", Global, "Split Editor Up", w::SplitEditorUp;
     "terminal_copy", Terminal, "Copy", terminal::CopySelection;
     "terminal_paste", Terminal, "Paste", terminal::PasteClipboard;
     "terminal_clear", Terminal, "Clear Terminal", terminal::ClearTerminal;
@@ -490,7 +492,7 @@ fn set_menus(cx: &mut App) {
         menus(
             "Editor",
             &[
-                "new_editor_tab", "split_editor_right", "split_editor_down", "-", "editor_save", "editor_save_as",
+                "new_editor_tab", "split_editor_right", "split_editor_down", "split_editor_left", "split_editor_up", "-", "editor_save", "editor_save_as",
                 "-", "editor_toggle_comment", "-", "editor_find", "editor_find_replace", "editor_find_next", "editor_find_prev",
             ],
         ),
