@@ -152,6 +152,7 @@ Claude Code に設定を変更させるスキルの自動インストール ([cl
 | `theme.ansi.normal` | `"#rrggbb"` のリスト (最大 8) | `["#000000", "#cd3131", "#0dbc79", "#e5e510", "#2472c8", "#bc3fbc", "#11a8cd", "#e5e5e5"]` | ANSI 色 0–7 (黒・赤・緑・黄・青・マゼンタ・シアン・白)。一部だけの指定可 (残りは既定) | 即時 |
 | `theme.ansi.bright` | `"#rrggbb"` のリスト (最大 8) | `["#666666", "#f14c4c", "#23d18b", "#f5f543", "#3b8eea", "#d670d6", "#29b8db", "#ffffff"]` | ANSI 色 8–15 (明るい版) | 即時 |
 | `theme.usage` | `"#rrggbb"` | `"#56b6c2"` | 下バーの Claude Code 使用率の色 (未指定なら背景の明暗から導出) | 即時 |
+| `theme.minimized.background` / `theme.minimized.foreground` | `"#rrggbb"` | `"#343434"` / `"#9d9d9d"` (dark) | 畳んだペインのバーの背景色 / 文字色 (未指定なら背景・前景から導出) | 即時 |
 | `theme.filetree.foreground` | `"#rrggbb"` | `"#d4d4d4"` | ファイルツリーの文字色 | 即時 |
 | `theme.filetree.directory` | `"#rrggbb"` | `"#569cd6"` | ディレクトリ名と `▸/▾` の色 | 即時 |
 | `theme.filetree.selection` | `"#rrggbb"` | `"#37373d"` | 選択行の背景色 | 即時 |

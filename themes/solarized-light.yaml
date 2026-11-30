@@ -129,6 +129,7 @@ keybindings:
   split_down: "cmd-shift-d"
   next_pane: "cmd-]"
   prev_pane: "cmd-["
+  toggle_minimize_pane: "cmd-shift-m"
   # -- sidebar / groups --
   toggle_sidebar: "ctrl-cmd-s"
   toggle_file_tree: "cmd-shift-b"
@@ -206,6 +207,9 @@ theme:
     muted: "#93a1a1"           # icons, root path, "...and N more"
   attention: "#9a6700"       # sidebar name of a group / bot whose Claude Code waits for a permission
   usage: "#0969da"           # status bar: Claude Code 5h / weekly plan usage
+  minimized:              # bar a minimized pane folds into (unset => derived from foreground/background)
+    background: "#ebe7d7"
+    foreground: "#93a0a0"
 
 # --- startup --- (applied at launch only; changes need a restart. See docs/startup-spec.md)
 # Default layout: group "標準" (a terminal in ~, selected at launch) and group "設定" (left: a terminal in

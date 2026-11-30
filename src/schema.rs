@@ -427,6 +427,20 @@ pub struct ThemeColors {
     pub attention: Option<Color>,
     /// Status bar colour of the Claude Code plan usage (`ui.show_claude_usage`; unset => blue/teal derived from the background).
     pub usage: Option<Color>,
+    /// Bar a minimized pane (`toggle_minimize_pane`) folds into.
+    pub minimized: Option<MinimizedColorsSection>,
+}
+
+/// `theme.minimized`: colors of the bar a minimized pane is folded into. Unset values are derived from the
+/// theme's foreground/background.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+pub struct MinimizedColorsSection {
+    /// Bar background (unset => the background nudged toward the foreground).
+    pub background: Option<Color>,
+    /// Bar text / icon color (unset => the foreground, slightly dimmed).
+    pub foreground: Option<Color>,
 }
 
 /// Light or dark UI.
