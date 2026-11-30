@@ -215,7 +215,7 @@ window:
 | `editor.font.family` | string | - | - | immediate | Font family for editor panes. |
 | `editor.font.size` | number | > 0 | - | immediate | Font size in points (> 0). |
 | `editor.font.line_height` | number | > 0 | - | immediate | Line height multiplier (> 0). |
-| `editor.open_split` | string | auto \| right \| down | `"auto"` | immediate | Where `mt-edit` (and $EDITOR) opens a NEW editor split. auto: right, but below the calling pane when it already sits in a side-by-side split; right / down: always that direction. |
+| `editor.open_split` | string | auto \| right \| down \| left \| up | `"auto"` | immediate | Where `mt-edit` (and $EDITOR) opens a NEW editor split. auto: right, but below the calling pane when it already sits in a side-by-side split; right / down: always that direction; left / up: always that direction, with the editor on the left / top of the calling pane. |
 | `editor.set_editor_env` | boolean | - | `false` | new_panes | true: shells in terminal panes get EDITOR/VISUAL="mt-edit --wait" (`terminal.env` wins). |
 | `editor.syntax_highlight` | boolean | - | `true` | immediate | Tree-sitter syntax highlighting (chosen by file extension). |
 | `editor.syntax_max_bytes` | integer | 1..1073741824 | `1048576` | immediate | Buffers larger than this many bytes are not highlighted (1 to 1073741824). |

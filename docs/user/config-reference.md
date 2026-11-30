@@ -108,7 +108,7 @@ Claude Code に設定を変更させるスキルの自動インストール ([cl
 | `editor.font.family` | 文字列 | 未指定 (`font.family`) | エディタのフォント名 (等幅フォント) | 即時 |
 | `editor.font.size` | 数値 (> 0) | 未指定 (`font.size`) | エディタのフォントサイズ | 即時 |
 | `editor.font.line_height` | 数値 (> 0) | 未指定 (`font.line_height`) | 行の高さ (倍率) | 即時 |
-| `editor.open_split` | `auto` / `right` / `down` | `auto` | `mt-edit` (とファイルツリー) が新しいエディタペインを分割して開く向き (同じタブにエディタがあれば再利用するので分割しない)。`auto`: 呼び出しペインが左右に並んだ分割 (縦の境界線で区切られたペイン群) の中にあれば呼び出しペインの下に、それ以外は右に開く。`right` / `down`: 常にその向き ([editor.md](editor.md#分割の向き-editoropen_split))。不正な値は警告して `auto` | 即時 |
+| `editor.open_split` | `auto` / `right` / `down` / `left` / `up` | `auto` | `mt-edit` (とファイルツリー) が新しいエディタペインを分割して開く向き (同じタブにエディタがあれば再利用するので分割しない)。`auto`: 呼び出しペインが左右に並んだ分割 (縦の境界線で区切られたペイン群) の中にあれば呼び出しペインの下に、それ以外は右に開く。`right` / `down` / `left` / `up`: 常にその向き (`left` / `up` はエディタが呼び出しペインの左 / 上に来る) ([editor.md](editor.md#分割の向き-editoropen_split))。不正な値は警告して `auto` | 即時 |
 | `editor.syntax_highlight` | 真偽値 | `true` | シンタックスハイライト (拡張子から言語を判定。対応言語は [editor.md](editor.md)) | 即時 |
 | `editor.syntax_max_bytes` | 整数 (> 0) | `1048576` | これ (バイト) を超えるバッファはハイライトしない。ステータスバーに通知 | 即時 |
 | `editor.large_file_warn_bytes` | 整数 (0–1099511627776) | `20971520` | これ (バイト) を超えるファイルは、エディタで開く前に確認する (パス入力欄・ファイルツリー・`mt-edit`)。セッション復元と `startup:` の `editor:` は確認せず開かない。外部変更の自動再読み込みもしない。`0` で無効。不正値は警告して既定 ([editor.md](editor.md#巨大なファイルを開くとき)) | 即時 |

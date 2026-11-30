@@ -12,6 +12,10 @@ pub enum SplitAxis {
     Right,
     /// New editor below the calling pane.
     Down,
+    /// New editor to the left of the calling pane.
+    Left,
+    /// New editor above the calling pane.
+    Up,
 }
 
 /// `editor.open_split` resolved for one request. `in_side_by_side`: the calling pane has
@@ -22,6 +26,8 @@ pub fn split_axis(setting: OpenSplit, in_side_by_side: bool) -> SplitAxis {
     match setting {
         OpenSplit::Right => SplitAxis::Right,
         OpenSplit::Down => SplitAxis::Down,
+        OpenSplit::Left => SplitAxis::Left,
+        OpenSplit::Up => SplitAxis::Up,
         OpenSplit::Auto if in_side_by_side => SplitAxis::Down,
         OpenSplit::Auto => SplitAxis::Right,
     }
@@ -150,6 +156,8 @@ mod tests {
         for sbs in [false, true] {
             assert_eq!(split_axis(OpenSplit::Right, sbs), SplitAxis::Right);
             assert_eq!(split_axis(OpenSplit::Down, sbs), SplitAxis::Down);
+            assert_eq!(split_axis(OpenSplit::Left, sbs), SplitAxis::Left);
+            assert_eq!(split_axis(OpenSplit::Up, sbs), SplitAxis::Up);
         }
     }
 

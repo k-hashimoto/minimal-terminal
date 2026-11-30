@@ -227,7 +227,8 @@ pub struct EditorSection {
     /// Editor font overrides; anything unset uses the terminal `font`.
     pub font: Option<EditorFontSection>,
     /// Where `mt-edit` (and $EDITOR) opens a NEW editor split. auto: right, but below the calling
-    /// pane when it already sits in a side-by-side split; right / down: always that direction.
+    /// pane when it already sits in a side-by-side split; right / down: always that direction;
+    /// left / up: always that direction, with the editor on the left / top of the calling pane.
     pub open_split: Option<OpenSplit>,
     /// true: shells in terminal panes get EDITOR/VISUAL="mt-edit --wait" (`terminal.env` wins).
     #[schemars(extend("x-apply" = "new_panes"))]
@@ -265,6 +266,8 @@ pub enum OpenSplit {
     Auto,
     Right,
     Down,
+    Left,
+    Up,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1155,7 +1158,7 @@ startup:
             ("font: { size: 0 }", "font.size"),
             ("font: { family: \"  \" }", "font.family"),
             ("editor: { tab_width: 17 }", "editor.tab_width"),
-            ("editor: { open_split: up }", "editor.open_split"),
+            ("editor: { open_split: sideways }", "editor.open_split"),
             ("window: { opacity: 1.5 }", "window.opacity"),
             ("window: { columns: 0 }", "window.columns"),
             ("window: { background_image: { fit: tile } }", "window.background_image.fit"),

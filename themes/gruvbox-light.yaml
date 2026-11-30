@@ -146,6 +146,8 @@ keybindings:
   new_editor_tab: "cmd-shift-e"
   split_editor_right: "alt-cmd-e"
   split_editor_down: "alt-cmd-shift-e"
+  split_editor_left: []               # no default key (menu only): editor on the left of the active pane
+  split_editor_up: []                 # no default key (menu only): editor above the active pane
   # -- terminal pane (only while a terminal has focus) --
   terminal_copy: "cmd-c"
   terminal_paste: "cmd-v"
