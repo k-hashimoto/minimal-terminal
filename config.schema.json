@@ -1802,7 +1802,16 @@
           "default": true
         },
         "show_claude_usage": {
-          "description": "Show Claude Code's plan usage in the bottom status bar, as `5h 23%  ·  週 41%` (the 5-hour window and the\nweekly one; there is no daily figure). The numbers come from the statusLine data Claude Code hands to\n`minimal-terminal usage tee`, which `bot run` sets up for bot sessions; for other claude sessions chain it\ninto your own statusLine (see the user docs). Nothing is shown until data has arrived, for an expired window,\nor on plans that report no limits. 90% and above use `theme.attention`; otherwise `theme.usage`.",
+          "description": "Show Claude Code's plan usage in the bottom status bar (the only other item besides the clock and transient notices), as `5h 23%  ·  週 41%` (the 5-hour window and the\nweekly one; each is read independently, there is no daily figure). The numbers come from the statusLine data Claude Code hands to\n`minimal-terminal usage tee`, which `bot run` sets up for bot sessions; for other claude sessions chain it\ninto your own statusLine (see the user docs). Nothing is shown until data has arrived, for an expired window,\nor on plans that report no limits. 90% and above use `theme.attention`; otherwise `theme.usage`.",
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "x-apply": "immediate",
+          "default": true
+        },
+        "show_clock": {
+          "description": "Show the local time as `HH:MM` at the right end of the bottom status bar (updated about once a minute).",
           "type": [
             "boolean",
             "null"

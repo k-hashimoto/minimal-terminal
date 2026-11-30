@@ -156,13 +156,16 @@ pub struct UiSection {
     /// The pulse is static when the OS "Reduce motion" setting is on.
     #[schemars(extend("x-apply" = "immediate"))]
     pub show_bot_activity: Option<bool>,
-    /// Show Claude Code's plan usage in the bottom status bar, as `5h 23%  ·  週 41%` (the 5-hour window and the
-    /// weekly one; there is no daily figure). The numbers come from the statusLine data Claude Code hands to
+    /// Show Claude Code's plan usage in the bottom status bar (the only other item besides the clock and transient notices), as `5h 23%  ·  週 41%` (the 5-hour window and the
+    /// weekly one; each is read independently, there is no daily figure). The numbers come from the statusLine data Claude Code hands to
     /// `minimal-terminal usage tee`, which `bot run` sets up for bot sessions; for other claude sessions chain it
     /// into your own statusLine (see the user docs). Nothing is shown until data has arrived, for an expired window,
     /// or on plans that report no limits. 90% and above use `theme.attention`; otherwise `theme.usage`.
     #[schemars(extend("x-apply" = "immediate"))]
     pub show_claude_usage: Option<bool>,
+    /// Show the local time as `HH:MM` at the right end of the bottom status bar (updated about once a minute).
+    #[schemars(extend("x-apply" = "immediate"))]
+    pub show_clock: Option<bool>,
     /// Agent detection rules; the first rule that matches wins. A group shows the icon of the first of its
     /// terminal panes (active pane first) that runs a matching process. An empty list disables the icons.
     /// An entry that only has a built-in `name` (claude, antigravity) uses that built-in's `match`/`icon`.
@@ -1065,6 +1068,7 @@ ui:
   show_bots: false
   show_bot_activity: false
   show_claude_usage: false
+  show_clock: false
   group_icons:
     - name: claude
     - {{ name: mine, match: ["my-agent", "args:my-agent", "re:^agent[0-9]$"], icon: antigravity }}
@@ -1143,6 +1147,7 @@ startup:
             ("ui: { show_bots: 1 }", "ui.show_bots"),
             ("ui: { show_bot_activity: 1 }", "ui.show_bot_activity"),
             ("ui: { show_claude_usage: 1 }", "ui.show_claude_usage"),
+            ("ui: { show_clock: 1 }", "ui.show_clock"),
             ("ai: { claude_skill: { install: maybe } }", "ai.claude_skill.install"),
             ("ai: { claude_skill: { install: true } }", "ai.claude_skill.install"),
             ("ui: { group_icons: [ { name: x, match: [], icon: claude } ] }", "ui.group_icons[0]"),
