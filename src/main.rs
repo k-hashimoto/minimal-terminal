@@ -12,6 +12,7 @@ mod diskwatch;
 mod docs;
 mod editor;
 mod filetree;
+mod gitstatus;
 mod ipc;
 mod keymap;
 // Shared with the `mt-edit` binary; its client half is unused here.

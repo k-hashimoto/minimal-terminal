@@ -207,6 +207,8 @@ theme:
     selection: "#37373d"       # background of the selected row
     active_file: "#e5c07b"     # file shown in the active editor
     muted: "#858585"           # icons, root path, "...and N more"
+    git_modified: "#e2c08d"     # file with uncommitted changes (M)
+    git_added: "#73c991"        # new / untracked file (U, A)
   attention: "#e3b341"       # sidebar name of a group / bot whose Claude Code waits for a permission
   usage: "#56b6c2"           # status bar: Claude Code 5h / weekly plan usage
   minimized:              # bar a minimized pane folds into (unset => derived from foreground/background)

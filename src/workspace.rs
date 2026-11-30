@@ -598,6 +598,9 @@ pub struct Workspace {
     tree: filetree::Tree,
     /// `tree.rows()` of the last change (rebuilt lazily; `None` = stale).
     tree_rows: Option<Rc<Vec<Row>>>,
+    /// Git status of the tree's files (fetched on a worker thread).
+    git: Rc<crate::gitstatus::GitStatus>,
+    git_watch: crate::gitstatus::GitWatcher,
     tree_focus: FocusHandle,
     tree_scroll: UniformListScrollHandle,
 }
@@ -656,6 +659,8 @@ impl Workspace {
             clock_shown: String::new(),
             tree: filetree::Tree::new(PathBuf::from("/"), Self::tree_opts()),
             tree_rows: None,
+            git: Rc::default(),
+            git_watch: Default::default(),
             tree_focus: cx.focus_handle(),
             tree_scroll: UniformListScrollHandle::default(),
         };
@@ -3162,7 +3167,19 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Take a finished git status run (if any); `true` when the tree must be redrawn.
+    fn git_poll(&mut self) -> bool {
+        match self.git_watch.poll() {
+            Some(st) if *self.git != st => {
+                self.git = Rc::new(st);
+                true
+            }
+            _ => false,
+        }
+    }
+
     fn tree_refresh(&mut self, cx: &mut Context<Self>) {
+        self.git_watch.request(self.tree.root());
         self.tree.refresh();
         self.tree_rows = None;
         cx.notify();
@@ -3402,7 +3419,10 @@ impl Workspace {
                     // within one tick; the process cwd needs no shell integration). A fixed
                     // root and an unchanged cwd are no-ops, so nothing reloads needlessly.
                     this.refresh_root_on_show(cx);
-                    if this.tree.poll() || this.tree_rows.is_none() {
+                    // Git status runs off the UI thread; picked up here and again shortly after.
+                    let git_changed = this.git_poll();
+                    this.git_watch.request(this.tree.root());
+                    if this.tree.poll() || this.tree_rows.is_none() || git_changed {
                         this.tree_rows = None;
                         cx.notify();
                     }
@@ -3411,6 +3431,12 @@ impl Workspace {
             if alive.is_err() {
                 break;
             }
+            smol::Timer::after(std::time::Duration::from_millis(500)).await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                if this.tree_showing() && this.git_poll() {
+                    cx.notify();
+                }
+            });
         })
         .detach();
     }
@@ -4123,9 +4149,12 @@ impl Workspace {
             active: hsla(ft.active_file),
             muted: hsla(ft.muted),
             hover,
+            git_modified: hsla(ft.git_modified),
+            git_added: hsla(ft.git_added),
         };
         let this = cx.entity();
         let sel_ix = self.tree.selected_index(&rows);
+        let git = self.git.clone();
         let active = self.active_editor_path(cx).map(|p| {
             let c = canon_key(&p);
             (p, c)
@@ -4174,7 +4203,7 @@ impl Workspace {
             let rows = rows.clone();
             move |range, _, _| {
                 range
-                    .map(|i| tree_row(i, &rows[i], Some(i) == sel_ix, active.as_ref(), &colors, &row_this))
+                    .map(|i| tree_row(i, &rows[i], Some(i) == sel_ix, active.as_ref(), git.get(&rows[i].path).filter(|_| rows[i].kind == RowKind::File), &colors, &row_this))
                     .collect::<Vec<_>>()
             }
         })
@@ -4647,6 +4676,15 @@ struct TreeColors {
     active: Hsla,
     muted: Hsla,
     hover: Hsla,
+    git_modified: Hsla,
+    git_added: Hsla,
+}
+
+fn git_color(st: crate::gitstatus::GitState, c: &TreeColors) -> Hsla {
+    match st {
+        crate::gitstatus::GitState::Modified => c.git_modified,
+        crate::gitstatus::GitState::Added => c.git_added,
+    }
 }
 
 /// One row of the tree. `active` = (path, canonical path) of the active editor's file.
@@ -4655,6 +4693,7 @@ fn tree_row(
     row: &Row,
     selected: bool,
     active: Option<&(PathBuf, PathBuf)>,
+    git: Option<(crate::gitstatus::GitState, bool)>,
     c: &TreeColors,
     this: &Entity<Workspace>,
 ) -> AnyElement {
@@ -4708,9 +4747,14 @@ fn tree_row(
                 c.dir
             } else if is_active {
                 c.active
+            } else if let Some((st, _)) = git {
+                git_color(st, c)
             } else {
                 c.fg
             };
+            let badge = git.map(|(st, untracked)| {
+                div().flex_none().text_size(px(10.)).text_color(git_color(st, c)).child(st.badge(untracked))
+            });
             base.when(selected, |d| d.bg(c.sel))
                 .when(!selected, |d| d.hover(|h| h.bg(c.hover)))
                 .cursor_pointer()
@@ -4726,6 +4770,7 @@ fn tree_row(
                 })
                 .child(lead)
                 .child(name(color, row.name.clone()))
+                .children(badge)
                 .into_any_element()
         }
     }

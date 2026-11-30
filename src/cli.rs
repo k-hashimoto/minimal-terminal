@@ -575,6 +575,8 @@ pub fn effective_json(cfg: &Config, raw_startup: Option<&Value>) -> Value {
                 "selection": hex(t.filetree.selection),
                 "active_file": hex(t.filetree.active_file),
                 "muted": hex(t.filetree.muted),
+                "git_modified": hex(t.filetree.git_modified),
+                "git_added": hex(t.filetree.git_added),
             },
             "attention": hex(t.attention),
             "usage": hex(t.usage),

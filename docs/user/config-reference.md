@@ -159,6 +159,8 @@ Claude Code に設定を変更させるスキルの自動インストール ([cl
 | `theme.filetree.selection` | `"#rrggbb"` | `"#37373d"` | 選択行の背景色 | 即時 |
 | `theme.filetree.active_file` | `"#rrggbb"` | `"#e5c07b"` | アクティブなエディタのファイルの色 | 即時 |
 | `theme.filetree.muted` | `"#rrggbb"` | `"#858585"` | アイコン・ルートのパス・「…他 N 件」の色 | 即時 |
+| `theme.filetree.git_modified` | `"#rrggbb"` | `"#e2c08d"` (light: `"#9a6700"`) | git で未コミットの変更があるファイルの名前と `M` バッジの色 | 即時 |
+| `theme.filetree.git_added` | `"#rrggbb"` | `"#73c991"` (light: `"#1a7f37"`) | git で新規 (未追跡 `U` / ステージ済み `A`) のファイルの名前とバッジの色 | 即時 |
 | `theme.editor.line_number` | `"#rrggbb"` | `"#858585"` | エディタの行番号の色 | 即時 |
 | `theme.editor.current_line` | `"#rrggbb"` | `"#2a2d2e"` | エディタの現在行の背景色 | 即時 |
 | `theme.editor.selection` | `"#rrggbb"` | `"#264f78"` | エディタの選択範囲の背景色 | 即時 |

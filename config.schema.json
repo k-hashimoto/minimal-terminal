@@ -1761,6 +1761,30 @@
             "#1e1e1e"
           ],
           "default": "#858585"
+        },
+        "git_modified": {
+          "description": "File name and `M` badge of a file with uncommitted changes (modified or staged).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "examples": [
+            "#1e1e1e"
+          ],
+          "default": "#e2c08d"
+        },
+        "git_added": {
+          "description": "File name and `U` / `A` badge of a new file (untracked or newly staged).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "examples": [
+            "#1e1e1e"
+          ],
+          "default": "#73c991"
         }
       },
       "additionalProperties": false
