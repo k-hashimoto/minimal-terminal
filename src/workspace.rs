@@ -2414,7 +2414,7 @@ impl Workspace {
     /// Serve an `mt-edit` request. Per file: an editor that already has it is focused;
     /// otherwise the first file reuses the calling tab's last focused editor (its buffer
     /// is swapped; unsaved changes are asked about first) or, with no editor in that
-    /// tab, is split in next to the calling pane; later files split next to the previous
+    /// tab, is split in next to the calling pane (`split`: always a new editor split that way); later files split next to the previous
     /// one. `wait` requests are answered again when their files are closed/replaced.
     fn handle_ipc(&mut self, inc: Incoming, window: &mut Window, cx: &mut Context<Self>) {
         let Incoming { req, reply } = inc;
@@ -2431,7 +2431,14 @@ impl Workspace {
         let anchor = req
             .pane
             .and_then(|n| self.all_panes().into_iter().map(|p| p.id()).find(|id| id.as_u64() == n));
-        self.open_files(files, anchor, req.wait, None, reply, window, cx);
+        let forced = req.split.as_deref().and_then(|s| match s {
+            "right" => Some(openplan::SplitAxis::Right),
+            "down" => Some(openplan::SplitAxis::Down),
+            "left" => Some(openplan::SplitAxis::Left),
+            "up" => Some(openplan::SplitAxis::Up),
+            _ => None,
+        });
+        self.open_files(files, anchor, req.wait, forced, reply, window, cx);
     }
 
     /// Called from the config poll tick: re-read the list when the bots dir changed (e.g. `bot create`

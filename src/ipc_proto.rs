@@ -63,21 +63,28 @@ pub struct Request {
     /// `send` only: the claude session name (`mt-bot-<bot>-NN`) to deliver to; default = the bot's most recently used open session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
+    /// `open` only: open direction (`right|down|left|up`). Overrides `editor.open_split` for
+    /// this request and always splits a new editor (never reuses one). See `SPLIT_DIRS`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split: Option<String>,
 }
+
+/// Values of `Request::split`.
+pub const SPLIT_DIRS: [&str; 4] = ["right", "down", "left", "up"];
 
 impl Request {
     pub fn open(files: Vec<FileSpec>, pane: Option<u64>, wait: bool) -> Self {
-        Request { v: PROTOCOL_VERSION, op: "open".into(), pane, wait, files, cwd: None, command: None, bot: None, session: None }
+        Request { v: PROTOCOL_VERSION, op: "open".into(), pane, wait, files, cwd: None, command: None, bot: None, session: None, split: None }
     }
 
     /// Open a new terminal pane (split next to `pane`) in `cwd` running `command` (used by `bot run`).
     pub fn term(cwd: String, command: String, pane: Option<u64>) -> Self {
-        Request { v: PROTOCOL_VERSION, op: "term".into(), pane, wait: false, files: Vec::new(), cwd: Some(cwd), command: Some(command), bot: None, session: None }
+        Request { v: PROTOCOL_VERSION, op: "term".into(), pane, wait: false, files: Vec::new(), cwd: Some(cwd), command: Some(command), bot: None, session: None, split: None }
     }
 
     /// Type `line` + Enter into an open session of `bot` (used by `bot send`).
     pub fn send(bot: String, session: Option<String>, line: String) -> Self {
-        Request { v: PROTOCOL_VERSION, op: "send".into(), pane: None, wait: false, files: Vec::new(), cwd: None, command: Some(line), bot: Some(bot), session }
+        Request { v: PROTOCOL_VERSION, op: "send".into(), pane: None, wait: false, files: Vec::new(), cwd: None, command: Some(line), bot: Some(bot), session, split: None }
     }
 
     /// One JSON line (with the trailing newline).
@@ -105,6 +112,9 @@ pub fn parse_request(line: &[u8]) -> Result<Request, String> {
     }
     if r.cwd.is_some() || r.command.is_some() || r.bot.is_some() || r.session.is_some() {
         return Err("`cwd` / `command` / `bot` / `session` are not valid for op `open`".into());
+    }
+    if r.split.as_deref().is_some_and(|s| !SPLIT_DIRS.contains(&s)) {
+        return Err("`split` must be one of right|down|left|up".into());
     }
     if r.files.is_empty() || r.files.len() > MAX_FILES {
         return Err(format!("`files` must contain 1..={MAX_FILES} entries"));
@@ -302,6 +312,18 @@ mod tests {
     fn accepts_minimal_and_defaults() {
         let r = parse_request(br#"{"v":1,"op":"open","files":[{"path":"/x"}]}"#).unwrap();
         assert_eq!((r.pane, r.wait, r.files[0].line), (None, false, None));
+    }
+
+    #[test]
+    fn split_is_validated() {
+        let mut r = Request::open(vec![FileSpec { path: "/x".into(), line: None }], None, false);
+        assert!(parse_request(r.to_line().as_bytes()).is_ok());
+        for d in SPLIT_DIRS {
+            r.split = Some(d.into());
+            assert_eq!(parse_request(r.to_line().as_bytes()).unwrap().split.as_deref(), Some(d));
+        }
+        r.split = Some("sideways".into());
+        assert!(parse_request(r.to_line().as_bytes()).is_err());
     }
 
     #[test]

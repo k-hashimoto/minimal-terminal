@@ -13,28 +13,52 @@ use std::{path::PathBuf, process::ExitCode};
 
 use ipc_proto::{resolve_path, send_request, ClientError, FileSpec, Request, ENV_IPC, ENV_PANE, MAX_FILES};
 
-const USAGE: &str = "usage: mt-edit [--wait] [+LINE] <path> [[+LINE] <path>...]\n\
+const USAGE: &str = "usage: mt-edit [--wait] [--split DIR] [+LINE] <path> [[+LINE] <path>...]\n\
 \n\
   Opens files in the built-in editor of minimal-terminal (next to this pane).\n\
   +LINE      put the cursor on that line of the following path\n\
   -w, --wait do not exit until the editor pane is closed (for $EDITOR / git commit)\n\
+  --split DIR open in a new editor split to the right|down|left|up of this pane (once; beats\n\
+             editor.open_split and never reuses an open editor; same file open = just focus)\n\
   -h, --help show this help\n";
 
 #[derive(Debug, PartialEq, Eq)]
 enum Cmd {
     Help,
     Version,
-    Open { wait: bool, files: Vec<(String, Option<u32>)> },
+    Open { wait: bool, split: Option<String>, files: Vec<(String, Option<u32>)> },
 }
 
 fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Cmd, String> {
     let mut wait = false;
+    let mut split: Option<String> = None;
+    let mut want_split = false;
     let mut files: Vec<(String, Option<u32>)> = Vec::new();
     let mut line: Option<u32> = None;
     let mut rest_are_paths = false;
     for a in args {
+        if want_split {
+            if !ipc_proto::SPLIT_DIRS.contains(&a.as_str()) {
+                return Err(format!("invalid --split `{a}` (right|down|left|up)"));
+            }
+            split = Some(a);
+            want_split = false;
+            continue;
+        }
         if !rest_are_paths {
             match a.as_str() {
+                "--split" => {
+                    want_split = true;
+                    continue;
+                }
+                s if s.starts_with("--split=") => {
+                    let d = &s["--split=".len()..];
+                    if !ipc_proto::SPLIT_DIRS.contains(&d) {
+                        return Err(format!("invalid --split `{d}` (right|down|left|up)"));
+                    }
+                    split = Some(d.to_string());
+                    continue;
+                }
                 "--" => {
                     rest_are_paths = true;
                     continue;
@@ -62,6 +86,9 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Cmd, String> {
         }
         files.push((a, line.take()));
     }
+    if want_split {
+        return Err("`--split` needs right|down|left|up".into());
+    }
     if line.is_some() {
         return Err("`+LINE` must be followed by a path".into());
     }
@@ -71,19 +98,21 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Cmd, String> {
     if files.len() > MAX_FILES {
         return Err(format!("too many files (max {MAX_FILES})"));
     }
-    Ok(Cmd::Open { wait, files })
+    Ok(Cmd::Open { wait, split, files })
 }
 
-fn build_request(files: &[(String, Option<u32>)], cwd: &std::path::Path, pane: Option<u64>, wait: bool) -> Request {
+fn build_request(files: &[(String, Option<u32>)], cwd: &std::path::Path, pane: Option<u64>, wait: bool, split: Option<String>) -> Request {
     let specs = files
         .iter()
         .map(|(p, l)| FileSpec { path: resolve_path(cwd, p).to_string_lossy().into_owned(), line: *l })
         .collect();
-    Request::open(specs, pane, wait)
+    let mut r = Request::open(specs, pane, wait);
+    r.split = split;
+    r
 }
 
 fn main() -> ExitCode {
-    let (wait, files) = match parse_args(std::env::args().skip(1)) {
+    let (wait, split, files) = match parse_args(std::env::args().skip(1)) {
         Ok(Cmd::Help) => {
             print!("{USAGE}");
             return ExitCode::SUCCESS;
@@ -92,7 +121,7 @@ fn main() -> ExitCode {
             println!("mt-edit {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
-        Ok(Cmd::Open { wait, files }) => (wait, files),
+        Ok(Cmd::Open { wait, split, files }) => (wait, split, files),
         Err(e) => {
             eprintln!("mt-edit: {e}\n{USAGE}");
             return ExitCode::from(2);
@@ -110,7 +139,7 @@ fn main() -> ExitCode {
         }
     };
     let pane = std::env::var(ENV_PANE).ok().and_then(|s| s.trim().parse::<u64>().ok());
-    let req = build_request(&files, &cwd, pane, wait);
+    let req = build_request(&files, &cwd, pane, wait, split);
     match send_request(&sock, &req) {
         Ok(()) => ExitCode::SUCCESS,
         Err(ClientError::Connect(e)) => {
@@ -136,7 +165,7 @@ mod tests {
         parse_args(a.iter().map(|s| s.to_string()))
     }
     fn open(wait: bool, f: &[(&str, Option<u32>)]) -> Result<Cmd, String> {
-        Ok(Cmd::Open { wait, files: f.iter().map(|(a, b)| (a.to_string(), *b)).collect() })
+        Ok(Cmd::Open { wait, split: None, files: f.iter().map(|(a, b)| (a.to_string(), *b)).collect() })
     }
 
     #[test]
@@ -147,6 +176,16 @@ mod tests {
         assert_eq!(p(&["--wait", "x"]), open(true, &[("x", None)]));
         assert_eq!(p(&["+7", "-w", "x"]), open(true, &[("x", Some(7))]));
         assert_eq!(p(&["x", "--wait"]), open(true, &[("x", None)]));
+    }
+
+    #[test]
+    fn split_option() {
+        let with = |d: &str| Ok(Cmd::Open { wait: false, split: Some(d.into()), files: vec![("a".into(), None)] });
+        assert_eq!(p(&["--split", "up", "a"]), with("up"));
+        assert_eq!(p(&["a", "--split=left"]), with("left"));
+        assert!(p(&["--split", "a"]).is_err());
+        assert!(p(&["--split=sideways", "a"]).is_err());
+        assert!(p(&["a", "--split"]).is_err());
     }
 
     #[test]
@@ -178,7 +217,8 @@ mod tests {
     #[test]
     fn request_has_absolute_cleaned_paths() {
         let files = vec![("a/../b.txt".to_string(), Some(4)), ("/abs/c".to_string(), None)];
-        let r = build_request(&files, std::path::Path::new("/w"), Some(3), true);
+        let r = build_request(&files, std::path::Path::new("/w"), Some(3), true, Some("left".into()));
+        assert_eq!(r.split.as_deref(), Some("left"));
         assert_eq!(r.files[0], FileSpec { path: "/w/b.txt".into(), line: Some(4) });
         assert_eq!(r.files[1].path, "/abs/c");
         assert_eq!((r.pane, r.wait), (Some(3), true));
