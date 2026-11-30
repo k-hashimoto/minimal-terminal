@@ -206,6 +206,8 @@ pub struct UiConfig {
     pub show_bot_activity: bool,
     /// Show Claude Code's 5-hour / weekly plan usage in the status bar (needs the data `usage tee` records).
     pub show_claude_usage: bool,
+    /// Show the local time (HH:MM) in the status bar.
+    pub show_clock: bool,
     /// Agent detection rules (first match wins); `[]` = no icons.
     pub group_icons: Vec<crate::agent_icons::IconRule>,
 }
@@ -286,7 +288,7 @@ const DEFAULT_CONFIG_YAML: &str = DARK_THEME_YAML;
 /// Empty starting point that the embedded YAML is applied onto.
 fn blank() -> Config {
     Config {
-        ui: UiConfig { sidebar_width: 0.0, show_group_icons: false, show_bots: false, show_bot_activity: false, show_claude_usage: false, group_icons: Vec::new() },
+        ui: UiConfig { sidebar_width: 0.0, show_group_icons: false, show_bots: false, show_bot_activity: false, show_claude_usage: false, show_clock: false, group_icons: Vec::new() },
         session: SessionConfig { restore: true, restore_window: true, resume_claude: true, save_interval_secs: 2 },
         ai: AiConfig { claude_skill_install: crate::claude_skill::InstallMode::Ask },
         filetree: FiletreeConfig { root: None, show_hidden: false, respect_gitignore: true, max_entries: 5000 },
@@ -913,7 +915,7 @@ pub(crate) fn expand_tilde(v: &str) -> PathBuf {
 }
 
 fn read_ui(m: &Mapping, out: &mut UiConfig) {
-    check_keys(m, "ui.", &["sidebar_width", "show_group_icons", "show_bots", "show_bot_activity", "show_claude_usage", "group_icons"]);
+    check_keys(m, "ui.", &["sidebar_width", "show_group_icons", "show_bots", "show_bot_activity", "show_claude_usage", "show_clock", "group_icons"]);
     if let Some(v) = field::<bool>(m, "ui", "show_group_icons") {
         out.show_group_icons = v;
     }
@@ -925,6 +927,9 @@ fn read_ui(m: &Mapping, out: &mut UiConfig) {
     }
     if let Some(v) = field::<bool>(m, "ui", "show_claude_usage") {
         out.show_claude_usage = v;
+    }
+    if let Some(v) = field::<bool>(m, "ui", "show_clock") {
+        out.show_clock = v;
     }
     if let Some(v) = m.get("group_icons").filter(|v| !v.is_null()) {
         out.group_icons = crate::agent_icons::parse_rules(v);
@@ -1656,7 +1661,7 @@ mod tests {
             let v: Value = serde_yaml_ng::from_str(y).unwrap();
             let m = v.as_mapping().unwrap();
             for (sec, keys) in [
-                ("ui", &["sidebar_width", "show_group_icons", "show_bots", "show_bot_activity", "show_claude_usage", "group_icons"][..]),
+                ("ui", &["sidebar_width", "show_group_icons", "show_bots", "show_bot_activity", "show_claude_usage", "show_clock", "group_icons"][..]),
                 (
                     "editor",
                     &["tab_width", "insert_spaces", "line_numbers", "wrap", "open_split", "set_editor_env", "syntax_highlight", "syntax_max_bytes", "large_file_warn_bytes"],

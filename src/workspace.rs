@@ -575,6 +575,8 @@ pub struct Workspace {
     usage: Option<(crate::usage::Usage, Option<std::time::SystemTime>)>,
     /// What the status bar shows (`usage.visible(now)`): (label, percent) items and whether any is high.
     usage_shown: (Vec<(&'static str, u32)>, bool),
+    /// Status bar clock text (`HH:MM`, empty when off); recomputed on the poll tick.
+    clock_shown: String,
     tree: filetree::Tree,
     /// `tree.rows()` of the last change (rebuilt lazily; `None` = stale).
     tree_rows: Option<Rc<Vec<Row>>>,
@@ -632,6 +634,7 @@ impl Workspace {
             attention_panes: Default::default(),
             usage: None,
             usage_shown: Default::default(),
+            clock_shown: String::new(),
             tree: filetree::Tree::new(PathBuf::from("/"), Self::tree_opts()),
             tree_rows: None,
             tree_focus: cx.focus_handle(),
@@ -2429,6 +2432,19 @@ impl Workspace {
         if self.refresh_usage() {
             cx.notify();
         }
+        if self.refresh_clock() {
+            cx.notify();
+        }
+    }
+
+    /// Recompute the status bar clock; true when the minute changed (so about once a minute).
+    fn refresh_clock(&mut self) -> bool {
+        let now = if config::get().ui.show_clock { local_hhmm() } else { String::new() };
+        if now == self.clock_shown {
+            return false;
+        }
+        self.clock_shown = now;
+        true
     }
 
     /// Re-read the plan usage file when it changed and recompute what the status bar shows (windows expire by
@@ -4182,10 +4198,6 @@ impl Render for Workspace {
         let mut leaves = Vec::new();
         tab.root.leaves(&mut leaves);
         let multi = leaves.len() > 1;
-        let pane_ix = leaves
-            .iter()
-            .position(|p| p.id() == tab.active.id())
-            .unwrap_or(0);
 
         let tab_labels: Vec<String> = group
             .tabs
@@ -4321,23 +4333,10 @@ impl Render for Workspace {
             // No top border: it painted a second translucent layer (a lighter band).
             .border_t_0()
             .text_color(hsla(mix(th.foreground, th.background, 0.35)))
-            .left(format!(
-                "{}  ·  Tab {}/{}  ·  Pane {}/{}{}",
-                group.name,
-                group.active_tab + 1,
-                group.tabs.len(),
-                pane_ix + 1,
-                leaves.len(),
-                self.notice.as_ref().map(|(_, n)| format!("  ·  {n}")).unwrap_or_default()
-            ))
+            // Only transient notices on the left; the permanent items are the Claude usage and the clock.
+            .left(self.notice.as_ref().map(|(_, n)| n.clone()).unwrap_or_default())
             .when(!self.usage_shown.0.is_empty(), |b| b.right(self.usage_element(th)))
-            .right(match &tab.active {
-                Pane::Term(t) => {
-                    let (cols, rows) = t.read(cx).size;
-                    format!("{cols}×{rows}  ·  {} {}pt", config::get().font.family, config::get().font.size)
-                }
-                Pane::Edit(e) => e.read(cx).status(),
-            });
+            .when(!self.clock_shown.is_empty(), |b| b.right(self.clock_shown.clone()));
 
         let (top_row, sidebar) = self.render_chrome(tree_rows, cx);
         let modal = self.modal_active();
@@ -4669,4 +4668,15 @@ impl EntityInputHandler for Workspace {
     fn character_index_for_point(&mut self, _: gpui_kit::Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
         Some(0)
     }
+}
+
+/// Local time as `HH:MM`.
+fn local_hhmm() -> String {
+    let t = unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&now, &mut tm);
+        tm
+    };
+    format!("{:02}:{:02}", t.tm_hour, t.tm_min)
 }
