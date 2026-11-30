@@ -578,6 +578,7 @@ pub fn effective_json(cfg: &Config, raw_startup: Option<&Value>) -> Value {
             },
             "attention": hex(t.attention),
             "usage": hex(t.usage),
+            "minimized": { "background": hex(t.minimized.background), "foreground": hex(t.minimized.foreground) },
         },
         "theme_dirs": cfg.theme_dirs.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
         "ui": {

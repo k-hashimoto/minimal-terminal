@@ -128,7 +128,7 @@ actions!(
         NextPane, ToggleSidebar, NewGroup, NextGroup, PrevGroup, NewEditorTab, SplitEditorRight,
         SplitEditorDown, ToggleFileTree, RevealInTree, PrevPane, ShowShortcuts, HideApp,
         MinimizeWindow, ToggleFullscreen, SelectTab1, SelectTab2, SelectTab3, SelectTab4,
-        SelectTab5, SelectTab6, SelectTab7, SelectTab8, SelectTab9, PromptTab
+        SelectTab5, SelectTab6, SelectTab7, SelectTab8, SelectTab9, PromptTab, ToggleMinimizePane, ToggleMaximizePane
     ]
 );
 
@@ -173,6 +173,18 @@ pub fn bind_keys(cx: &mut App) {
     crate::keymap::apply(cx);
 }
 
+/// Thickness of a minimized pane's bar along a split of this axis: stacked panes (`Vertical`) fold into a
+/// one-line bar, side-by-side panes (`Horizontal`) into a narrow vertical strip.
+pub const BAR_HEIGHT: f32 = 22.0;
+pub const BAR_WIDTH: f32 = 28.0;
+
+fn bar_thickness(axis: Axis) -> f32 {
+    match axis {
+        Axis::Vertical => BAR_HEIGHT,
+        Axis::Horizontal => BAR_WIDTH,
+    }
+}
+
 /// What a pane shows: a terminal or an editor. Tabs, splits, focus and closing
 /// treat both alike.
 #[derive(Clone)]
@@ -214,6 +226,29 @@ impl Pane {
         match self {
             Pane::Term(p) => p.read(cx).title.clone(),
             Pane::Edit(p) => Some(p.read(cx).display_title()),
+        }
+    }
+
+    /// Title shown in a minimized bar: the shell's title, else the working directory's name.
+    fn bar_title(&self, cx: &App) -> String {
+        if let Some(t) = self.title(cx).filter(|t| !t.is_empty()) {
+            return t;
+        }
+        match self {
+            Pane::Term(p) => p
+                .read(cx)
+                .cwd()
+                .and_then(|d| d.file_name().map(|n| n.to_string_lossy().into_owned()))
+                .unwrap_or_else(|| "Terminal".into()),
+            Pane::Edit(_) => "Untitled".into(),
+        }
+    }
+
+    /// Glyph for the narrow strip (no room for a title).
+    fn bar_icon(&self) -> &'static str {
+        match self {
+            Pane::Term(_) => "▸",
+            Pane::Edit(_) => "✎",
         }
     }
 
@@ -262,6 +297,19 @@ impl Node {
             Node::Leaf(p) => (p.id() == id).then_some(above),
             Node::Split { axis, children, .. } => {
                 children.iter().find_map(|c| c.in_side_by_side(id, above || *axis == Axis::Horizontal))
+            }
+        }
+    }
+
+    /// Size along `axis` when every leaf under this node is minimized (so the node can be a fixed-size
+    /// bar region in its parent split); `None` when something is still shown.
+    fn bar_extent(&self, axis: Axis, min: &std::collections::HashSet<EntityId>) -> Option<f32> {
+        match self {
+            Node::Leaf(p) => min.contains(&p.id()).then_some(bar_thickness(axis)),
+            Node::Split { axis: a, children, .. } => {
+                let ext: Option<Vec<f32>> = children.iter().map(|c| c.bar_extent(axis, min)).collect();
+                let ext = ext?;
+                Some(if *a == axis { ext.iter().sum() } else { ext.into_iter().fold(0.0, f32::max) })
             }
         }
     }
@@ -484,6 +532,10 @@ pub struct Workspace {
     waiters: Waiters<EntityId>,
     /// Editor panes by last focus, most recent last (`mt-edit` reuses the latest of a tab).
     editor_mru: std::cell::RefCell<Vec<EntityId>>,
+    /// Panes folded into a bar (`ToggleMinimizePane`). Their PTY / buffer keeps running; only the view is replaced.
+    minimized: std::collections::HashSet<EntityId>,
+    /// Maximized panes (every other pane of their tab folded), with the panes that were already folded before.
+    maximized: std::collections::HashMap<EntityId, std::collections::HashSet<EntityId>>,
     /// The session last written (or restored), to skip writes when nothing changed.
     session_last: Option<session::Session>,
     /// A session write failure was already reported on stderr.
@@ -558,6 +610,8 @@ impl Workspace {
             notice_gen: 0,
             waiters: Waiters::default(),
             editor_mru: Default::default(),
+            minimized: Default::default(),
+            maximized: Default::default(),
             session_last: None,
             session_err_logged: false,
             sidebar_mode: session::SidebarMode::Groups,
@@ -1376,6 +1430,8 @@ impl Workspace {
 
     fn close_pane(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
         self.release_waiters(&[id]);
+        self.minimized.remove(&id);
+        self.maximized.remove(&id);
         let Some((gi, ti)) = self
             .groups
             .iter()
@@ -1391,10 +1447,13 @@ impl Workspace {
                 let active = if tab.active.id() == id {
                     let mut leaves = Vec::new();
                     root.leaves(&mut leaves);
-                    leaves.remove(0)
+                    // Prefer a pane that is shown; if the closed one was the last shown pane, bring the first back.
+                    let ix = leaves.iter().position(|p| !self.minimized.contains(&p.id())).unwrap_or(0);
+                    leaves.remove(ix)
                 } else {
                     tab.active
                 };
+                self.minimized.remove(&active.id());
                 g.tabs.insert(ti, TabState { title: tab.title, root, active });
             }
             None => {
@@ -1469,19 +1528,150 @@ impl Workspace {
     }
 
     fn step_pane(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let minimized = std::mem::take(&mut self.minimized);
+        self.step_pane_among(delta, &minimized);
+        self.minimized = minimized;
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    fn step_pane_among(&mut self, delta: isize, minimized: &std::collections::HashSet<EntityId>) {
         let g = self.group_mut();
         let Some(tab) = g.tabs.get_mut(g.active_tab) else {
             return;
         };
         let mut leaves = Vec::new();
         tab.root.leaves(&mut leaves);
+        // Minimized panes are skipped (they have no view to focus).
+        leaves.retain(|p| p.id() == tab.active.id() || !minimized.contains(&p.id()));
         let ix = leaves
             .iter()
             .position(|p| p.id() == tab.active.id())
             .unwrap_or(0);
         tab.active = leaves[(ix as isize + delta).rem_euclid(leaves.len() as isize) as usize].clone();
+    }
+
+    /// Fold the focused pane into a bar, or (when it is the only pane still shown) bring every folded pane
+    /// of the tab back. The folded pane keeps running; focus moves to the next pane that is shown.
+    fn toggle_minimize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let g = self.group();
+        let Some(tab) = g.tabs.get(g.active_tab) else {
+            return;
+        };
+        let mut leaves = Vec::new();
+        tab.root.leaves(&mut leaves);
+        let shown = leaves.iter().filter(|p| !self.minimized.contains(&p.id())).count();
+        if shown <= 1 {
+            // "Restore" of a maximized pane puts back what was folded before.
+            let id = tab.active.id();
+            if self.maximized.contains_key(&id) {
+                self.toggle_maximize_pane(id, window, cx);
+                return;
+            }
+            for p in &leaves {
+                self.minimized.remove(&p.id());
+            }
+        } else {
+            let id = tab.active.id();
+            self.drop_maximized_in_tab_of(id);
+            self.step_pane(1, window, cx);
+            self.minimized.insert(id);
+        }
         self.focus_active(window, cx);
         cx.notify();
+    }
+
+    /// Bar click: show the pane again and focus it (this ends a maximized state of its tab).
+    fn restore_pane(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        self.activate_pane(id, window, cx);
+    }
+
+    /// Leaves of the tab that holds `id` (current group first).
+    fn tab_leaves_of(&self, id: EntityId) -> Vec<Pane> {
+        let mut v = Vec::new();
+        for g in &self.groups {
+            if let Some(t) = g.tabs.iter().find(|t| t.root.contains(id)) {
+                t.root.leaves(&mut v);
+                break;
+            }
+        }
+        v
+    }
+
+    /// `id` is maximized: it is shown and every other pane of its tab is folded.
+    fn is_maximized(&self, id: EntityId) -> bool {
+        self.maximized.contains_key(&id)
+            && !self.minimized.contains(&id)
+            && self.tab_leaves_of(id).iter().all(|p| p.id() == id || self.minimized.contains(&p.id()))
+    }
+
+    /// Forget maximized states of the tab holding `id` (its folded set is being changed by hand).
+    fn drop_maximized_in_tab_of(&mut self, id: EntityId) {
+        for p in self.tab_leaves_of(id) {
+            self.maximized.remove(&p.id());
+        }
+    }
+
+    /// Fold the pane `id` (no-op when it is the last one shown).
+    fn minimize_pane(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let leaves = self.tab_leaves_of(id);
+        let shown = leaves.iter().filter(|p| !self.minimized.contains(&p.id())).count();
+        if shown <= 1 || self.minimized.contains(&id) {
+            return;
+        }
+        self.drop_maximized_in_tab_of(id);
+        let was_active = self.groups[self.cur].tabs.get(self.groups[self.cur].active_tab).is_some_and(|t| t.active.id() == id);
+        if was_active {
+            self.step_pane(1, window, cx);
+        }
+        self.minimized.insert(id);
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    /// Maximize `id` (fold every other pane of its tab), or when it already is, return to the folded set
+    /// from before maximizing.
+    fn toggle_maximize_pane(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let leaves = self.tab_leaves_of(id);
+        if self.is_maximized(id) {
+            let before = self.maximized.remove(&id).unwrap_or_default();
+            for p in &leaves {
+                if before.contains(&p.id()) {
+                    self.minimized.insert(p.id());
+                } else {
+                    self.minimized.remove(&p.id());
+                }
+            }
+        } else {
+            if leaves.len() < 2 {
+                return;
+            }
+            self.drop_maximized_in_tab_of(id);
+            let before = leaves.iter().map(|p| p.id()).filter(|i| self.minimized.contains(i)).collect();
+            for p in &leaves {
+                if p.id() != id {
+                    self.minimized.insert(p.id());
+                }
+            }
+            self.minimized.remove(&id);
+            self.maximized.insert(id, before);
+        }
+        self.activate_pane_keep(id);
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    /// Make `id` its tab's active pane without touching the folded set.
+    fn activate_pane_keep(&mut self, id: EntityId) {
+        for g in self.groups.iter_mut() {
+            if let Some(t) = g.tabs.iter_mut().find(|t| t.root.contains(id)) {
+                let mut v = Vec::new();
+                t.root.leaves(&mut v);
+                if let Some(p) = v.into_iter().find(|p| p.id() == id) {
+                    t.active = p;
+                }
+            }
+        }
     }
 
     // ---- editor: open/save prompts and the unsaved-changes dialog ---------
@@ -1538,6 +1728,14 @@ impl Workspace {
                 g.tabs[ti].root.leaves(&mut v);
                 if let Some(p) = v.into_iter().find(|p| p.id() == id) {
                     g.tabs[ti].active = p;
+                }
+                // Selecting a minimized pane (IPC / bot activation) brings it back.
+                if self.minimized.remove(&id) {
+                    let mut ids = Vec::new();
+                    g.tabs[ti].root.leaves(&mut ids);
+                    for p in ids {
+                        self.maximized.remove(&p.id());
+                    }
                 }
                 g.active_tab = ti;
                 self.cur = gi;
@@ -3849,18 +4047,29 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn render_node(&self, node: &Node, active: EntityId, multi: bool) -> AnyElement {
+    /// `parent`: axis of the split this node sits in (decides the bar's orientation).
+    fn render_node(&self, node: &Node, active: EntityId, multi: bool, parent: Option<Axis>, cx: &mut Context<Self>) -> AnyElement {
         match node {
-            Node::Leaf(pane) => div()
-                .size_full()
-                .border(px(PANE_BORDER))
-                .border_color(if multi && pane.id() == active {
-                    hsla(0x3b8eea)
-                } else {
-                    bg_alpha(config::get().theme.background)
-                })
-                .child(pane.element())
-                .into_any_element(),
+            Node::Leaf(pane) if parent.is_some() && self.minimized.contains(&pane.id()) => {
+                self.render_bar(pane, parent.unwrap_or(Axis::Vertical), cx)
+            }
+            Node::Leaf(pane) => {
+                let id = pane.id();
+                let grp = format!("pane-{}", id.as_u64());
+                div()
+                    .group(grp.clone())
+                    .relative()
+                    .size_full()
+                    .border(px(PANE_BORDER))
+                    .border_color(if multi && id == active {
+                        hsla(0x3b8eea)
+                    } else {
+                        bg_alpha(config::get().theme.background)
+                    })
+                    .child(pane.element())
+                    .children(multi.then(|| self.render_pane_buttons(id, grp, cx)))
+                    .into_any_element()
+            }
             Node::Split {
                 axis,
                 state,
@@ -3874,7 +4083,11 @@ impl Workspace {
                 }
                 .with_state(state)
                 .children(children.iter().enumerate().map(|(i, c)| {
-                    let panel = resizable_panel().child(self.render_node(c, active, multi));
+                    let panel = resizable_panel().child(self.render_node(c, active, multi, Some(*axis), cx));
+                    // A fully folded child is a fixed-size bar region; the others share the freed space.
+                    if let Some(ext) = c.bar_extent(*axis, &self.minimized) {
+                        return panel.size(px(ext)).size_range(px(ext)..px(ext)).fixed();
+                    }
                     match init.get(i) {
                         Some(px_size) => panel.size(px(*px_size)),
                         None => panel,
@@ -3882,6 +4095,75 @@ impl Workspace {
                 }));
                 div().size_full().child(group).into_any_element()
             }
+        }
+    }
+
+    /// Small buttons in a pane's top-right corner, visible while the pointer is over the pane:
+    /// fold it, and maximize it (or, while it is maximized, put the folded set back).
+    fn render_pane_buttons(&self, id: EntityId, grp: String, cx: &mut Context<Self>) -> AnyElement {
+        let th = &config::get().theme.minimized;
+        let (bg, fg) = (hsla(th.background), hsla(th.foreground));
+        let leaves = self.tab_leaves_of(id);
+        let can_fold = leaves.iter().filter(|p| !self.minimized.contains(&p.id())).count() > 1;
+        let maxed = self.is_maximized(id);
+        let button = |name: &'static str, glyph: &'static str, cx: &mut Context<Self>, f: fn(&mut Self, EntityId, &mut Window, &mut Context<Self>)| {
+            div()
+                .id((name, id.as_u64()))
+                .w(px(20.))
+                .h(px(18.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(3.))
+                .bg(bg)
+                .text_color(fg)
+                .text_size(px(12.))
+                .cursor_pointer()
+                .child(glyph)
+                .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, w, cx| {
+                    cx.stop_propagation();
+                    f(this, id, w, cx)
+                }))
+        };
+        let fold = can_fold.then(|| button("pane-fold", "–", cx, Self::minimize_pane));
+        let max = button("pane-max", if maxed { "❐" } else { "□" }, cx, Self::toggle_maximize_pane);
+        div()
+            .absolute()
+            .top(px(4.))
+            .right(px(8.))
+            .flex()
+            .gap(px(4.))
+            .opacity(0.)
+            .group_hover(grp, |s| s.opacity(1.))
+            .children(fold)
+            .child(max)
+            .into_any_element()
+    }
+
+    /// The bar a minimized pane is folded into: a one-line bar (title + expand mark) in a stacked split, a
+    /// narrow strip (icon only) in a side-by-side split. Clicking it restores the pane.
+    fn render_bar(&self, pane: &Pane, parent: Axis, cx: &mut Context<Self>) -> AnyElement {
+        let th = &config::get().theme.minimized;
+        let (bg, fg) = (hsla(th.background), hsla(th.foreground));
+        let id = pane.id();
+        let bar = div()
+            .id(("pane-bar", id.as_u64()))
+            .size_full()
+            .bg(bg)
+            .text_color(fg)
+            .text_size(px(12.))
+            .cursor_pointer()
+            .overflow_hidden()
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, w, cx| this.restore_pane(id, w, cx)));
+        match parent {
+            Axis::Vertical => {
+                let title = pane.bar_title(cx);
+                bar.flex().flex_row().items_center().gap(px(6.)).px(px(8.))
+                    .child("▸")
+                    .child(div().flex_1().min_w(px(0.)).overflow_hidden().whitespace_nowrap().child(title))
+                    .into_any_element()
+            }
+            Axis::Horizontal => bar.flex().items_center().justify_center().child(pane.bar_icon()).into_any_element(),
         }
     }
 }
@@ -4135,6 +4417,13 @@ impl Render for Workspace {
                 .on_action(cx.listener(|this, _: &NextTab, w, cx| this.cycle_tab(1, w, cx)))
                 .on_action(cx.listener(|this, _: &PrevTab, w, cx| this.cycle_tab(-1, w, cx)))
                 .on_action(cx.listener(|this, _: &NextPane, w, cx| this.next_pane(w, cx)))
+                .on_action(cx.listener(|this, _: &ToggleMinimizePane, w, cx| this.toggle_minimize(w, cx)))
+                .on_action(cx.listener(|this, _: &ToggleMaximizePane, w, cx| {
+                    let g = &this.groups[this.cur];
+                    if let Some(id) = g.tabs.get(g.active_tab).map(|t| t.active.id()) {
+                        this.toggle_maximize_pane(id, w, cx);
+                    }
+                }))
                 .on_action(cx.listener(|this, _: &PrevPane, w, cx| this.step_pane(-1, w, cx)))
                 .on_action(cx.listener(|this, _: &ShowShortcuts, w, cx| this.show_shortcuts(w, cx)))
                 .on_action(cx.listener(|_, _: &HideApp, _, cx| cx.hide()))
@@ -4193,7 +4482,7 @@ impl Render for Workspace {
                                 div()
                                     .flex_1()
                                     .min_h(px(0.))
-                                    .child(self.render_node(&tab.root, tab.active.id(), multi)),
+                                    .child(self.render_node(&tab.root, tab.active.id(), multi, None, cx)),
                             )
                             .child(status),
                     ),

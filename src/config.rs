@@ -87,6 +87,15 @@ pub struct ThemeConfig {
     pub attention: u32,
     /// Status bar colour of the Claude Code plan usage (`theme.usage`).
     pub usage: u32,
+    /// Bar a minimized pane folds into (`theme.minimized`).
+    pub minimized: MinimizedColors,
+}
+
+/// Colors of a minimized pane's bar (`theme.minimized`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MinimizedColors {
+    pub background: u32,
+    pub foreground: u32,
 }
 
 /// Colors of the sidebar file tree (`theme.filetree`).
@@ -317,6 +326,7 @@ fn blank() -> Config {
             filetree: derive_filetree_colors(0, 0),
             attention: derive_attention_color(0, 0),
             usage: derive_usage_color(0, 0),
+            minimized: derive_minimized_colors(0, 0),
         },
         theme_source: None,
         theme_dirs: Vec::new(),
@@ -1278,7 +1288,7 @@ fn load_theme_layer(spec: &str, dir: Option<&std::path::Path>, theme_dirs: &[Pat
 }
 
 fn read_theme(m: &Mapping, sec: &str, out: &mut ThemeConfig) {
-    check_keys(m, &format!("{sec}."), &["mode", "foreground", "background", "ansi", "editor", "filetree", "attention", "usage"]);
+    check_keys(m, &format!("{sec}."), &["mode", "foreground", "background", "ansi", "editor", "filetree", "attention", "usage", "minimized"]);
     if let Some(s) = field::<String>(m, sec, "mode") {
         match s.as_str() {
             "dark" => out.mode = ThemeModeSetting::Dark,
@@ -1297,6 +1307,7 @@ fn read_theme(m: &Mapping, sec: &str, out: &mut ThemeConfig) {
     }
     read_editor_colors(m, sec, out);
     read_filetree_colors(m, sec, out);
+    read_minimized_colors(m, sec, out);
     match color_field(m, sec, "attention") {
         Some(c) => out.attention = c,
         None if ["foreground", "background"].iter().any(|k| m.get(*k).is_some_and(|v| !v.is_null())) => {
@@ -1428,6 +1439,37 @@ fn read_filetree_colors(m: &Mapping, sec: &str, out: &mut ThemeConfig) {
     pick("selection", &mut out.filetree.selection, d.selection);
     pick("active_file", &mut out.filetree.active_file, d.active_file);
     pick("muted", &mut out.filetree.muted, d.muted);
+}
+
+/// `theme.minimized.*`: same rule as `filetree` (explicit wins; a layer that sets foreground/background
+/// without them gets colors derived from those).
+fn read_minimized_colors(m: &Mapping, sec: &str, out: &mut ThemeConfig) {
+    let mm = match m.get("minimized") {
+        None | Some(Value::Null) => None,
+        Some(Value::Mapping(mm)) => {
+            check_keys(mm, &format!("{sec}.minimized."), &["background", "foreground"]);
+            Some(mm)
+        }
+        Some(_) => {
+            warn(format!("invalid `{sec}.minimized`: must be a mapping; using default"));
+            None
+        }
+    };
+    let colors_changed = ["foreground", "background"].iter().any(|k| m.get(*k).is_some_and(|v| !v.is_null()));
+    let d = derive_minimized_colors(out.foreground, out.background);
+    let sec = format!("{sec}.minimized");
+    let pick = |key: &str, cur: &mut u32, derived: u32| match mm.and_then(|mm| color_field(mm, &sec, key)) {
+        Some(c) => *cur = c,
+        None if colors_changed => *cur = derived,
+        None => {}
+    };
+    pick("background", &mut out.minimized.background, d.background);
+    pick("foreground", &mut out.minimized.foreground, d.foreground);
+}
+
+/// Minimized-pane bar colors: the background nudged toward the foreground, text slightly dimmed.
+pub fn derive_minimized_colors(fg: u32, bg: u32) -> MinimizedColors {
+    MinimizedColors { background: mix_rgb(bg, fg, 0.12), foreground: mix_rgb(bg, fg, 0.7) }
 }
 
 /// Attention colour (amber) derived from the background's lightness.
@@ -1623,7 +1665,7 @@ mod tests {
                 ("font", &["family", "fallback", "size", "line_height"]),
                 ("window", &["columns", "rows", "opacity", "blur"]),
                 ("terminal", &["working_directory", "scrollback", "env"]),
-                ("theme", &["mode", "foreground", "background", "ansi", "attention", "usage"]),
+                ("theme", &["mode", "foreground", "background", "ansi", "attention", "usage", "minimized"]),
             ] {
                 let s = m.get(sec).and_then(|s| s.as_mapping()).unwrap_or_else(|| panic!("{name}: {sec}"));
                 for k in keys {
@@ -2348,6 +2390,23 @@ mod tests {
             assert_eq!((t.foreground, t.directory, t.selection, t.active_file, t.muted), (g("foreground"), g("directory"), g("selection"), g("active_file"), g("muted")));
         }
         assert_eq!(derive_filetree_colors(0xd4d4d4, 0x1e1e1e).directory, Config::default().theme.filetree.directory);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn minimized_colors_defaults_overrides_and_legacy_derivation() {
+        let c = Config::default();
+        let bg = parse_color("#343434").unwrap();
+        assert_eq!(c.theme.minimized.background, bg);
+        let c = parse("theme:\n  minimized:\n    background: \"#010203\"\n    foreground: red\n", "t");
+        assert_eq!(c.theme.minimized.background, 0x010203);
+        assert_eq!(c.theme.minimized.foreground, Config::default().theme.minimized.foreground); // invalid => default
+        assert_eq!(parse("theme:\n  minimized: 5\n", "t").theme.minimized, Config::default().theme.minimized);
+        // a legacy theme (only foreground/background) derives its own bar colors
+        let d = tmpdir("minimized-legacy");
+        std::fs::write(d.join("themes/old.yaml"), "mode: light\nforeground: \"#111111\"\nbackground: \"#f0f0f0\"\n").unwrap();
+        let c = parse_in("theme: old.yaml\n", &d);
+        assert_eq!(c.theme.minimized, derive_minimized_colors(0x111111, 0xf0f0f0));
         let _ = std::fs::remove_dir_all(&d);
     }
 }

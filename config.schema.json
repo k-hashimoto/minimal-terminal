@@ -112,6 +112,17 @@
                     "#1e1e1e"
                   ],
                   "default": "#56b6c2"
+                },
+                "minimized": {
+                  "description": "Bar a minimized pane (`toggle_minimize_pane`) folds into.",
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/MinimizedColorsSection"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               },
               "additionalProperties": false
@@ -689,6 +700,42 @@
             }
           ],
           "default": "cmd-["
+        },
+        "toggle_minimize_pane": {
+          "description": "Minimize / Restore Pane (global scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "cmd-shift-m"
+        },
+        "toggle_maximize_pane": {
+          "description": "Maximize / Restore Pane (global scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "cmd-shift-enter"
         },
         "toggle_sidebar": {
           "description": "Toggle Sidebar (global scope).",
@@ -1678,6 +1725,37 @@
             "#1e1e1e"
           ],
           "default": "#858585"
+        }
+      },
+      "additionalProperties": false
+    },
+    "MinimizedColorsSection": {
+      "description": "`theme.minimized`: colors of the bar a minimized pane is folded into. Unset values are derived from the\ntheme's foreground/background.",
+      "type": "object",
+      "properties": {
+        "background": {
+          "description": "Bar background (unset => the background nudged toward the foreground).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "examples": [
+            "#1e1e1e"
+          ],
+          "default": "#343434"
+        },
+        "foreground": {
+          "description": "Bar text / icon color (unset => the foreground, slightly dimmed).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "examples": [
+            "#1e1e1e"
+          ],
+          "default": "#9d9d9d"
         }
       },
       "additionalProperties": false
