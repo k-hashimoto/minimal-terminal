@@ -109,6 +109,7 @@ macOS 前提です (`Cmd` = ⌘、`Ctrl` = ⌃、`Opt` = ⌥)。表のキーは�
 | `Cmd+←` / `Cmd+→` | 行頭 / 行末 |
 | `Cmd+↑` / `Cmd+↓` | 文書の先頭 / 末尾 |
 | `Opt+←` / `Opt+→` | 単語単位で移動 |
+| `Opt+↑` / `Opt+↓` | 段落 (空行区切り) 単位で移動 (`Shift` で範囲選択) |
 | `Opt+Backspace` / `Opt+Delete` | 単語単位で削除 |
 | `Cmd+Backspace` | 行頭まで削除 |
 | `Tab` | タブ幅の空白 (または `\t`) を入力 (`editor.insert_spaces`)。複数行を選択中は選択行すべてをインデント |

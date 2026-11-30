@@ -24,7 +24,7 @@ minimal-terminal に、ターミナルペインと並ぶ **エディタペイン
 
 ### 編集機能
 - 表示: 等幅 (ターミナルと同じフォント設定を既定、`editor.font.*` で上書き)、全角は 2 桁 (`terminal::char_cols`)、タブは `editor.tab_width` のタブストップ、行番号 (`editor.line_numbers`)、現在行ハイライト、折り返し (`editor.wrap`、既定オフ=横スクロール)。
-- カーソル: 矢印、Home/End、`Cmd+←/→` 行頭/行末、`Cmd+↑/↓` 文書の先頭/末尾、`Opt+←/→` 単語単位、PageUp/PageDown。Shift で範囲選択。上下移動は表示桁を保持。
+- カーソル: 矢印、Home/End、`Cmd+←/→` 行頭/行末、`Cmd+↑/↓` 文書の先頭/末尾、`Opt+←/→` 単語単位、`Opt+↑/↓` 段落 (空白のみの行が境界。次/前の空行の行頭、無ければ文書の末尾/先頭) 単位、PageUp/PageDown。Shift で範囲選択。上下移動は表示桁を保持。
 - 入力: 文字 (IME 対応)、Backspace/Delete、`Opt+Backspace/Delete` 単語削除、`Cmd+Backspace` 行頭まで削除、Enter、Tab (`editor.insert_spaces` が true ならタブストップまで空白、false なら `\t`)。複数行を選択して Tab = 選択行すべてをインデント、Shift+Tab = インデント解除 (「段階2-c」参照)。
 - 選択: Shift+移動、ドラッグ、ダブルクリック=単語、トリプルクリック=行 (ドラッグで単語/行単位に拡張)。`Cmd+A` 全選択。
 - クリップボード: `Cmd+C/X/V` (貼り付けの改行は `\n` に正規化)。
