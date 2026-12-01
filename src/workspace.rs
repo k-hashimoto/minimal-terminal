@@ -10,10 +10,11 @@ use gpui_kit::{
     KeyDownEvent, Window, uniform_list, ScrollStrategy, UniformListScrollHandle,
     Bounds, WindowBounds, ElementInputHandler, EntityInputHandler, Hsla, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
     UTF16Selection, Point,
+    base::{ResizeHandleRenderer, ResizeHandleState},
 };
 use std::{ops::Range, path::PathBuf, rc::Rc};
 
-use crate::config;
+use crate::config::{self, PaneBorder};
 use crate::editor::{self, EditorPane};
 use crate::filetree::{self, Nav, Row, RowKind};
 use crate::ipc::{self, Incoming};
@@ -39,6 +40,29 @@ fn mix(a: u32, b: u32, t: f32) -> u32 {
 fn luminance(c: u32) -> f32 {
     let (r, g, b) = ((c >> 16) & 0xff, (c >> 8) & 0xff, c & 0xff);
     (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32) / 255.0
+}
+
+/// Colour of the inactive pane borders and dividers with `ui.pane_border: highlight`.
+fn highlight_edge_color() -> Hsla {
+    let th = &config::get().theme;
+    hsla(mix(th.background, th.foreground, 0.4))
+}
+
+/// The divider between two panes with `ui.pane_border: highlight`: a solid line in the edge colour that
+/// turns into the accent colour while the pointer is on it.
+fn highlight_divider() -> ResizeHandleRenderer {
+    Rc::new(|handle, _, _| {
+        let color = match handle.state() {
+            ResizeHandleState::Idle => highlight_edge_color(),
+            _ => hsla(ACTIVE_PANE_COLOR),
+        };
+        let line = div().flex_none().bg(color);
+        let line = match handle.axis() {
+            Axis::Horizontal => line.w(px(1.)).h_full(),
+            Axis::Vertical => line.h(px(1.)).w_full(),
+        };
+        Some(line.into_any_element())
+    })
 }
 
 /// Side of the square agent icon in a group row: the 12px label's line (4/3 * 12).
@@ -96,6 +120,8 @@ fn bot_icon_slot(path: &str, color: Hsla) -> gpui_kit::Div {
 pub const STATUS_BAR_HEIGHT: f32 = 24.0;
 /// Border width around each pane (per side).
 pub const PANE_BORDER: f32 = 1.0;
+/// Accent colour of the active pane's border.
+const ACTIVE_PANE_COLOR: u32 = 0x3b8eea;
 /// Top row under the transparent native title bar (traffic lights + sidebar toggle).
 pub const TITLEBAR_INSET: f32 = 28.0;
 /// Left padding of that row so the toggle sits right of the traffic lights.
@@ -4236,19 +4262,25 @@ impl Workspace {
             Node::Leaf(pane) => {
                 let id = pane.id();
                 let grp = format!("pane-{}", id.as_u64());
-                div()
-                    .group(grp.clone())
-                    .relative()
-                    .size_full()
-                    .border(px(PANE_BORDER))
-                    .border_color(if multi && id == active {
-                        hsla(0x3b8eea)
+                let focused = multi && id == active;
+                let background = bg_alpha(config::get().theme.background);
+                let frame = div().group(grp.clone()).relative().size_full().border(px(PANE_BORDER));
+                let frame = if multi && config::get().ui.pane_border == PaneBorder::Highlight {
+                    // Two rings, so the active pane's border is twice as thick without the content
+                    // changing size (and the terminal reflowing) when the focus moves.
+                    let (outer, inner) = if focused {
+                        (hsla(ACTIVE_PANE_COLOR), hsla(ACTIVE_PANE_COLOR))
                     } else {
-                        bg_alpha(config::get().theme.background)
-                    })
-                    .child(pane.element())
-                    .children(multi.then(|| self.render_pane_buttons(id, grp, cx)))
-                    .into_any_element()
+                        (highlight_edge_color(), background)
+                    };
+                    let ring = div().size_full().border(px(PANE_BORDER)).border_color(inner);
+                    frame.border_color(outer).child(ring.child(pane.element()))
+                } else {
+                    frame
+                        .border_color(if focused { hsla(ACTIVE_PANE_COLOR) } else { background })
+                        .child(pane.element())
+                };
+                frame.children(multi.then(|| self.render_pane_buttons(id, grp, cx))).into_any_element()
             }
             Node::Split {
                 axis,
@@ -4257,13 +4289,24 @@ impl Workspace {
                 init,
             } => {
                 let id = format!("split-{}", state.entity_id().as_u64());
+                let highlight = config::get().ui.pane_border == PaneBorder::Highlight;
                 let group = match axis {
                     Axis::Horizontal => h_resizable(id),
                     Axis::Vertical => v_resizable(id),
-                }
-                .with_state(state)
-                .children(children.iter().enumerate().map(|(i, c)| {
-                    let panel = resizable_panel().child(self.render_node(c, active, multi, Some(*axis), cx));
+                };
+                let group = if highlight { group.with_handle_appearance(highlight_divider()) } else { group };
+                let group = group.with_state(state).children(children.iter().enumerate().map(|(i, c)| {
+                    let mut child = self.render_node(c, active, multi, Some(*axis), cx);
+                    // The divider is drawn over the first pixel of every panel but the first; keep it
+                    // off the pane's own border.
+                    if highlight && i > 0 {
+                        let gap = match axis {
+                            Axis::Horizontal => div().pl(px(1.)),
+                            Axis::Vertical => div().pt(px(1.)),
+                        };
+                        child = gap.size_full().child(child).into_any_element();
+                    }
+                    let panel = resizable_panel().child(child);
                     // A fully folded child is a fixed-size bar region; the others share the freed space.
                     if let Some(ext) = c.bar_extent(*axis, &self.minimized) {
                         return panel.size(px(ext)).size_range(px(ext)..px(ext)).fixed();

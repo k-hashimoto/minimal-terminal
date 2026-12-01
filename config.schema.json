@@ -1879,6 +1879,20 @@
           "x-apply": "immediate",
           "default": true
         },
+        "pane_border": {
+          "description": "How the boundaries between split panes are drawn. `normal`: only the active pane has a thin accent\nborder. `highlight`: every pane gets a visible border, the dividers are drawn in the same colour and\nthe active pane's accent border is thicker. A tab with a single pane looks the same in both.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "normal",
+            "highlight",
+            null
+          ],
+          "x-apply": "immediate",
+          "default": "normal"
+        },
         "group_icons": {
           "description": "Agent detection rules; the first rule that matches wins. A group shows the icon of the first of its\nterminal panes (active pane first) that runs a matching process. An empty list disables the icons.\nAn entry that only has a built-in `name` (claude, antigravity) uses that built-in's `match`/`icon`.\nInvalid entries are warned about and skipped one by one.",
           "type": [

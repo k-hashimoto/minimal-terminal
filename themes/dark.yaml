@@ -22,6 +22,9 @@ ui:
   show_claude_usage: true
   # Show the current time (HH:MM, local) at the right end of the status bar.
   show_clock: true
+  # Pane boundaries in a split tab: normal (thin accent border on the active pane only) | highlight (every
+  # pane border and divider visible, thicker accent border on the active pane).
+  pane_border: normal
   # Detection rules, first match wins (the foreground processes of the group's terminal panes are checked,
   # the active pane first). `match`: plain text = part of the executable name, `args:text` = part of the
   # arguments (e.g. node scripts), `re:pattern` = regex on the full command line. `icon`: a built-in name
