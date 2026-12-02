@@ -3524,11 +3524,19 @@ impl Workspace {
             let (wait, frame, hold) = crate::mascot::next_event(seed);
             smol::Timer::after(std::time::Duration::from_secs(wait)).await;
             let moved = this.update_in(cx, |this, window, cx| {
-                let on = Self::group_tabs()
-                    && config::get().ui.mascot
-                    && f32::from(window.viewport_size().width) >= crate::mascot::MIN_WINDOW_PX
-                    && window.is_window_active()
-                    && !cx.reduce_motion();
+                let conds = [
+                    ("group_tabs", Self::group_tabs()),
+                    ("ui.mascot", config::get().ui.mascot),
+                    ("width>=700", f32::from(window.viewport_size().width) >= crate::mascot::MIN_WINDOW_PX),
+                    ("window active", window.is_window_active()),
+                    ("not reduce_motion", !cx.reduce_motion()),
+                ];
+                let on = conds.iter().all(|c| c.1);
+                // `MT_MASCOT_DEBUG=1`: say on stderr why the cat stayed still.
+                if std::env::var_os("MT_MASCOT_DEBUG").is_some() {
+                    let off: Vec<&str> = conds.iter().filter(|c| !c.1).map(|c| c.0).collect();
+                    eprintln!("minimal-terminal: mascot tick: {}", if on { "move".to_string() } else { format!("still ({} is false)", off.join(", ")) });
+                }
                 if on {
                     this.mascot_frame = frame;
                     cx.notify();
