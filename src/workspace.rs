@@ -652,8 +652,8 @@ pub struct Workspace {
     last_normal_group: Option<usize>,
     /// Frame of the `ui.mascot` cat (`mascot::REST` except for a moment during a blink / tail flick).
     mascot_frame: usize,
-    /// The bot group that was active last (index; validated on use). Where the group-tab bar's Bot tab goes.
-    last_bot_group: Option<usize>,
+    /// The bot whose group was active last (by name: group indexes shift). Where the group-tab bar's Bot tab goes.
+    last_bot: Option<String>,
     /// `bot::stamp` at the last `refresh_bots`; the config poller compares it to pick up bots created/removed outside the app.
     bots_stamp: Vec<(String, Option<std::time::SystemTime>, Option<std::time::SystemTime>, Option<std::time::SystemTime>)>,
     /// The panes sidebar launches started per bot, so a click can switch to one while any lives.
@@ -732,7 +732,7 @@ impl Workspace {
             teams_stamp: Vec::new(),
             last_normal_group: None,
             mascot_frame: crate::mascot::REST,
-            last_bot_group: None,
+            last_bot: None,
             bots_stamp: Vec::new(),
             bot_panes: Default::default(),
             bot_config_pane: None,
@@ -1860,6 +1860,7 @@ impl Workspace {
                 }
                 g.active_tab = ti;
                 self.cur = gi;
+                self.note_bot_group(gi);
                 return;
             }
         }
@@ -2857,7 +2858,7 @@ impl Workspace {
         g.tabs.push(tab);
         g.active_tab = g.tabs.len() - 1;
         self.cur = gi;
-        self.last_bot_group = Some(gi);
+        self.note_bot_group(gi);
         self.focus_active(window, cx);
         cx.notify();
     }
@@ -3659,9 +3660,8 @@ impl Workspace {
             self.cur = ix;
             if self.groups[ix].bot.is_none() {
                 self.last_normal_group = Some(ix);
-            } else {
-                self.last_bot_group = Some(ix);
             }
+            self.note_bot_group(ix);
             if self.renaming.is_none() {
                 self.focus_active(window, cx);
             }
@@ -3669,11 +3669,19 @@ impl Workspace {
         }
     }
 
+    /// Group `gi` became the current one: when it is a bot's, remember that bot (every way into a bot group
+    /// goes through `select_group`, `launch_bot` or `reveal_pane`).
+    fn note_bot_group(&mut self, gi: usize) {
+        if let Some(name) = self.groups.get(gi).and_then(|g| g.bot.clone()) {
+            self.last_bot = Some(name);
+        }
+    }
+
     /// The group-tab bar's Bot tab: go to the last active bot group (else the first); with none, open the
     /// sidebar's Bots section so a bot can be started from there.
     fn goto_bots(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let is_bot: Vec<bool> = self.groups.iter().map(|g| g.bot.is_some()).collect();
-        match crate::bot::pick_bot_group(&is_bot, self.last_bot_group) {
+        let bots: Vec<Option<&str>> = self.groups.iter().map(|g| g.bot.as_deref()).collect();
+        match crate::bot::pick_bot_group(&bots, self.last_bot.as_deref()) {
             Some(gi) => self.select_group(gi, window, cx),
             None => {
                 self.sidebar = true;
