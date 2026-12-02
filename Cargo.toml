@@ -36,6 +36,7 @@ tree-sitter-ruby = "0.23.1"
 tree-sitter-containerfile = "0.9.2"
 schemars = "1"
 pulldown-cmark = { version = "0.13", default-features = false }
+mermaid-rs-renderer = { version = "0.3.1", default-features = false }
 
 [[bin]]
 name = "minimal-terminal"

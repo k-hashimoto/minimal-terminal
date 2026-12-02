@@ -195,6 +195,8 @@ pub struct EditorPane {
     preview_scroll: gpui_kit::ScrollHandle,
     /// Parsed document, per buffer revision.
     preview_blocks: Option<(u64, std::rc::Rc<Vec<crate::markdown_preview::Block>>)>,
+    /// Mermaid diagrams by source key; rendered on a background thread, kept while the pane lives.
+    diagrams: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<u64, crate::markdown_view::Diagram>>>,
 }
 
 impl EventEmitter<PaneEvent> for EditorPane {}
@@ -233,6 +235,7 @@ impl EditorPane {
             preview: false,
             preview_scroll: gpui_kit::ScrollHandle::new(),
             preview_blocks: None,
+            diagrams: Default::default(),
         }
     }
 
@@ -255,13 +258,43 @@ impl EditorPane {
     }
 
     /// The preview: the current buffer (saved or not) as formatted blocks in a scroll container of its own.
-    fn render_preview(&mut self) -> gpui_kit::AnyElement {
+    fn render_preview(&mut self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let rev = self.buf.revision();
         if self.preview_blocks.as_ref().is_none_or(|(r, _)| *r != rev) {
             self.preview_blocks = Some((rev, std::rc::Rc::new(crate::markdown_preview::parse(&self.buf.contents()))));
         }
         let blocks = self.preview_blocks.as_ref().map(|(_, b)| b.clone()).unwrap_or_default();
-        let st = crate::markdown_view::Style::from_config(&config::get());
+        let diagrams = self.diagrams.clone();
+        let wanted: std::rc::Rc<std::cell::RefCell<Vec<(u64, String)>>> = Default::default();
+        let lookup = {
+            let (diagrams, wanted) = (diagrams.clone(), wanted.clone());
+            std::rc::Rc::new(move |key: u64, src: &str| {
+                use crate::markdown_view::Diagram;
+                if let Some(d) = diagrams.borrow().get(&key) {
+                    return d.clone();
+                }
+                diagrams.borrow_mut().insert(key, Diagram::Pending);
+                wanted.borrow_mut().push((key, src.to_string()));
+                Diagram::Pending
+            })
+        };
+        let st = crate::markdown_view::Style::from_config(&config::get(), lookup);
+        let body = crate::markdown_view::render(&blocks, &st);
+        // Diagrams seen for the first time: render them off the UI thread, then repaint.
+        for (key, src) in wanted.take() {
+            let (this, diagrams) = (cx.entity().downgrade(), diagrams.clone());
+            cx.spawn(async move |_, cx| {
+                use crate::markdown_view::Diagram;
+                let res = cx.background_executor().spawn(async move { crate::markdown_preview::render_mermaid(&src) }).await;
+                let d = match res {
+                    Ok(svg) => Diagram::Ready(std::sync::Arc::new(gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Svg, svg.into_bytes()))),
+                    Err(e) => Diagram::Failed(e),
+                };
+                diagrams.borrow_mut().insert(key, d);
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+        }
         div()
             .id("md-preview")
             .absolute()
@@ -270,7 +303,7 @@ impl EditorPane {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.preview_scroll)
-            .child(div().w_full().max_w(px(860.0)).mx_auto().px(px(28.0)).py(px(20.0)).child(crate::markdown_view::render(&blocks, &st)))
+            .child(div().w_full().max_w(px(860.0)).mx_auto().px(px(28.0)).py(px(20.0)).child(body))
             .into_any_element()
     }
 
@@ -1900,7 +1933,7 @@ impl Render for EditorPane {
         });
         let root = root.children(banner);
         if self.preview {
-            let p = self.render_preview();
+            let p = self.render_preview(cx);
             root.child(p).children(button)
         } else {
             root.children(row_els).children(bar).children(bars).children(button)

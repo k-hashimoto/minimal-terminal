@@ -272,6 +272,29 @@ pub fn highlight_code(code: &str, lang: Option<&str>) -> Option<Vec<Vec<(String,
     Some(lines)
 }
 
+/// Mermaid source -> SVG text, or a short reason. Never panics (the renderer runs on a worker thread).
+pub fn render_mermaid(src: &str) -> Result<String, String> {
+    let src = src.to_string();
+    match std::panic::catch_unwind(move || mermaid_rs_renderer::render(&src)) {
+        Ok(Ok(svg)) if svg.contains("<svg") => Ok(svg),
+        Ok(Ok(_)) => Err("no diagram produced".into()),
+        Ok(Err(e)) => Err(e.to_string().lines().next().unwrap_or("render error").chars().take(160).collect()),
+        Err(_) => Err("renderer failed".into()),
+    }
+}
+
+/// Stable cache key of a diagram's source.
+pub fn mermaid_key(src: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    src.hash(&mut h);
+    h.finish()
+}
+
+pub fn is_mermaid(lang: &Option<String>) -> bool {
+    lang.as_deref().is_some_and(|l| l.eq_ignore_ascii_case("mermaid"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -343,5 +366,16 @@ mod tests {
         assert!(lines[0].iter().any(|r| r.1 != 0), "keyword/function categories are found: {:?}", lines[0]);
         assert!(highlight_code("x", Some("nosuchlang")).is_none());
         assert!(highlight_code("x", None).is_none());
+    }
+
+    #[test]
+    fn mermaid_renders_svg_and_reports_garbage() {
+        let svg = render_mermaid("graph TD\n  A[Start] --> B[End]\n").unwrap();
+        assert!(svg.contains("<svg"));
+        assert!(is_mermaid(&Some("Mermaid".into())) && !is_mermaid(&Some("rust".into())) && !is_mermaid(&None));
+        // Garbage must not panic: either an error reason or some output.
+        let _ = render_mermaid("this is not a diagram \u{0}\n-->-->");
+        assert_eq!(mermaid_key("a"), mermaid_key("a"));
+        assert_ne!(mermaid_key("a"), mermaid_key("b"));
     }
 }
