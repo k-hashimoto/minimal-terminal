@@ -138,7 +138,8 @@ Claude Code に設定を変更させるスキルの自動インストール ([cl
 |---|---|---|---|---|
 | `terminal.shell` | 文字列 | 未指定 (環境変数 `$SHELL`) | 起動するシェルのパス | 新規 |
 | `terminal.args` | 文字列のリスト | `[]` | シェルに渡す引数 (例: `["-l"]`) | 新規 |
-| `terminal.working_directory` | 文字列 | `"~"` (ホーム) | 新しいタブ/ペインの作業ディレクトリ。`~` 展開可。存在しないディレクトリは警告してホームを使用 | 新規 |
+| `terminal.working_directory` | 文字列 | `"~"` (ホーム) | 新しいタブ/ペインの作業ディレクトリ (`terminal.new_tab_cwd: inherit` のタブと分割ペインは、取得できたときだけアクティブ/フォーカス中ペインのディレクトリを優先)。`~` 展開可。存在しないディレクトリは警告してホームを使用 | 新規 |
+| `terminal.new_tab_cwd` | `fixed` / `inherit` | `fixed` | 新規タブ (cmd-t) の作業ディレクトリ。`fixed` は `terminal.working_directory`、`inherit` はアクティブペインの作業ディレクトリ (エディタペインがアクティブなら、そのタブの最初のターミナルのもの)。取得できない・存在しないときは `terminal.working_directory` にフォールバック。分割ペインは常にフォーカス中ペインのディレクトリを引き継ぐ。不正な値は警告して `fixed` | 新規 |
 | `terminal.scrollback` | 整数 (0–1000000) | `10000` | スクロールバックの行数 | 新規 |
 | `terminal.env` | 文字列のマップ | `TERM: xterm-256color`, `COLORTERM: truecolor` | シェルに渡す環境変数。既定のエントリとキー単位でマージされる。値は文字列・数値・真偽値 | 新規 |
 

@@ -242,6 +242,7 @@ window:
 | `terminal.shell` | string | - | - | new_panes | Shell program. Default: $SHELL. |
 | `terminal.args` | string[] | - | - | new_panes | Arguments passed to the shell, e.g. ["-l"]. |
 | `terminal.working_directory` | string | - | `"~"` | new_panes | Directory of new tabs, and of split panes when the focused pane's directory is unknown (a split normally starts in the focused pane's directory); `~` is expanded. A missing directory => warning + home directory. |
+| `terminal.new_tab_cwd` | string | fixed \| inherit | `"fixed"` | new_panes | Directory of a new tab (cmd-t). fixed: terminal.working_directory. inherit: the active pane's directory (the tab's first terminal when an editor pane is active); falls back to terminal.working_directory when unknown. Splits always use the focused pane's directory. |
 | `terminal.scrollback` | integer | 0..1000000 | `10000` | new_panes | Scrollback lines (0-1000000). |
 | `terminal.env` | map | - | `{"TERM":"xterm-256color","COLORTERM":"truecolor"}` | new_panes | Environment variables for the shell (values may be strings, numbers or booleans). |
 | `keybindings.<action>` | string \| string[] \| null | key strings such as `cmd-shift-]`; `null` / `[]` disables | per action (`config actions`) | immediate | Rebind one action. Action names, scopes and default keys: `minimal-terminal config actions`. |

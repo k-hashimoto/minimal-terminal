@@ -535,7 +535,7 @@ fn opt<T: Into<Value>>(v: Option<T>) -> Value {
 
 /// Effective settings in the shape of the settings file.
 pub fn effective_json(cfg: &Config, raw_startup: Option<&Value>) -> Value {
-    use config::{ImageFit, OpenSplit};
+    use config::{ImageFit, NewTabCwd, OpenSplit};
     let t = &cfg.theme;
     let mut syntax = Map::new();
     for c in CATS {
@@ -644,6 +644,7 @@ pub fn effective_json(cfg: &Config, raw_startup: Option<&Value>) -> Value {
             "shell": opt(cfg.terminal.shell.clone()),
             "args": cfg.terminal.args,
             "working_directory": opt(cfg.terminal.working_directory.as_ref().map(|p| p.display().to_string())),
+            "new_tab_cwd": match cfg.terminal.new_tab_cwd { NewTabCwd::Fixed => "fixed", NewTabCwd::Inherit => "inherit" },
             "scrollback": cfg.terminal.scrollback,
             "env": Value::Object(env),
         },

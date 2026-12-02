@@ -71,6 +71,7 @@ pub struct TerminalConfig {
     pub shell: Option<String>,
     pub args: Vec<String>,
     pub working_directory: Option<PathBuf>,
+    pub new_tab_cwd: NewTabCwd,
     pub scrollback: usize,
     pub env: HashMap<String, String>,
 }
@@ -177,6 +178,15 @@ pub struct EditorConfig {
     pub syntax_max_bytes: usize,
     /// Ask before opening a file larger than this many bytes (0 = never ask).
     pub large_file_warn_bytes: usize,
+}
+
+/// `terminal.new_tab_cwd`: directory a new tab (cmd-t) starts in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NewTabCwd {
+    /// `terminal.working_directory`.
+    Fixed,
+    /// The active pane's directory (falls back to `Fixed` when unknown).
+    Inherit,
 }
 
 /// `editor.open_split`: direction of the split `mt-edit` makes.
@@ -344,6 +354,7 @@ fn blank() -> Config {
             shell: None,
             args: Vec::new(),
             working_directory: None,
+            new_tab_cwd: NewTabCwd::Fixed,
             scrollback: 0,
             env: HashMap::new(),
         },
@@ -1156,7 +1167,7 @@ fn read_terminal(m: &Mapping, out: &mut TerminalConfig) {
     check_keys(
         m,
         "terminal.",
-        &["shell", "args", "working_directory", "scrollback", "env"],
+        &["shell", "args", "working_directory", "new_tab_cwd", "scrollback", "env"],
     );
     if let Some(v) = nonempty_string(m, "terminal", "shell") {
         out.shell = Some(v);
@@ -1180,6 +1191,13 @@ fn read_terminal(m: &Mapping, out: &mut TerminalConfig) {
                 "invalid `terminal.working_directory`: {} is not a directory; using the home directory",
                 p.display()
             ));
+        }
+    }
+    if let Some(v) = field::<String>(m, "terminal", "new_tab_cwd") {
+        match v.as_str() {
+            "fixed" => out.new_tab_cwd = NewTabCwd::Fixed,
+            "inherit" => out.new_tab_cwd = NewTabCwd::Inherit,
+            other => warn(format!("invalid `terminal.new_tab_cwd`: `{other}` (expected fixed|inherit); using default")),
         }
     }
     if let Some(v) = field::<usize>(m, "terminal", "scrollback") {
@@ -1623,6 +1641,15 @@ mod tests {
     }
 
     #[test]
+    fn new_tab_cwd_parses_and_rejects_bad_values() {
+        assert_eq!(Config::default().terminal.new_tab_cwd, NewTabCwd::Fixed);
+        assert_eq!(parse("terminal:\n  new_tab_cwd: inherit\n", "t").terminal.new_tab_cwd, NewTabCwd::Inherit);
+        assert_eq!(parse("terminal:\n  new_tab_cwd: fixed\n", "t").terminal.new_tab_cwd, NewTabCwd::Fixed);
+        assert_eq!(parse("terminal:\n  new_tab_cwd: sideways\n", "t").terminal.new_tab_cwd, NewTabCwd::Fixed);
+        assert_eq!(parse("terminal:\n  new_tab_cwd: 3\n", "t").terminal.new_tab_cwd, NewTabCwd::Fixed);
+    }
+
+    #[test]
     fn invalid_working_directory_falls_back_to_default() {
         let d = Config::default().terminal.working_directory;
         let c = parse("terminal:\n  working_directory: /no/such/dir/xyz\n", "t");
@@ -1710,7 +1737,7 @@ mod tests {
                 ("filetree", &["root", "show_hidden", "respect_gitignore", "max_entries"]),
                 ("font", &["family", "fallback", "size", "line_height"]),
                 ("window", &["columns", "rows", "opacity", "blur"]),
-                ("terminal", &["working_directory", "scrollback", "env"]),
+                ("terminal", &["working_directory", "new_tab_cwd", "scrollback", "env"]),
                 ("theme", &["mode", "foreground", "background", "ansi", "attention", "usage", "minimized"]),
             ] {
                 let s = m.get(sec).and_then(|s| s.as_mapping()).unwrap_or_else(|| panic!("{name}: {sec}"));

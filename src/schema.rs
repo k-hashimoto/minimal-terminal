@@ -272,6 +272,15 @@ pub struct EditorFontSection {
     pub line_height: Option<f32>,
 }
 
+/// Where a new tab (cmd-t) starts.
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+#[schemars(inline)]
+pub enum NewTabCwd {
+    Fixed,
+    Inherit,
+}
+
 /// Direction of the split `mt-edit` makes.
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -410,6 +419,8 @@ pub struct TerminalSection {
     /// Directory of new tabs, and of split panes when the focused pane's directory is unknown (a split normally starts in the focused pane's directory); `~` is expanded. A missing directory => warning + home directory.
     #[schemars(extend("pattern" = "\\S"))]
     pub working_directory: Option<String>,
+    /// Directory of a new tab (cmd-t). fixed: terminal.working_directory. inherit: the active pane's directory (the tab's first terminal when an editor pane is active); falls back to terminal.working_directory when unknown. Splits always use the focused pane's directory.
+    pub new_tab_cwd: Option<NewTabCwd>,
     /// Scrollback lines (0-1000000).
     #[schemars(extend("minimum" = 0, "maximum" = 1000000))]
     pub scrollback: Option<u32>,
@@ -1119,6 +1130,7 @@ terminal:
   shell: /bin/sh
   args: ["-l"]
   working_directory: "~"
+  new_tab_cwd: inherit
   scrollback: 500
   env: {{ A: x, B: 1, C: true }}
 keybindings:
@@ -1186,6 +1198,7 @@ startup:
             ("filetree: { root: relative/dir }", "filetree.root"),
             ("filetree: { max_entries: 0 }", "filetree.max_entries"),
             ("terminal: { scrollback: 2000000 }", "terminal.scrollback"),
+            ("terminal: { new_tab_cwd: sideways }", "terminal.new_tab_cwd"),
             ("theme: { foreground: red }", "theme.foreground"),
             ("theme: { mode: blue }", "theme.mode"),
             ("theme: { ansi: { normal: [\"#12345\"] } }", "theme.ansi.normal[0]"),
