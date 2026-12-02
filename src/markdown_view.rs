@@ -1,10 +1,11 @@
 //! Draws the blocks of `markdown_preview` as gpui elements for the editor pane's preview. Colours come from the
 //! theme (`foreground`, `background`, `editor.syntax`), so dark and light themes both read well.
 
-use gpui_kit::{div, prelude::*, px, AnyElement, FontStyle, FontWeight, HighlightStyle, Hsla, SharedString, StrikethroughStyle, StyledText, UnderlineStyle};
+use gpui_kit::{img, div, prelude::*, px, AnyElement, FontStyle, FontWeight, HighlightStyle, Hsla, SharedString, StrikethroughStyle, StyledText, UnderlineStyle};
 
 use crate::config::Config;
-use crate::markdown_preview::{highlight_code, Align, Block, Item, Span};
+use crate::markdown_preview::{highlight_code, is_mermaid, mermaid_key, Align, Block, Item, Span};
+use std::rc::Rc;
 use crate::syntax::{Cat, CATS};
 use crate::terminal::hsla;
 
@@ -28,10 +29,20 @@ pub struct Style {
     syntax: Vec<Option<u32>>,
     mono: String,
     size: f32,
+    /// Looks a Mermaid diagram up by its source key (the pane starts the rendering and caches it).
+    pub diagram: Rc<dyn Fn(u64, &str) -> Diagram>,
+}
+
+/// State of one Mermaid diagram.
+#[derive(Clone)]
+pub enum Diagram {
+    Pending,
+    Ready(std::sync::Arc<gpui_kit::Image>),
+    Failed(String),
 }
 
 impl Style {
-    pub fn from_config(cfg: &Config) -> Style {
+    pub fn from_config(cfg: &Config, diagram: Rc<dyn Fn(u64, &str) -> Diagram>) -> Style {
         let th = &cfg.theme;
         let (family, size, _) = cfg.editor.resolved_font(&cfg.font);
         let towards = if (0.299 * ((th.background >> 16) & 0xff) as f32 + 0.587 * ((th.background >> 8) & 0xff) as f32 + 0.114 * (th.background & 0xff) as f32) / 255.0 < 0.5 { 0xffffff } else { 0x000000 };
@@ -45,6 +56,7 @@ impl Style {
             syntax: CATS.iter().map(|c| th.editor.syntax.get(*c)).collect(),
             mono: family.to_string(),
             size: size.max(11.0),
+            diagram,
         }
     }
 }
@@ -96,6 +108,20 @@ fn heading_scale(level: u8) -> f32 {
         4 => 1.15,
         5 => 1.0,
         _ => 0.9,
+    }
+}
+
+/// A ```mermaid fence: the diagram once rendered; the source as a code block while pending (quietly) or on failure
+/// (with the reason in small muted text).
+fn mermaid_block(lang: &Option<String>, text: &str, st: &Style) -> AnyElement {
+    match (st.diagram)(mermaid_key(text), text) {
+        Diagram::Ready(image) => div().w_full().mb(px(12.0)).flex().justify_center().child(img(image).max_w_full()).into_any_element(),
+        Diagram::Pending => code_block(lang, text, st),
+        Diagram::Failed(why) => div()
+            .w_full()
+            .child(code_block(&None, text, st))
+            .child(div().w_full().mt(px(-8.0)).mb(px(12.0)).text_size(px(st.size * 0.85)).text_color(hsla(st.muted)).child(format!("Mermaid: {why}")))
+            .into_any_element(),
     }
 }
 
@@ -191,6 +217,7 @@ fn block(b: &Block, st: &Style, tight: bool) -> AnyElement {
             }
         }
         Block::Paragraph(spans) => div().w_full().when(!tight, |d| d.mb(px(10.0))).child(inline(spans, st)).into_any_element(),
+        Block::Code { lang, text } if is_mermaid(lang) => mermaid_block(lang, text, st),
         Block::Code { lang, text } => code_block(lang, text, st),
         Block::Quote(blocks) => div()
             .w_full()
