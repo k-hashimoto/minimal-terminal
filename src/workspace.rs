@@ -140,6 +140,29 @@ const TAB_PLUS_SIZE: f32 = 28.0;
 const TAB_PLUS_FONT_SIZE: f32 = 15.0;
 const TAB_PLUS_GAP: f32 = 4.0;
 
+/// The `ui.mascot` cat: solid rectangles on whole-pixel dots (`mascot::SCALE`), eyes in the background colour.
+fn mascot_element(frame: usize, body: Hsla, eye: Hsla) -> impl IntoElement {
+    use crate::mascot::{runs, HEIGHT, SCALE, WIDTH};
+    gpui_kit::canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            // Snap the origin to a whole pixel so no dot is blurred.
+            let (x0, y0) = (f32::from(bounds.origin.x).round(), f32::from(bounds.origin.y).round());
+            for (ch, color) in [('#', body), ('o', eye)] {
+                for (row, col, n) in runs(frame, ch) {
+                    let origin = gpui_kit::point(px(x0 + col as f32 * SCALE), px(y0 + row as f32 * SCALE));
+                    let size = gpui_kit::size(px(n as f32 * SCALE), px(SCALE));
+                    window.paint_quad(gpui_kit::fill(gpui_kit::Bounds { origin, size }, color));
+                }
+            }
+        },
+    )
+    .flex_none()
+    .mx(px(8.))
+    .w(px(WIDTH as f32 * SCALE))
+    .h(px(HEIGHT as f32 * SCALE))
+}
+
 /// The concave "foot" of the selected tab (Chrome's inverted corner): a `TAB_RADIUS` square whose
 /// quarter-circle cut-out faces away from the tab. `left`: the foot on the tab's left side.
 fn tab_foot(color: Hsla, left: bool) -> impl IntoElement {
@@ -627,6 +650,8 @@ pub struct Workspace {
     teams_stamp: Vec<(String, Option<std::time::SystemTime>)>,
     /// The normal group that was active last (index; validated on use). Where the bot-settings tab goes from a bot group.
     last_normal_group: Option<usize>,
+    /// Frame of the `ui.mascot` cat (`mascot::REST` except for a moment during a blink / tail flick).
+    mascot_frame: usize,
     /// The bot group that was active last (index; validated on use). Where the group-tab bar's Bot tab goes.
     last_bot_group: Option<usize>,
     /// `bot::stamp` at the last `refresh_bots`; the config poller compares it to pick up bots created/removed outside the app.
@@ -706,6 +731,7 @@ impl Workspace {
             teams_folded: Default::default(),
             teams_stamp: Vec::new(),
             last_normal_group: None,
+            mascot_frame: crate::mascot::REST,
             last_bot_group: None,
             bots_stamp: Vec::new(),
             bot_panes: Default::default(),
@@ -745,6 +771,7 @@ impl Workspace {
         this.tree.set_root(root);
         this.refresh_bots();
         this.watch_tree(window, cx);
+        this.watch_mascot(window, cx);
         this.watch_config(window, cx);
         this.watch_agents(window, cx);
         this.watch_files(window, cx);
@@ -3517,6 +3544,50 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The cat is on screen and may move: option on, group tabs, wide enough, window active, no "Reduce motion".
+    fn mascot_may_move(window: &Window, cx: &App) -> bool {
+        Self::group_tabs()
+            && config::get().ui.mascot
+            && f32::from(window.viewport_size().width) >= crate::mascot::MIN_WINDOW_PX
+            && window.is_window_active()
+            && !cx.reduce_motion()
+    }
+
+    /// The `ui.mascot` cat moves now and then: one single-shot timer sleeps 2-5 s, and only when the cat is
+    /// on screen (option on, group tabs, wide enough, window active, no "Reduce motion") does it show a
+    /// frame for a moment and rest again: two redraws per movement, none otherwise.
+    fn watch_mascot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| loop {
+            let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos() as u64 ^ d.as_secs());
+            let (wait, frame, hold) = crate::mascot::next_event(seed);
+            smol::Timer::after(std::time::Duration::from_secs(wait)).await;
+            let moved = this.update_in(cx, |this, window, cx| {
+                let on = Self::mascot_may_move(window, cx);
+                if on {
+                    this.mascot_frame = frame;
+                    cx.notify();
+                }
+                on
+            });
+            match moved {
+                Err(_) => break,
+                Ok(false) => continue,
+                Ok(true) => {}
+            }
+            smol::Timer::after(std::time::Duration::from_millis(hold)).await;
+            if this
+                .update_in(cx, |this, _, cx| {
+                    this.mascot_frame = crate::mascot::REST;
+                    cx.notify();
+                })
+                .is_err()
+            {
+                break;
+            }
+        })
+        .detach();
+    }
+
     /// Re-scan changed directories about every 2 seconds while the tree is visible.
     fn watch_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| loop {
@@ -3716,7 +3787,7 @@ impl Workspace {
     }
 
     /// Top row (under the transparent title bar) and the group sidebar.
-    fn render_chrome(&self, tree_rows: Option<Rc<Vec<Row>>>, cx: &mut Context<Self>) -> (impl IntoElement + use<>, Option<AnyElement>) {
+    fn render_chrome(&self, tree_rows: Option<Rc<Vec<Row>>>, window_w: f32, cx: &mut Context<Self>) -> (impl IntoElement + use<>, Option<AnyElement>) {
         let th = &config::get().theme;
         let dark = luminance(th.background) < 0.5;
         let towards = if dark { 0xffffff } else { 0x000000 };
@@ -3727,6 +3798,9 @@ impl Workspace {
         let this = cx.entity();
 
         let group_tabs_el = Self::group_tabs().then(|| self.render_group_tabs(cx));
+        // The mascot yields to the tabs in a narrow window.
+        let mascot_el = (Self::group_tabs() && config::get().ui.mascot && window_w >= crate::mascot::MIN_WINDOW_PX)
+            .then(|| mascot_element(self.mascot_frame, hsla(mix(th.foreground, th.background, 0.35)), hsla(th.background)));
 
         // Sidebar toggle: rounded grey button with a "window with sidebar" icon.
         let toggle = this.clone();
@@ -3768,7 +3842,8 @@ impl Workspace {
             .bg(bg_alpha(th.background))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
             .child(button)
-            .children(group_tabs_el);
+            .children(group_tabs_el)
+            .children(mascot_el);
 
         if !self.sidebar {
             return (top_row, None);
@@ -4706,7 +4781,8 @@ impl Focusable for Workspace {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let window_w = f32::from(window.viewport_size().width);
         let tree_rows = self.tree_showing().then(|| self.tree_rows());
         let group = &self.groups[self.cur];
         let tab = &group.tabs[group.active_tab];
@@ -4862,7 +4938,7 @@ impl Render for Workspace {
             .when(!self.usage_shown.0.is_empty(), |b| b.right(self.usage_element(th)))
             .when(!self.clock_shown.is_empty(), |b| b.right(self.clock_shown.clone()));
 
-        let (top_row, sidebar) = self.render_chrome(tree_rows, cx);
+        let (top_row, sidebar) = self.render_chrome(tree_rows, window_w, cx);
         let modal = self.modal_active();
         let modal_el = self.render_modal(cx);
 
