@@ -91,6 +91,7 @@ terminal:
   # shell: /bin/zsh       # default: $SHELL
   # args: ["-l"]
   working_directory: "~"  # cwd of new tabs/panes; ~ is expanded; missing dir => warning + home directory
+  new_tab_cwd: fixed       # cmd-t: fixed = terminal.working_directory, inherit = active pane\'s directory
   scrollback: 10000
   env:
     TERM: xterm-256color

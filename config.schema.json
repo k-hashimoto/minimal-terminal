@@ -2397,6 +2397,19 @@
           "pattern": "\\S",
           "default": "~"
         },
+        "new_tab_cwd": {
+          "description": "Directory of a new tab (cmd-t). fixed: terminal.working_directory. inherit: the active pane's directory (the tab's first terminal when an editor pane is active); falls back to terminal.working_directory when unknown. Splits always use the focused pane's directory.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "fixed",
+            "inherit",
+            null
+          ],
+          "default": "fixed"
+        },
         "scrollback": {
           "description": "Scrollback lines (0-1000000).",
           "type": [

@@ -1438,7 +1438,9 @@ impl Workspace {
     }
 
     fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let pane = Pane::Term(self.new_pane(window, cx, None, None));
+        // `inherit`: the active pane's directory (None, e.g. unknown: configured default).
+        let cwd = crate::session::new_tab_cwd(config::get().terminal.new_tab_cwd, self.pane_cwd(cx));
+        let pane = Pane::Term(self.new_pane(window, cx, cwd, None));
         self.new_tab_with(pane, window, cx);
     }
 

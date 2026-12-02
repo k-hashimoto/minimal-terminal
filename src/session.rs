@@ -394,6 +394,15 @@ pub fn effective_cwd(saved: Option<&Path>, default: Option<&Path>) -> Option<Pat
     saved.or(default).map(Path::to_path_buf)
 }
 
+/// Directory a new tab (cmd-t) starts in per `terminal.new_tab_cwd`: `inherit` uses the active
+/// pane's directory when it is known and still exists; otherwise None (= `terminal.working_directory`).
+pub fn new_tab_cwd(mode: crate::config::NewTabCwd, pane_cwd: Option<PathBuf>) -> Option<PathBuf> {
+    match mode {
+        crate::config::NewTabCwd::Inherit => pane_cwd.filter(|p| p.is_dir()),
+        crate::config::NewTabCwd::Fixed => None,
+    }
+}
+
 /// Set once the window was opened from the saved state (so the workspace sizes its
 /// initial panes from the real window, not from `window.columns/rows`).
 pub static WINDOW_RESTORED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -482,6 +491,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn new_tab_cwd_inherits_only_an_existing_pane_dir() {
+        use crate::config::NewTabCwd::{Fixed, Inherit};
+        let tmp = Some(PathBuf::from("/tmp"));
+        assert_eq!(new_tab_cwd(Inherit, tmp.clone()), tmp);
+        assert_eq!(new_tab_cwd(Fixed, tmp), None);
+        assert_eq!(new_tab_cwd(Inherit, None), None);
+        assert_eq!(new_tab_cwd(Inherit, Some(PathBuf::from("/no/such/dir/xyz"))), None);
     }
 
     fn term(cwd: &str) -> Node {

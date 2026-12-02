@@ -19,7 +19,7 @@ font:
 初回起動 (既定パス) では config.yaml は `theme: dark.yaml` とコメントのみの最小内容で生成される (内容は `config.example.yaml`)。
 
 ## テーマファイル
-受け付けるセクション: `startup`(起動時レイアウト。docs/startup-spec.md) / `ui`(sidebar_width, show_group_icons, group_icons) / `font` / `window`(columns, rows, opacity, blur, background_image) / `terminal`(shell, args, working_directory, scrollback, env) / `theme`(mode, foreground, background, ansi.normal/bright)。省略した項目は下位の値になる。
+受け付けるセクション: `startup`(起動時レイアウト。docs/startup-spec.md) / `ui`(sidebar_width, show_group_icons, group_icons) / `font` / `window`(columns, rows, opacity, blur, background_image) / `terminal`(shell, args, working_directory, new_tab_cwd, scrollback, env) / `theme`(mode, foreground, background, ansi.normal/bright)。省略した項目は下位の値になる。
 
 旧形式 (トップレベルに `mode` / `foreground` / `background` / `ansi` を直接書く) も引き続き使える。新形式の `theme:` セクションがあればそちらが優先。
 
@@ -54,7 +54,7 @@ mtime ポーリング (500ms) / Reload Config (Cmd+Shift+R) が config.yaml と�
 | 項目 | テーマ切替/リロード時 |
 |---|---|
 | `font.*`, `theme.*` (配色/mode), `ui.sidebar_width`, `window.opacity` / `window.blur` (1.0 を跨いでも可), `window.background_image` | 即時反映 |
-| `terminal.shell/args/working_directory/env/scrollback` | 新規タブ/ペインから反映 |
+| `terminal.shell/args/working_directory/new_tab_cwd/env/scrollback` | 新規タブ/ペインから反映 |
 | `window.columns/rows` | 再起動が必要 (旧値を維持しステータスバーに通知) |
 
 ## mode: system
