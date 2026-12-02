@@ -618,6 +618,8 @@ pub struct Workspace {
     /// (name, workdir, icon file)
     bots: Vec<(String, String, Option<String>)>,
     bots_open: bool,
+    /// The sidebar's FILE TREE section is unfolded (memory only, like `bots_open`).
+    tree_open: bool,
     /// Teams defined in `teams/*.yaml` (re-read with the bots); folded teams are in `teams_folded` (memory only, like `bots_open`).
     teams: Vec<crate::team::TeamConfig>,
     teams_folded: std::collections::HashSet<String>,
@@ -695,6 +697,7 @@ impl Workspace {
             sidebar_mode: session::SidebarMode::Groups,
             bots: Vec::new(),
             bots_open: true,
+            tree_open: true,
             teams: Vec::new(),
             teams_folded: Default::default(),
             teams_stamp: Vec::new(),
@@ -4303,7 +4306,8 @@ impl Workspace {
             .flex_1()
             .min_w(px(0.))
             .h_full()
-            .ml(px(8.))
+            // Start at the left edge of the tab bar below (after the sidebar), but not under the toggle button.
+            .ml(px(((if self.sidebar { self.sidebar_px() } else { 0.0 }) + TAB_BAR_PAD_X).max(TITLEBAR_LEFT + 30.0 + 8.0) - TITLEBAR_LEFT - 30.0))
             .pr(px(8.))
             .flex()
             .flex_row()
@@ -4395,6 +4399,31 @@ impl Workspace {
             .child(btn("ft-sync", "⌖", |t, _, cx| t.tree_sync_root(cx)))
             .child(btn("ft-reveal", "◎", |t, w, cx| t.tree_reveal(w, cx)));
 
+        // Section heading, same look as BOTS: click folds / unfolds the root bar and the rows.
+        let open = self.tree_open;
+        let fold = this.clone();
+        let head = div()
+            .id("filetree-head")
+            .flex_none()
+            .h(px(24.))
+            .px(px(8.))
+            .mt(px(6.))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .text_size(px(11.))
+            .text_color(hsla(mix(th.foreground, th.background, 0.4)))
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                fold.update(cx, |t, cx| {
+                    t.tree_open = !t.tree_open;
+                    cx.notify();
+                });
+            })
+            .child("FILE TREE")
+            .child(div().size(px(20.)).flex().items_center().justify_center().child(if open { "▾" } else { "▸" }));
+
         let row_this = this.clone();
         let list = uniform_list("filetree-rows", rows.len(), {
             let rows = rows.clone();
@@ -4413,14 +4442,15 @@ impl Workspace {
             .track_focus(&self.tree_focus)
             .on_key_down(cx.listener(Self::on_tree_key))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, window, cx| window.focus(&this.tree_focus, cx)))
-            .flex_1()
+            .when(open, |d| d.flex_1())
+            .when(!open, |d| d.flex_none())
             .min_h(px(0.))
             .w_full()
             .flex()
             .flex_col()
             .text_color(colors.fg)
-            .child(header)
-            .child(div().flex_1().min_h(px(0.)).w_full().child(list))
+            .child(head)
+            .when(open, |d| d.child(header).child(div().flex_1().min_h(px(0.)).w_full().child(list)))
             .into_any_element()
     }
 
@@ -5064,7 +5094,7 @@ impl EntityInputHandler for Workspace {
         let cols: usize = text.chars().map(crate::terminal::char_cols).sum();
         let (x, y) = if Self::group_tabs() {
             // Tab strip in the title bar row (the tab's exact x is not tracked: approximate).
-            (TITLEBAR_LEFT + 46.0 + cols as f32 * 7.0, 3.0)
+            (((if self.sidebar { self.sidebar_px() } else { 0.0 }) + TAB_BAR_PAD_X).max(TITLEBAR_LEFT + 38.0) + 8.0 + cols as f32 * 7.0, 3.0)
         } else {
             ((16.0 + cols as f32 * 7.0).min(self.sidebar_px() - 24.0), TITLEBAR_INSET + 8.0 + 24.0 + 2.0 + *ix as f32 * 30.0)
         };
