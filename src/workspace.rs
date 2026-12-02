@@ -141,16 +141,18 @@ const TAB_PLUS_FONT_SIZE: f32 = 15.0;
 const TAB_PLUS_GAP: f32 = 4.0;
 
 /// The `ui.mascot` cat: solid rectangles on whole-pixel dots (`mascot::SCALE`), eyes in the background colour.
-fn mascot_element(frame: usize, body: Hsla, eye: Hsla) -> impl IntoElement {
-    use crate::mascot::{runs, HEIGHT, SCALE, WIDTH};
+fn mascot_element(frame: usize, x: f32, body: Hsla, eye: Hsla) -> impl IntoElement {
+    use crate::mascot::{runs, HEIGHT, SCALE, TRAVEL_PX, YARD_PX};
+    // Clamped into the yard, so the cat never leaves it, whatever the layout does.
+    let x = x.clamp(0.0, TRAVEL_PX);
     gpui_kit::canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
             // Snap the origin to a whole pixel so no dot is blurred.
             let (x0, y0) = (f32::from(bounds.origin.x).round(), f32::from(bounds.origin.y).round());
             for (ch, color) in [('#', body), ('o', eye)] {
-                for (y, x, n) in runs(frame, ch) {
-                    let origin = gpui_kit::point(px(x0 + x as f32 * SCALE), px(y0 + y as f32 * SCALE));
+                for (row, col, n) in runs(frame, ch) {
+                    let origin = gpui_kit::point(px(x0 + x + col as f32 * SCALE), px(y0 + row as f32 * SCALE));
                     let size = gpui_kit::size(px(n as f32 * SCALE), px(SCALE));
                     window.paint_quad(gpui_kit::fill(gpui_kit::Bounds { origin, size }, color));
                 }
@@ -159,7 +161,7 @@ fn mascot_element(frame: usize, body: Hsla, eye: Hsla) -> impl IntoElement {
     )
     .flex_none()
     .mx(px(8.))
-    .w(px(WIDTH as f32 * SCALE))
+    .w(px(YARD_PX))
     .h(px(HEIGHT as f32 * SCALE))
 }
 
@@ -652,6 +654,8 @@ pub struct Workspace {
     last_normal_group: Option<usize>,
     /// Frame of the `ui.mascot` cat (`mascot::REST` except for a moment during a blink / tail flick).
     mascot_frame: usize,
+    /// Where the cat stands in its yard (px from the yard's left edge, a multiple of `mascot::SCALE`).
+    mascot_x: f32,
     /// `bot::stamp` at the last `refresh_bots`; the config poller compares it to pick up bots created/removed outside the app.
     bots_stamp: Vec<(String, Option<std::time::SystemTime>, Option<std::time::SystemTime>, Option<std::time::SystemTime>)>,
     /// The panes sidebar launches started per bot, so a click can switch to one while any lives.
@@ -728,6 +732,7 @@ impl Workspace {
             teams_stamp: Vec::new(),
             last_normal_group: None,
             mascot_frame: crate::mascot::REST,
+            mascot_x: 0.0,
             bots_stamp: Vec::new(),
             bot_panes: Default::default(),
             bot_config_pane: None,
@@ -766,6 +771,7 @@ impl Workspace {
         this.refresh_bots();
         this.watch_tree(window, cx);
         this.watch_mascot(window, cx);
+        this.watch_mascot_walk(window, cx);
         this.watch_config(window, cx);
         this.watch_agents(window, cx);
         this.watch_files(window, cx);
@@ -3515,6 +3521,43 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The cat is on screen and may move: option on, group tabs, wide enough, window active, no "Reduce motion".
+    fn mascot_may_move(window: &Window, cx: &App) -> bool {
+        Self::group_tabs()
+            && config::get().ui.mascot
+            && f32::from(window.viewport_size().width) >= crate::mascot::MIN_WINDOW_PX
+            && window.is_window_active()
+            && !cx.reduce_motion()
+    }
+
+    /// Now and then (30-120 s) the cat walks to another spot of its yard: one step every `STEP_MS`, and it is
+    /// redrawn only for those steps (a few seconds). It stops on the spot when the conditions go false.
+    fn watch_mascot_walk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| loop {
+            let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos() as u64 ^ (d.as_secs() << 20));
+            let (wait, target) = crate::mascot::next_walk(seed);
+            smol::Timer::after(std::time::Duration::from_secs(wait)).await;
+            loop {
+                let step = this.update_in(cx, |this, window, cx| {
+                    if !Self::mascot_may_move(window, cx) || this.mascot_x == target {
+                        return false;
+                    }
+                    this.mascot_x = crate::mascot::step_towards(this.mascot_x, target);
+                    cx.notify();
+                    true
+                });
+                match step {
+                    Err(_) => return,
+                    Ok(false) => break,
+                    Ok(true) => {
+                        smol::Timer::after(std::time::Duration::from_millis(crate::mascot::STEP_MS)).await;
+                    }
+                }
+            }
+        })
+        .detach();
+    }
+
     /// The `ui.mascot` cat moves now and then: one single-shot timer sleeps 4-9 s, and only when the cat is
     /// on screen (option on, group tabs, wide enough, window active, no "Reduce motion") does it show a
     /// frame for a moment and rest again: two redraws per movement, none otherwise.
@@ -3524,19 +3567,7 @@ impl Workspace {
             let (wait, frame, hold) = crate::mascot::next_event(seed);
             smol::Timer::after(std::time::Duration::from_secs(wait)).await;
             let moved = this.update_in(cx, |this, window, cx| {
-                let conds = [
-                    ("group_tabs", Self::group_tabs()),
-                    ("ui.mascot", config::get().ui.mascot),
-                    ("width>=700", f32::from(window.viewport_size().width) >= crate::mascot::MIN_WINDOW_PX),
-                    ("window active", window.is_window_active()),
-                    ("not reduce_motion", !cx.reduce_motion()),
-                ];
-                let on = conds.iter().all(|c| c.1);
-                // `MT_MASCOT_DEBUG=1`: say on stderr why the cat stayed still.
-                if std::env::var_os("MT_MASCOT_DEBUG").is_some() {
-                    let off: Vec<&str> = conds.iter().filter(|c| !c.1).map(|c| c.0).collect();
-                    eprintln!("minimal-terminal: mascot tick: {}", if on { "move".to_string() } else { format!("still ({} is false)", off.join(", ")) });
-                }
+                let on = Self::mascot_may_move(window, cx);
                 if on {
                     this.mascot_frame = frame;
                     cx.notify();
@@ -3755,7 +3786,7 @@ impl Workspace {
         let group_tabs_el = Self::group_tabs().then(|| self.render_group_tabs(cx));
         // The mascot yields to the tabs in a narrow window.
         let mascot_el = (Self::group_tabs() && config::get().ui.mascot && window_w >= crate::mascot::MIN_WINDOW_PX)
-            .then(|| mascot_element(self.mascot_frame, hsla(mix(th.foreground, th.background, 0.35)), hsla(th.background)));
+            .then(|| mascot_element(self.mascot_frame, self.mascot_x, hsla(mix(th.foreground, th.background, 0.35)), hsla(th.background)));
 
         // Sidebar toggle: rounded grey button with a "window with sidebar" icon.
         let toggle = this.clone();
