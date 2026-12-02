@@ -1008,7 +1008,8 @@ pub fn ensure_reply_peer(root: &Path, to: &str, from: &str) -> Result<bool, Stri
     Ok(true)
 }
 
-/// Appended to the bot's system prompt (claude available): how to message other bots and register destinations.
+/// Appended to the bot's system prompt, whether or not `claude` is on the app's PATH (the bot's own PATH is what `send`
+/// checks): how to message other bots and register destinations.
 /// `peers` may be empty. The list is the state at launch; `send` reads peers.yaml at send time.
 pub fn peers_intro(name: &str, peers: &[Peer], exe: &Path) -> String {
     let e = shell_quote(&exe.to_string_lossy());
@@ -1027,7 +1028,7 @@ pub fn peers_intro(name: &str, peers: &[Peer], exe: &Path) -> String {
         .collect();
     let now = if list.is_empty() { "登録済みの宛先は無い".to_string() } else { format!("起動時の宛先: {}", list.join(" / ")) };
     format!(
-        "他 bot への依頼: 「XXX にこれをやらせて」と言われたら Bash で `{e} bot send --from {name} <宛先> '<自己完結の依頼内容>'` を実行する。宛先は事前登録制で、未登録なら先に `{e} bot peers add {name} <宛先bot> [--alias 呼び名]` を実行する (「送信先に XXX を追加して」も同じ)。登録は開いたままのセッションでも send 時に読まれる。確認は `{e} bot peers {name}`。{now}。"
+        "他 bot への依頼: 「XXX にこれをやらせて」と言われたら Bash で `{e} bot send --from {name} <宛先> '<自己完結の依頼内容>'` を実行する。他 bot への依頼は必ず `{e} bot send --from {name}` で行う。相手の inbox/pending に直接ファイルを置いても届かない (配信は send が相手のセッションへ入力することで行う)。宛先は事前登録制で、未登録なら先に `{e} bot peers add {name} <宛先bot> [--alias 呼び名]` を実行する (「送信先に XXX を追加して」も同じ)。登録は開いたままのセッションでも send 時に読まれる。確認は `{e} bot peers {name}`。{now}。"
     )
 }
 
@@ -1273,18 +1274,16 @@ pub fn pick_session_name(cfg: &BotConfig, home: &Path, resume: Resume, open: &[S
     }
 }
 
-/// `intro` plus the recording rules (`rules`: skipped by the inline fallback, see `run_command`) plus, when claude
-/// is installed, how to message other bots.
+/// `intro` plus the recording rules (`rules`: skipped by the inline fallback, see `run_command`) plus how to message
+/// other bots (always: the absolute path of `bot send` is the only way the bot learns the real command name).
 fn full_intro(cfg: &BotConfig, home: &Path, exe: &Path, session: &str, rules: bool) -> String {
     let mut text = intro(&cfg.name, session, home);
     if rules {
         text.push_str(&record_rules(session, home));
     }
-    if claude_available() {
-        let peers = load_peers(home).unwrap_or_default();
-        text.push(' ');
-        text.push_str(&peers_intro(&cfg.name, &peers, exe));
-    }
+    let peers = load_peers(home).unwrap_or_default();
+    text.push(' ');
+    text.push_str(&peers_intro(&cfg.name, &peers, exe));
     text
 }
 
@@ -2243,6 +2242,23 @@ mod tests {
         assert!(t.contains("bot send --from me") && t.contains("bot peers add me") && t.contains("rev (呼び名: レビュアー) — review"));
         let t = peers_intro("me", &[], Path::new("/app/mt"));
         assert!(t.contains("bot peers add me") && t.contains("登録済みの宛先は無い"));
+        assert!(t.contains("inbox/pending に直接ファイルを置いても届かない") && t.contains("bot send --from me"));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn full_intro_always_tells_how_to_send_with_the_absolute_path() {
+        // Whatever the PATH of the app (claude installed or not), the paragraph and the real binary path are in,
+        // in the file form and in the short inline fallback.
+        let d = tmp("intro-send");
+        let cfg = BotConfig { name: "me".into(), workdir: d.to_string_lossy().into_owned(), claude: ClaudeOpts::default() };
+        let exe = Path::new("/Applications/x y/MinimalTerminal");
+        for rules in [true, false] {
+            let t = full_intro(&cfg, &d, exe, "mt-bot-me-01", rules);
+            assert!(t.contains("他 bot への依頼"), "{t}");
+            assert!(t.contains("'/Applications/x y/MinimalTerminal' bot send --from me"), "{t}");
+            assert!(t.contains("直接ファイルを置いても届かない"));
+        }
         std::fs::remove_dir_all(&d).unwrap();
     }
 
