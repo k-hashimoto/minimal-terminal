@@ -10,10 +10,11 @@ use gpui_kit::{
     KeyDownEvent, Window, uniform_list, ScrollStrategy, UniformListScrollHandle,
     Bounds, WindowBounds, ElementInputHandler, EntityInputHandler, Hsla, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
     UTF16Selection, Point,
+    base::{ResizeHandleRenderer, ResizeHandleState},
 };
 use std::{ops::Range, path::PathBuf, rc::Rc};
 
-use crate::config;
+use crate::config::{self, PaneBorder};
 use crate::editor::{self, EditorPane};
 use crate::filetree::{self, Nav, Row, RowKind};
 use crate::ipc::{self, Incoming};
@@ -39,6 +40,21 @@ fn mix(a: u32, b: u32, t: f32) -> u32 {
 fn luminance(c: u32) -> f32 {
     let (r, g, b) = ((c >> 16) & 0xff, (c >> 8) & 0xff, c & 0xff);
     (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32) / 255.0
+}
+
+/// The divider between two panes with `ui.pane_border: highlight`: a solid grey line, a little lighter
+/// while the pointer is on it.
+fn highlight_divider() -> ResizeHandleRenderer {
+    Rc::new(|handle, _, _| {
+        let th = &config::get().theme;
+        let t = if handle.state() == ResizeHandleState::Idle { 0.5 } else { 0.7 };
+        let line = div().flex_none().bg(hsla(mix(th.background, th.foreground, t)));
+        let line = match handle.axis() {
+            Axis::Horizontal => line.w(px(1.)).h_full(),
+            Axis::Vertical => line.h(px(1.)).w_full(),
+        };
+        Some(line.into_any_element())
+    })
 }
 
 /// Side of the square agent icon in a group row: the 12px label's line (4/3 * 12).
@@ -4241,11 +4257,8 @@ impl Workspace {
                     .relative()
                     .size_full()
                     .border(px(PANE_BORDER))
-                    .border_color(if multi && id == active {
-                        hsla(0x3b8eea)
-                    } else {
-                        bg_alpha(config::get().theme.background)
-                    })
+                    // Invisible: it only keeps the content inset the same as before.
+                    .border_color(bg_alpha(config::get().theme.background))
                     .child(pane.element())
                     .children(multi.then(|| self.render_pane_buttons(id, grp, cx)))
                     .into_any_element()
@@ -4257,13 +4270,15 @@ impl Workspace {
                 init,
             } => {
                 let id = format!("split-{}", state.entity_id().as_u64());
+                let highlight = config::get().ui.pane_border == PaneBorder::Highlight;
                 let group = match axis {
                     Axis::Horizontal => h_resizable(id),
                     Axis::Vertical => v_resizable(id),
-                }
-                .with_state(state)
-                .children(children.iter().enumerate().map(|(i, c)| {
-                    let panel = resizable_panel().child(self.render_node(c, active, multi, Some(*axis), cx));
+                };
+                let group = if highlight { group.with_handle_appearance(highlight_divider()) } else { group };
+                let group = group.with_state(state).children(children.iter().enumerate().map(|(i, c)| {
+                    let child = self.render_node(c, active, multi, Some(*axis), cx);
+                    let panel = resizable_panel().child(child);
                     // A fully folded child is a fixed-size bar region; the others share the freed space.
                     if let Some(ext) = c.bar_extent(*axis, &self.minimized) {
                         return panel.size(px(ext)).size_range(px(ext)..px(ext)).fixed();

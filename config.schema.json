@@ -1879,6 +1879,20 @@
           "x-apply": "immediate",
           "default": true
         },
+        "pane_border": {
+          "description": "How the dividers between split panes are drawn. `normal`: the default thin divider. `highlight`: every\ndivider is always drawn as a solid grey line (a little lighter under the pointer).\nA tab with a single pane looks the same in both.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "normal",
+            "highlight",
+            null
+          ],
+          "x-apply": "immediate",
+          "default": "normal"
+        },
         "group_icons": {
           "description": "Agent detection rules; the first rule that matches wins. A group shows the icon of the first of its\nterminal panes (active pane first) that runs a matching process. An empty list disables the icons.\nAn entry that only has a built-in `name` (claude, antigravity) uses that built-in's `match`/`icon`.\nInvalid entries are warned about and skipped one by one.",
           "type": [

@@ -216,8 +216,28 @@ pub struct UiConfig {
     pub show_claude_usage: bool,
     /// Show the local time (HH:MM) in the status bar.
     pub show_clock: bool,
+    /// How the dividers between split panes are drawn.
+    pub pane_border: PaneBorder,
     /// Agent detection rules (first match wins); `[]` = no icons.
     pub group_icons: Vec<crate::agent_icons::IconRule>,
+}
+
+/// `ui.pane_border`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaneBorder {
+    /// The default thin divider.
+    Normal,
+    /// Dividers between panes are always drawn as a solid grey line.
+    Highlight,
+}
+
+impl PaneBorder {
+    pub fn name(self) -> &'static str {
+        match self {
+            PaneBorder::Normal => "normal",
+            PaneBorder::Highlight => "highlight",
+        }
+    }
 }
 
 /// Session restore (`session:`): the layout is saved to `~/.config/minimal-terminal/state/session.json`.
@@ -296,7 +316,7 @@ const DEFAULT_CONFIG_YAML: &str = DARK_THEME_YAML;
 /// Empty starting point that the embedded YAML is applied onto.
 fn blank() -> Config {
     Config {
-        ui: UiConfig { sidebar_width: 0.0, show_group_icons: false, show_bots: false, show_bot_activity: false, show_claude_usage: false, show_clock: false, group_icons: Vec::new() },
+        ui: UiConfig { sidebar_width: 0.0, show_group_icons: false, show_bots: false, show_bot_activity: false, show_claude_usage: false, show_clock: false, pane_border: PaneBorder::Normal, group_icons: Vec::new() },
         session: SessionConfig { restore: true, restore_window: true, resume_claude: true, save_interval_secs: 2 },
         ai: AiConfig { claude_skill_install: crate::claude_skill::InstallMode::Ask },
         filetree: FiletreeConfig { root: None, show_hidden: false, respect_gitignore: true, max_entries: 5000 },
@@ -923,7 +943,7 @@ pub(crate) fn expand_tilde(v: &str) -> PathBuf {
 }
 
 fn read_ui(m: &Mapping, out: &mut UiConfig) {
-    check_keys(m, "ui.", &["sidebar_width", "show_group_icons", "show_bots", "show_bot_activity", "show_claude_usage", "show_clock", "group_icons"]);
+    check_keys(m, "ui.", &["sidebar_width", "show_group_icons", "show_bots", "show_bot_activity", "show_claude_usage", "show_clock", "pane_border", "group_icons"]);
     if let Some(v) = field::<bool>(m, "ui", "show_group_icons") {
         out.show_group_icons = v;
     }
@@ -938,6 +958,13 @@ fn read_ui(m: &Mapping, out: &mut UiConfig) {
     }
     if let Some(v) = field::<bool>(m, "ui", "show_clock") {
         out.show_clock = v;
+    }
+    if let Some(v) = field::<String>(m, "ui", "pane_border") {
+        match v.as_str() {
+            "normal" => out.pane_border = PaneBorder::Normal,
+            "highlight" => out.pane_border = PaneBorder::Highlight,
+            other => warn(format!("invalid `ui.pane_border`: `{other}` (expected normal|highlight); using default")),
+        }
     }
     if let Some(v) = m.get("group_icons").filter(|v| !v.is_null()) {
         out.group_icons = crate::agent_icons::parse_rules(v);
@@ -1675,7 +1702,7 @@ mod tests {
             let v: Value = serde_yaml_ng::from_str(y).unwrap();
             let m = v.as_mapping().unwrap();
             for (sec, keys) in [
-                ("ui", &["sidebar_width", "show_group_icons", "show_bots", "show_bot_activity", "show_claude_usage", "show_clock", "group_icons"][..]),
+                ("ui", &["sidebar_width", "show_group_icons", "show_bots", "show_bot_activity", "show_claude_usage", "show_clock", "pane_border", "group_icons"][..]),
                 (
                     "editor",
                     &["tab_width", "insert_spaces", "line_numbers", "wrap", "open_split", "set_editor_env", "syntax_highlight", "syntax_max_bytes", "large_file_warn_bytes"],
@@ -2092,6 +2119,21 @@ mod tests {
         // config.yaml wins key by key; the other key still comes from the theme
         let c = parse_in("theme: t.yaml\neditor:\n  open_split: right\n", &d);
         assert_eq!((c.editor.open_split, c.editor.set_editor_env), (OpenSplit::Right, true));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn pane_border_default_values_and_precedence() {
+        assert_eq!(Config::default().ui.pane_border, PaneBorder::Normal);
+        assert_eq!(parse("ui:\n  pane_border: highlight\n", "t").ui.pane_border, PaneBorder::Highlight);
+        for bad in ["thick", "true", "3"] {
+            assert_eq!(parse(&format!("ui:\n  pane_border: {bad}\n"), "t").ui.pane_border, PaneBorder::Normal, "{bad}");
+        }
+        // config.yaml wins over the theme, in both directions
+        let d = tmpdir("pane-border-prec");
+        std::fs::write(d.join("themes/t.yaml"), "ui:\n  pane_border: highlight\n").unwrap();
+        assert_eq!(parse_in("theme: t.yaml\n", &d).ui.pane_border, PaneBorder::Highlight);
+        assert_eq!(parse_in("theme: t.yaml\nui:\n  pane_border: normal\n", &d).ui.pane_border, PaneBorder::Normal);
         let _ = std::fs::remove_dir_all(&d);
     }
 
