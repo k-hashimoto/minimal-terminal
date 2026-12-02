@@ -118,24 +118,62 @@ pub const TITLEBAR_INSET: f32 = 28.0;
 const TITLEBAR_LEFT: f32 = 78.0;
 /// Width of the invisible drag handle on the sidebar's right edge.
 const SIDEBAR_GRAB: f32 = 6.0;
-const TAB_BAR_HEIGHT: f32 = 36.0;
-/// Horizontal / vertical padding of the tab bar (bar = pill + 2 * vertical).
+const TAB_BAR_HEIGHT: f32 = 38.0;
+/// Chrome-style tab strip: padding left/right of the strip and above the tabs (tabs touch the bottom edge).
 const TAB_BAR_PAD_X: f32 = 8.0;
-const TAB_BAR_PAD_Y: f32 = 4.0;
-/// Gap between the tab pill and the "+" button.
-const TAB_BAR_GAP: f32 = 6.0;
-/// Height/diameter of the tab pill and the circular "+" button.
-const TAB_PILL_HEIGHT: f32 = 28.0;
-/// Inner padding of the pill around the tabs.
-const TAB_PILL_PAD: f32 = 2.0;
-/// Tab label font size and horizontal padding (room for the close button).
+const TAB_BAR_PAD_TOP: f32 = 6.0;
+/// Height of one tab (= bar - top padding); its top corners are rounded by `TAB_RADIUS`.
+const TAB_HEIGHT: f32 = TAB_BAR_HEIGHT - TAB_BAR_PAD_TOP;
+const TAB_RADIUS: f32 = 8.0;
+/// Preferred / minimum tab width (tabs shrink evenly when the strip is full, like Chrome).
+const TAB_MAX_WIDTH: f32 = 240.0;
+const TAB_MIN_WIDTH: f32 = 56.0;
+/// Tab label font size and the padding around label and close button.
 const TAB_FONT_SIZE: f32 = 12.0;
-const TAB_LABEL_PAD_X: f32 = 22.0;
-/// Close "×" button: left offset and diameter.
-const TAB_CLOSE_LEFT: f32 = 8.0;
-const TAB_CLOSE_SIZE: f32 = 14.0;
-/// "+" glyph font size.
+const TAB_PAD_X: f32 = 12.0;
+/// Close "×" button diameter.
+const TAB_CLOSE_SIZE: f32 = 16.0;
+/// Height of the divider between two inactive tabs.
+const TAB_DIVIDER_HEIGHT: f32 = 16.0;
+/// Diameter of the round "+" button and its gap from the last tab.
+const TAB_PLUS_SIZE: f32 = 28.0;
 const TAB_PLUS_FONT_SIZE: f32 = 15.0;
+const TAB_PLUS_GAP: f32 = 4.0;
+
+/// The concave "foot" of the selected tab (Chrome's inverted corner): a `TAB_RADIUS` square whose
+/// quarter-circle cut-out faces away from the tab. `left`: the foot on the tab's left side.
+fn tab_foot(color: Hsla, left: bool) -> impl IntoElement {
+    gpui_kit::canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            use gpui_kit::{point, PathBuilder};
+            let r = bounds.size.width;
+            let (x0, y0) = (bounds.origin.x, bounds.origin.y);
+            let k = r * 0.5523;
+            let mut pb = PathBuilder::fill();
+            if left {
+                pb.move_to(point(x0, y0 + r));
+                pb.line_to(point(x0 + r, y0 + r));
+                pb.line_to(point(x0 + r, y0));
+                pb.cubic_bezier_to(point(x0, y0 + r), point(x0 + r, y0 + r - k), point(x0 + k, y0 + r));
+            } else {
+                pb.move_to(point(x0 + r, y0 + r));
+                pb.line_to(point(x0, y0 + r));
+                pb.line_to(point(x0, y0));
+                pb.cubic_bezier_to(point(x0 + r, y0 + r), point(x0, y0 + r - k), point(x0 + r - k, y0 + r));
+            }
+            pb.close();
+            if let Ok(path) = pb.build() {
+                window.paint_path(path, color);
+            }
+        },
+    )
+    .absolute()
+    .bottom_0()
+    .size(px(TAB_RADIUS))
+    .when(left, |d| d.left(px(-TAB_RADIUS)))
+    .when(!left, |d| d.right(px(-TAB_RADIUS)))
+}
 
 actions!(
     terminal,
@@ -268,9 +306,9 @@ impl Pane {
         }
     }
 
-    fn fallback_title(&self, n: usize) -> String {
+    fn fallback_title(&self) -> String {
         match self {
-            Pane::Term(_) => format!("Terminal {n}"),
+            Pane::Term(_) => "新しいタブ".into(),
             Pane::Edit(_) => "Untitled".into(),
         }
     }
@@ -4384,7 +4422,7 @@ impl Render for Workspace {
             .enumerate()
             .map(|(i, t)| {
                 let title = t.title.clone().or_else(|| t.active.title(cx));
-                let title = title.unwrap_or_else(|| t.active.fallback_title(i + 1));
+                let title = title.unwrap_or_else(|| t.active.fallback_title());
                 let mut label: String = title.chars().take(24).collect();
                 // An unsaved editor anywhere in the tab marks the tab (the active one already shows it).
                 let mut leaves = Vec::new();
@@ -4396,108 +4434,117 @@ impl Render for Workspace {
             })
             .collect();
 
-        // Terminal.app-style tab bar: a rounded pill holding the tabs plus a
-        // circular "+" button. Only shown with two or more tabs.
+        // Chrome-style tab strip: tabs with rounded top corners sit on a slightly shifted bar; the
+        // selected tab has the terminal's own background and flows into the content below (concave
+        // feet at its bottom corners). Only shown with two or more tabs.
         let tab_bar = (group.tabs.len() > 1).then(|| {
-            // Derive every tab-bar color from the terminal background so the
-            // bar blends with the terminal in both light and dark themes.
             let th = &config::get().theme;
             let dark = luminance(th.background) < 0.5;
             let towards = if dark { 0xffffff } else { 0x000000 };
-            let bar_bg = bg_alpha(th.background);
-            let pill_bg = hsla(mix(th.background, towards, 0.08));
-            let sel_bg = hsla(if dark { mix(th.background, 0xffffff, 0.17) } else { 0xffffff });
-            let edge = hsla(mix(th.background, towards, 0.16));
-            let hover = hsla(mix(th.background, towards, 0.24));
+            let bar_bg = bg_alpha(mix(th.background, towards, 0.07));
+            let sel_bg = bg_alpha(th.background);
+            let hover_bg = bg_alpha(mix(th.background, towards, 0.12));
+            let divider = hsla(mix(th.background, th.foreground, 0.25));
             let fg = hsla(th.foreground);
             let fg_dim = hsla(mix(th.foreground, th.background, 0.4));
+            let close_hover = hsla(mix(th.background, towards, 0.24));
             let this = cx.entity();
             let new_tab = this.clone();
-            let r = TAB_PILL_HEIGHT / 2.;
+            let n = tab_labels.len();
+            let active = group.active_tab;
             div()
                 .flex()
                 .flex_row()
-                .items_center()
-                .gap(px(TAB_BAR_GAP))
+                .items_end()
                 .w_full()
                 .h(px(TAB_BAR_HEIGHT))
                 .flex_none()
                 .px(px(TAB_BAR_PAD_X))
-                .py(px(TAB_BAR_PAD_Y))
+                .pt(px(TAB_BAR_PAD_TOP))
                 .bg(bar_bg)
                 .child(
                     div()
                         .flex()
                         .flex_row()
-                        .flex_1()
+                        .flex_shrink(1.)
                         .min_w(px(0.))
-                        .h(px(TAB_PILL_HEIGHT))
-                        .p(px(TAB_PILL_PAD))
-                        .rounded(px(r))
-                        .bg(pill_bg)
-                        .border_1()
-                        .border_color(edge)
+                        .h(px(TAB_HEIGHT))
                         .children(tab_labels.into_iter().enumerate().map(|(i, label)| {
-                            let selected = i == group.active_tab;
+                            let selected = i == active;
                             let select = this.clone();
                             let close = this.clone();
                             let pane_id = group.tabs[i].active.id();
+                            // A divider on the right of an inactive tab, unless the selected tab is next to it
+                            // (or it is the last one).
+                            let show_divider = !selected && i + 1 < n && i + 1 != active;
                             div()
                                 .id(ElementId::Integer(i as u64))
                                 .group("tab")
                                 .relative()
-                                .flex_1()
-                                .min_w(px(0.))
+                                .w(px(TAB_MAX_WIDTH))
+                                .min_w(px(TAB_MIN_WIDTH))
                                 .h_full()
                                 .flex()
+                                .flex_row()
                                 .items_center()
-                                .justify_center()
-                                .px(px(TAB_LABEL_PAD_X))
-                                .rounded(px(r - TAB_PILL_PAD))
+                                .gap(px(4.))
+                                .pl(px(TAB_PAD_X))
+                                .pr(px(8.))
+                                .rounded_tl(px(TAB_RADIUS))
+                                .rounded_tr(px(TAB_RADIUS))
                                 .text_size(px(TAB_FONT_SIZE))
-                                .when(selected, |d| d.bg(sel_bg).border_1().border_color(edge))
                                 .text_color(if selected { fg } else { fg_dim })
+                                .when(selected, |d| d.bg(sel_bg))
+                                .when(!selected, |d| d.hover(|h| h.bg(hover_bg)))
                                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                                     select.update(cx, |this, cx| this.select_tab(i, window, cx));
                                 })
-                                .child(div().truncate().child(label))
+                                .when(selected, |d| d.child(tab_foot(sel_bg, true)).child(tab_foot(sel_bg, false)))
+                                .child(div().flex_1().min_w(px(0.)).truncate().child(label))
                                 .child(
                                     div()
                                         .id(ElementId::Integer(1000 + i as u64))
-                                        .absolute()
-                                        .left(px(TAB_CLOSE_LEFT))
+                                        .flex_none()
                                         .size(px(TAB_CLOSE_SIZE))
                                         .rounded(px(TAB_CLOSE_SIZE / 2.))
                                         .flex()
                                         .items_center()
                                         .justify_center()
                                         .text_color(fg_dim)
-                                        .invisible()
-                                        .group_hover("tab", |d| d.visible())
-                                        .hover(|h| h.bg(hover))
+                                        .hover(|h| h.bg(close_hover).text_color(fg))
                                         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                                             cx.stop_propagation();
                                             close.update(cx, |this, cx| this.request_close(Closing::Tab(pane_id), window, cx));
                                         })
                                         .child("×"),
                                 )
+                                .when(show_divider, |d| {
+                                    d.child(
+                                        div()
+                                            .absolute()
+                                            .right_0()
+                                            .top(px((TAB_HEIGHT - TAB_DIVIDER_HEIGHT) / 2.))
+                                            .w(px(1.))
+                                            .h(px(TAB_DIVIDER_HEIGHT))
+                                            .bg(divider),
+                                    )
+                                })
                         })),
                 )
                 .child(
                     div()
                         .id("new-tab")
                         .flex_none()
-                        .size(px(TAB_PILL_HEIGHT))
-                        .rounded(px(r))
+                        .ml(px(TAB_PLUS_GAP))
+                        .mb(px((TAB_HEIGHT - TAB_PLUS_SIZE) / 2.))
+                        .size(px(TAB_PLUS_SIZE))
+                        .rounded(px(TAB_PLUS_SIZE / 2.))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .bg(pill_bg)
-                        .border_1()
-                        .border_color(edge)
-                        .text_color(fg)
+                        .text_color(fg_dim)
                         .text_size(px(TAB_PLUS_FONT_SIZE))
-                        .hover(|h| h.bg(hover))
+                        .hover(|h| h.bg(hover_bg).text_color(fg))
                         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                             new_tab.update(cx, |this, cx| this.new_tab(window, cx));
                         })
