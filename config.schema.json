@@ -1151,6 +1151,24 @@
           ],
           "default": "cmd-/"
         },
+        "editor_toggle_preview": {
+          "description": "Toggle Markdown Preview (editor scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "cmd-shift-v"
+        },
         "editor_find": {
           "description": "Find… (editor scope).",
           "anyOf": [

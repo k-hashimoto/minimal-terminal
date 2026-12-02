@@ -170,6 +170,7 @@ keybindings:
   editor_toggle_word: "alt-cmd-w"
   editor_replace_all: "alt-cmd-enter"
   editor_toggle_comment: "cmd-/"
+  editor_toggle_preview: "cmd-shift-v"
 
 # --- theme (colors) ---
 theme:

@@ -1570,7 +1570,7 @@ pub fn derive_filetree_colors(fg: u32, bg: u32) -> FiletreeColors {
     }
 }
 
-fn mix_rgb(a: u32, b: u32, t: f32) -> u32 {
+pub fn mix_rgb(a: u32, b: u32, t: f32) -> u32 {
     let ch = |sh: u32| {
         let (x, y) = (((a >> sh) & 0xff) as f32, ((b >> sh) & 0xff) as f32);
         (x + (y - x) * t).round() as u32

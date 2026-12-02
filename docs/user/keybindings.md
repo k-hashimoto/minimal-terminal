@@ -95,6 +95,7 @@ macOS 前提です (`Cmd` = ⌘、`Ctrl` = ⌃、`Opt` = ⌥)。表のキーは�
 | `Cmd+A` | 全選択 | `editor_select_all` |
 | `Cmd+Z` / `Cmd+Shift+Z` | 元に戻す / やり直す | `editor_undo` / `editor_redo` |
 | `Cmd+/` | 選択行のコメント切替 | `editor_toggle_comment` |
+| `Cmd+Shift+V` | Markdown ファイルの編集 ⇔ プレビュー切替 | `editor_toggle_preview` |
 | `Cmd+S` | 保存 | `editor_save` |
 | `Cmd+Shift+S` | 名前を付けて保存 (パス入力欄) | `editor_save_as` |
 | `Cmd+F` | 検索バーを開く (選択範囲が初期クエリ) | `editor_find` |

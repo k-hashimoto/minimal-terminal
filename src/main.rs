@@ -16,6 +16,8 @@ mod filetree;
 mod gitstatus;
 mod ipc;
 mod keymap;
+mod markdown_preview;
+mod markdown_view;
 mod mascot;
 // Shared with the `mt-edit` binary; its client half is unused here.
 #[allow(dead_code)]
