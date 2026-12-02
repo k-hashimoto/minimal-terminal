@@ -921,7 +921,8 @@ impl Workspace {
             loop {
                 smol::Timer::after(std::time::Duration::from_secs(1)).await;
                 let probes = match this.update(cx, |this, cx| {
-                    if !this.sidebar || this.sidebar_mode != session::SidebarMode::Groups || !config::get().ui.show_group_icons {
+                    let list_visible = config::get().ui.group_tabs || (this.sidebar && this.sidebar_mode == session::SidebarMode::Groups);
+                    if !list_visible || !config::get().ui.show_group_icons {
                         return Vec::new();
                     }
                     let mut v = Vec::new();
@@ -3160,8 +3161,18 @@ impl Workspace {
         }
     }
 
+    /// `ui.group_tabs`: groups are switched from the title bar row; the sidebar is Files-only.
+    fn group_tabs() -> bool {
+        config::get().ui.group_tabs
+    }
+
+    /// Sidebar mode in effect: always Files while `ui.group_tabs` is on (the saved mode is kept).
+    fn side_mode(&self) -> session::SidebarMode {
+        if Self::group_tabs() { session::SidebarMode::Files } else { self.sidebar_mode }
+    }
+
     fn tree_showing(&self) -> bool {
-        self.sidebar && self.sidebar_mode == session::SidebarMode::Files
+        self.sidebar && self.side_mode() == session::SidebarMode::Files
     }
 
     /// Rows of the tree (loading what the expanded set needs).
@@ -3207,7 +3218,16 @@ impl Workspace {
 
     /// Cmd+Shift+B: closed -> open the tree; groups -> tree; tree -> groups.
     fn toggle_file_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tree_showing() {
+        if Self::group_tabs() {
+            // No Groups list to go back to: just open / close the sidebar.
+            self.sidebar = !self.sidebar;
+            if self.sidebar {
+                self.set_sidebar_mode(session::SidebarMode::Files, window, cx);
+            } else {
+                self.focus_active(window, cx);
+                cx.notify();
+            }
+        } else if self.tree_showing() {
             self.set_sidebar_mode(session::SidebarMode::Groups, window, cx);
         } else {
             self.sidebar = true;
@@ -3655,6 +3675,8 @@ impl Workspace {
         let btn_hover = hsla(mix(th.background, towards, 0.17));
         let this = cx.entity();
 
+        let group_tabs_el = Self::group_tabs().then(|| self.render_group_tabs(cx));
+
         // Sidebar toggle: rounded grey button with a "window with sidebar" icon.
         let toggle = this.clone();
         let icon = div()
@@ -3694,7 +3716,8 @@ impl Workspace {
             .items_center()
             .bg(bg_alpha(th.background))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
-            .child(button);
+            .child(button)
+            .children(group_tabs_el);
 
         if !self.sidebar {
             return (top_row, None);
@@ -3708,11 +3731,12 @@ impl Workspace {
         let edge = hsla(mix(th.background, towards, 0.16));
         let sel_bg = hsla(mix(th.background, towards, 0.14));
         let hover = hsla(mix(th.background, towards, 0.09));
-        let groups_mode = tree_rows.is_none();
+        let tabs_on = Self::group_tabs();
+        let groups_mode = tree_rows.is_none() && !tabs_on;
         let files_el = tree_rows.map(|rows| self.render_filetree(rows, cx));
         let seg_btn = |label: &'static str, mode: session::SidebarMode| {
             let this = this.clone();
-            let on = self.sidebar_mode == mode;
+            let on = self.side_mode() == mode;
             div()
                 .id(label)
                 .flex_1()
@@ -3828,7 +3852,7 @@ impl Workspace {
                 })
         });
         // Shown even with 0 bots (while `ui.show_bots`), so the first team can be made from here.
-        let bots_el = (groups_mode && config::get().ui.show_bots).then(|| {
+        let bots_el = ((groups_mode || tabs_on) && config::get().ui.show_bots).then(|| {
             let open = self.bots_open;
             let tg = this.clone();
             let cfg_btn = this.clone();
@@ -4134,7 +4158,7 @@ impl Workspace {
             .bg(side_bg)
             .border_r_1()
             .border_color(edge)
-            .child(seg)
+            .when(!tabs_on, |d| d.child(seg))
             .when(groups_mode, |d| {
                 d
                 .child(
@@ -4190,6 +4214,123 @@ impl Workspace {
             )
             .into_any_element();
         (top_row, Some(sidebar))
+    }
+
+    /// `ui.group_tabs`: one tab per normal group in the title bar row, with a `+` button. Scrolls
+    /// horizontally when the tabs do not fit.
+    fn render_group_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
+        let th = &config::get().theme;
+        let towards = if luminance(th.background) < 0.5 { 0xffffff } else { 0x000000 };
+        let fg = hsla(th.foreground);
+        let fg_dim = hsla(mix(th.foreground, th.background, 0.4));
+        let sel_bg = hsla(mix(th.background, towards, 0.14));
+        let hover = hsla(mix(th.background, towards, 0.09));
+        let attn = hsla(th.attention);
+        let this = cx.entity();
+        let icons_on = config::get().ui.show_group_icons;
+        let can_delete = self.groups.iter().filter(|g| g.bot.is_none()).count() > 1;
+        let tabs = self.groups.iter().enumerate().filter(|(_, g)| g.bot.is_none()).map(|(i, g)| {
+            let selected = i == self.cur;
+            let agent = if icons_on { self.group_agent(g, cx) } else { None };
+            let attention = self.group_needs_attention(g);
+            let editing = self.renaming.as_ref().filter(|(r, _)| *r == i).map(|(_, t)| t.clone());
+            let (sel, ren, del) = (this.clone(), this.clone(), this.clone());
+            div()
+                .id(ElementId::Integer(2000 + i as u64))
+                .group("gtab")
+                .flex_none()
+                .h(px(22.))
+                .px(px(8.))
+                .rounded(px(6.))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.))
+                .text_size(px(12.))
+                .whitespace_nowrap()
+                .text_color(if selected { fg } else { fg_dim })
+                .when(selected, |d| d.bg(sel_bg))
+                .when(!selected, |d| d.hover(|h| h.bg(hover)))
+                .on_mouse_down(MouseButton::Left, move |e, window, cx| {
+                    cx.stop_propagation();
+                    let double = e.click_count >= 2;
+                    sel.update(cx, |this, cx| {
+                        if double {
+                            this.start_rename(i, window, cx)
+                        } else {
+                            this.select_group(i, window, cx)
+                        }
+                    });
+                })
+                .on_mouse_down(MouseButton::Right, move |_, window, cx| {
+                    cx.stop_propagation();
+                    ren.update(cx, |this, cx| this.start_rename(i, window, cx));
+                })
+                .when_some(agent, |d, a| d.child(group_icon_slot(Some(a), if selected { fg } else { fg_dim })))
+                .child(match editing {
+                    Some(t) => div()
+                        .flex()
+                        .flex_row()
+                        .text_color(fg)
+                        .child(t)
+                        .children(self.rename_marked.as_ref().map(|(m, _)| div().underline().child(m.clone())))
+                        .child("▏"),
+                    None => div().when(attention, |d| d.text_color(attn)).child(g.name.clone()),
+                })
+                .when(can_delete, |d| {
+                    d.child(
+                        div()
+                            .id(ElementId::Integer(3000 + i as u64))
+                            .flex_none()
+                            .size(px(16.))
+                            .rounded(px(8.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(!selected, |d| d.invisible().group_hover("gtab", |d| d.visible()))
+                            .hover(|h| h.bg(sel_bg))
+                            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                cx.stop_propagation();
+                                del.update(cx, |this, cx| this.request_close(Closing::Group(i), window, cx));
+                            })
+                            .child("×"),
+                    )
+                })
+        });
+        let new_g = this.clone();
+        div()
+            .id("group-tabs")
+            .flex_1()
+            .min_w(px(0.))
+            .h_full()
+            .ml(px(8.))
+            .pr(px(8.))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(2.))
+            .overflow_x_scroll()
+            .children(tabs)
+            .child(
+                div()
+                    .id("new-group")
+                    .flex_none()
+                    .size(px(22.))
+                    .rounded(px(5.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(15.))
+                    .text_color(fg)
+                    .hover(|h| h.bg(hover))
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        cx.stop_propagation();
+                        new_g.update(cx, |this, cx| this.new_group(window, cx));
+                    })
+                    .child("+"),
+            )
+            .into_any_element()
     }
 
     /// The sidebar's file tree: root bar (path, refresh, match pane, reveal) and the rows.
@@ -4921,8 +5062,12 @@ impl EntityInputHandler for Workspace {
         }
         let (ix, text) = self.renaming.as_ref()?;
         let cols: usize = text.chars().map(crate::terminal::char_cols).sum();
-        let x = (16.0 + cols as f32 * 7.0).min(self.sidebar_px() - 24.0);
-        let y = TITLEBAR_INSET + 8.0 + 24.0 + 2.0 + *ix as f32 * 30.0;
+        let (x, y) = if Self::group_tabs() {
+            // Tab strip in the title bar row (the tab's exact x is not tracked: approximate).
+            (TITLEBAR_LEFT + 46.0 + cols as f32 * 7.0, 3.0)
+        } else {
+            ((16.0 + cols as f32 * 7.0).min(self.sidebar_px() - 24.0), TITLEBAR_INSET + 8.0 + 24.0 + 2.0 + *ix as f32 * 30.0)
+        };
         Some(Bounds::new(
             gpui_kit::point(element_bounds.origin.x + px(x), element_bounds.origin.y + px(y)),
             gpui_kit::size(px(7.0), px(28.0)),

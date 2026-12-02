@@ -218,6 +218,8 @@ pub struct UiConfig {
     pub sidebar_width: f32,
     /// Show the running AI agent CLI's icon in front of a group's name.
     pub show_group_icons: bool,
+    /// Experimental: group switcher as tabs in the title bar row instead of the sidebar list.
+    pub group_tabs: bool,
     /// List the bots (`~/.minimal-terminal/bots`) in the group sidebar.
     pub show_bots: bool,
     /// Mark the BOTS rows whose claude is working / waiting for a permission (needs the hooks `bot run` passes).
@@ -326,7 +328,7 @@ const DEFAULT_CONFIG_YAML: &str = DARK_THEME_YAML;
 /// Empty starting point that the embedded YAML is applied onto.
 fn blank() -> Config {
     Config {
-        ui: UiConfig { sidebar_width: 0.0, show_group_icons: false, show_bots: false, show_bot_activity: false, show_claude_usage: false, show_clock: false, pane_border: PaneBorder::Normal, group_icons: Vec::new() },
+        ui: UiConfig { sidebar_width: 0.0, show_group_icons: false, group_tabs: false, show_bots: false, show_bot_activity: false, show_claude_usage: false, show_clock: false, pane_border: PaneBorder::Normal, group_icons: Vec::new() },
         session: SessionConfig { restore: true, restore_window: true, resume_claude: true, save_interval_secs: 2 },
         ai: AiConfig { claude_skill_install: crate::claude_skill::InstallMode::Ask },
         filetree: FiletreeConfig { root: None, show_hidden: false, respect_gitignore: true, max_entries: 5000 },
@@ -954,9 +956,12 @@ pub(crate) fn expand_tilde(v: &str) -> PathBuf {
 }
 
 fn read_ui(m: &Mapping, out: &mut UiConfig) {
-    check_keys(m, "ui.", &["sidebar_width", "show_group_icons", "show_bots", "show_bot_activity", "show_claude_usage", "show_clock", "pane_border", "group_icons"]);
+    check_keys(m, "ui.", &["sidebar_width", "show_group_icons", "group_tabs", "show_bots", "show_bot_activity", "show_claude_usage", "show_clock", "pane_border", "group_icons"]);
     if let Some(v) = field::<bool>(m, "ui", "show_group_icons") {
         out.show_group_icons = v;
+    }
+    if let Some(v) = field::<bool>(m, "ui", "group_tabs") {
+        out.group_tabs = v;
     }
     if let Some(v) = field::<bool>(m, "ui", "show_bots") {
         out.show_bots = v;
@@ -1650,6 +1655,14 @@ mod tests {
     }
 
     #[test]
+    fn group_tabs_defaults_off_and_parses() {
+        assert!(!Config::default().ui.group_tabs);
+        assert!(!parse("ui:\n  show_group_icons: true\n", "t").ui.group_tabs);
+        assert!(parse("ui:\n  group_tabs: true\n", "t").ui.group_tabs);
+        assert!(!parse("ui:\n  group_tabs: 3\n", "t").ui.group_tabs);
+    }
+
+    #[test]
     fn invalid_working_directory_falls_back_to_default() {
         let d = Config::default().terminal.working_directory;
         let c = parse("terminal:\n  working_directory: /no/such/dir/xyz\n", "t");
@@ -1729,7 +1742,7 @@ mod tests {
             let v: Value = serde_yaml_ng::from_str(y).unwrap();
             let m = v.as_mapping().unwrap();
             for (sec, keys) in [
-                ("ui", &["sidebar_width", "show_group_icons", "show_bots", "show_bot_activity", "show_claude_usage", "show_clock", "pane_border", "group_icons"][..]),
+                ("ui", &["sidebar_width", "show_group_icons", "group_tabs", "show_bots", "show_bot_activity", "show_claude_usage", "show_clock", "pane_border", "group_icons"][..]),
                 (
                     "editor",
                     &["tab_width", "insert_spaces", "line_numbers", "wrap", "open_split", "set_editor_env", "syntax_highlight", "syntax_max_bytes", "large_file_warn_bytes"],
