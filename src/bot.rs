@@ -309,7 +309,7 @@ const ROLE_PDM: &str = "\
 ## 役割
 - ユーザーの要望を聞き、要件・背景・受け入れ条件を整理する。
 - GitHub issue を作成し、優先度を付ける。
-- 実装はしない。実装は mt-dev に依頼する: `minimal-terminal bot send --from mt-pdm mt-dev '<依頼内容>'`
+- 実装はしない。実装は mt-dev に依頼する: `bot send --from mt-pdm mt-dev '<依頼内容>'` (コマンドは起動時の案内文にある bot send の絶対パスで実行する)
 ";
 
 const ROLE_DEV: &str = "\
@@ -319,7 +319,7 @@ const ROLE_DEV: &str = "\
 
 ## 役割
 - 依頼された issue を実装し、テストを書いて、PR を作成する。
-- 仕様が曖昧なときは推測せず mt-pdm に質問する: `minimal-terminal bot send --from mt-dev mt-pdm '<質問>'`
+- 仕様が曖昧なときは推測せず mt-pdm に質問する: `bot send --from mt-dev mt-pdm '<質問>'` (コマンドは起動時の案内文にある bot send の絶対パスで実行する)
 ";
 
 const PEERS_PDM: &str = "\
@@ -2578,6 +2578,14 @@ mod tests {
         assert!(!w.contains("mt-dev2 と") && !w.contains("学び"), "other names and the dropped 学んだこと are not reported: {w}");
         // The text is not rewritten.
         assert!(std::fs::read_to_string(done.home.join("ROLE.md")).unwrap().contains("send --from mt-dev mt-pdm"));
+    }
+
+    #[test]
+    fn sample_roles_do_not_use_the_bare_command() {
+        for r in [ROLE_PDM, ROLE_DEV] {
+            assert!(!r.contains("minimal-terminal bot send"), "{r}");
+            assert!(r.contains("bot send --from") && r.contains("案内文にある bot send の絶対パス"), "{r}");
+        }
     }
 
 }

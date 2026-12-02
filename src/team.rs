@@ -138,7 +138,7 @@ fn role_lead(team: &str, lead: &str, worker: &str) -> String {
 チーム `{team}` の司令塔 bot。自由に書き換えてよい。作業ディレクトリ (workdir) は bot.yaml の `workdir` で変更できる。
 
 ## 役割
-- ユーザーの要望を聞き、作業に分解して作業 bot `{worker}` に振る: `minimal-terminal bot send --from {lead} {worker} '<依頼内容>'`
+- ユーザーの要望を聞き、作業に分解して作業 bot `{worker}` に振る: `bot send --from {lead} {worker} '<依頼内容>'` (コマンドは起動時の案内文にある bot send の絶対パスで実行する)
 - 作業 bot からの報告を受け取り、結果をまとめてユーザーに伝える。
 - 自分では実装などの作業をせず、進捗と判断を握る。
 "
@@ -154,7 +154,7 @@ fn role_worker(team: &str, lead: &str, worker: &str) -> String {
 
 ## 役割
 - 司令塔 `{lead}` から依頼された作業を実行する。
-- **報告先は司令塔 `{lead}`**。完了・失敗・質問は司令塔に送る: `minimal-terminal bot send --from {worker} {lead} '<報告内容>'`
+- **報告先は司令塔 `{lead}`**。完了・失敗・質問は司令塔に送る: `bot send --from {worker} {lead} '<報告内容>'` (コマンドは起動時の案内文にある bot send の絶対パスで実行する)
 - 仕様が曖昧なときは推測せず司令塔に質問する。
 "
     )
@@ -355,6 +355,14 @@ fn delete_cmd(root: &Path, teams: &Path, args: &[String]) -> Result<(), String> 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn generated_roles_do_not_use_the_bare_command() {
+        for r in [role_lead("t", "t-lead", "t-w1"), role_worker("t", "t-lead", "t-w1")] {
+            assert!(!r.contains("minimal-terminal bot send"), "{r}");
+            assert!(r.contains("bot send --from") && r.contains("案内文にある bot send の絶対パス"), "{r}");
+        }
+    }
+
     use super::*;
 
     /// `<tmp>/bots` (bots root) and `<tmp>/teams` next to it, plus a workdir base.
