@@ -510,9 +510,12 @@ pub fn pick_normal_group(is_bot: &[bool], cur: usize, last_normal: Option<usize>
 
 /// Which group the group-tab bar's "Bot" tab goes to: the bot group that was active last
 /// (`last_bot`), else the first bot group; None when there is no bot group.
-/// `is_bot[i]` tells which groups are bot groups.
-pub fn pick_bot_group(is_bot: &[bool], last_bot: Option<usize>) -> Option<usize> {
-    last_bot.filter(|&i| is_bot.get(i) == Some(&true)).or_else(|| is_bot.iter().position(|b| *b))
+/// `bots[i]` is the bot of group `i` (None for a normal group). The last bot is remembered by name, so it
+/// still finds its group after other groups were closed or moved.
+pub fn pick_bot_group(bots: &[Option<&str>], last_bot: Option<&str>) -> Option<usize> {
+    last_bot
+        .and_then(|n| bots.iter().position(|b| *b == Some(n)))
+        .or_else(|| bots.iter().position(|b| b.is_some()))
 }
 
 /// Short, regenerated at every run; the files stay the source of truth.
@@ -1394,12 +1397,14 @@ mod tests {
 
     #[test]
     fn bot_tab_goes_to_the_last_bot_group_else_the_first() {
-        let g = [false, true, false, true];
-        assert_eq!(pick_bot_group(&g, Some(3)), Some(3));
-        assert_eq!(pick_bot_group(&g, Some(2)), Some(1), "last is not a bot group (stale)");
-        assert_eq!(pick_bot_group(&g, Some(9)), Some(1), "last is gone");
+        let g = [None, Some("a"), None, Some("b")];
+        assert_eq!(pick_bot_group(&g, Some("b")), Some(3));
+        assert_eq!(pick_bot_group(&g, Some("a")), Some(1));
+        assert_eq!(pick_bot_group(&g, Some("gone")), Some(1), "last bot was closed: the first bot group");
         assert_eq!(pick_bot_group(&g, None), Some(1));
-        assert_eq!(pick_bot_group(&[false, false], Some(0)), None);
+        // Groups closed / moved: the name still finds its group.
+        assert_eq!(pick_bot_group(&[Some("b"), None, Some("a")], Some("a")), Some(2));
+        assert_eq!(pick_bot_group(&[None, None], Some("a")), None);
         assert_eq!(pick_bot_group(&[], None), None);
     }
 
