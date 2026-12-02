@@ -627,6 +627,8 @@ pub struct Workspace {
     teams_stamp: Vec<(String, Option<std::time::SystemTime>)>,
     /// The normal group that was active last (index; validated on use). Where the bot-settings tab goes from a bot group.
     last_normal_group: Option<usize>,
+    /// The bot group that was active last (index; validated on use). Where the group-tab bar's Bot tab goes.
+    last_bot_group: Option<usize>,
     /// `bot::stamp` at the last `refresh_bots`; the config poller compares it to pick up bots created/removed outside the app.
     bots_stamp: Vec<(String, Option<std::time::SystemTime>, Option<std::time::SystemTime>, Option<std::time::SystemTime>)>,
     /// The panes sidebar launches started per bot, so a click can switch to one while any lives.
@@ -704,6 +706,7 @@ impl Workspace {
             teams_folded: Default::default(),
             teams_stamp: Vec::new(),
             last_normal_group: None,
+            last_bot_group: None,
             bots_stamp: Vec::new(),
             bot_panes: Default::default(),
             bot_config_pane: None,
@@ -2827,6 +2830,7 @@ impl Workspace {
         g.tabs.push(tab);
         g.active_tab = g.tabs.len() - 1;
         self.cur = gi;
+        self.last_bot_group = Some(gi);
         self.focus_active(window, cx);
         cx.notify();
     }
@@ -3584,11 +3588,30 @@ impl Workspace {
             self.cur = ix;
             if self.groups[ix].bot.is_none() {
                 self.last_normal_group = Some(ix);
+            } else {
+                self.last_bot_group = Some(ix);
             }
             if self.renaming.is_none() {
                 self.focus_active(window, cx);
             }
             cx.notify();
+        }
+    }
+
+    /// The group-tab bar's Bot tab: go to the last active bot group (else the first); with none, open the
+    /// sidebar's Bots section so a bot can be started from there.
+    fn goto_bots(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let is_bot: Vec<bool> = self.groups.iter().map(|g| g.bot.is_some()).collect();
+        match crate::bot::pick_bot_group(&is_bot, self.last_bot_group) {
+            Some(gi) => self.select_group(gi, window, cx),
+            None => {
+                self.sidebar = true;
+                if !self.bots_open {
+                    self.bots_open = true;
+                }
+                self.refresh_bots();
+                cx.notify();
+            }
         }
     }
 
@@ -4379,6 +4402,29 @@ impl Workspace {
                 })
         });
         let new_g = this.clone();
+        let bot_selected = self.groups.get(self.cur).is_some_and(|g| g.bot.is_some());
+        let bot_tab = config::get().ui.show_bots.then(|| {
+            let go = this.clone();
+            div()
+                .id("bot-tab")
+                .flex_none()
+                .h(px(22.))
+                .px(px(8.))
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .text_size(px(12.))
+                .whitespace_nowrap()
+                .cursor_pointer()
+                .text_color(if bot_selected { fg } else { fg_dim })
+                .when(bot_selected, |d| d.bg(sel_bg))
+                .when(!bot_selected, |d| d.hover(|h| h.bg(hover)))
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    cx.stop_propagation();
+                    go.update(cx, |this, cx| this.goto_bots(window, cx));
+                })
+                .child("Bot")
+        });
         div()
             .id("group-tabs")
             .flex_1()
@@ -4392,6 +4438,7 @@ impl Workspace {
             .items_center()
             .gap(px(2.))
             .overflow_x_scroll()
+            .children(bot_tab)
             .children(tabs)
             .child(
                 div()

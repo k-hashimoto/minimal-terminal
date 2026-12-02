@@ -508,6 +508,13 @@ pub fn pick_normal_group(is_bot: &[bool], cur: usize, last_normal: Option<usize>
     last_normal.filter(|&i| normal(i)).or_else(|| is_bot.iter().position(|b| !b))
 }
 
+/// Which group the group-tab bar's "Bot" tab goes to: the bot group that was active last
+/// (`last_bot`), else the first bot group; None when there is no bot group.
+/// `is_bot[i]` tells which groups are bot groups.
+pub fn pick_bot_group(is_bot: &[bool], last_bot: Option<usize>) -> Option<usize> {
+    last_bot.filter(|&i| is_bot.get(i) == Some(&true)).or_else(|| is_bot.iter().position(|b| *b))
+}
+
 /// Short, regenerated at every run; the files stay the source of truth.
 /// AGENTS.md / ROLE.md / MEMORY.md arrive through the SessionStart hook (`settings_json`), not from this text.
 /// `session` is the claude session name (`--name`), which the journal lines carry.
@@ -1384,6 +1391,17 @@ impl<T: Copy + PartialEq> PaneTracker<T> {
 #[cfg(test)]
 mod tests {
     use super::{config_view_command, pick_normal_group};
+
+    #[test]
+    fn bot_tab_goes_to_the_last_bot_group_else_the_first() {
+        let g = [false, true, false, true];
+        assert_eq!(pick_bot_group(&g, Some(3)), Some(3));
+        assert_eq!(pick_bot_group(&g, Some(2)), Some(1), "last is not a bot group (stale)");
+        assert_eq!(pick_bot_group(&g, Some(9)), Some(1), "last is gone");
+        assert_eq!(pick_bot_group(&g, None), Some(1));
+        assert_eq!(pick_bot_group(&[false, false], Some(0)), None);
+        assert_eq!(pick_bot_group(&[], None), None);
+    }
 
     #[test]
     fn config_view_command_quotes_the_root() {
