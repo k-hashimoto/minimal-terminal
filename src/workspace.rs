@@ -635,6 +635,8 @@ pub struct Workspace {
     bot_config_pane: Option<EntityId>,
     /// Bots whose session list is expanded in the sidebar (not persisted; default collapsed).
     bot_sessions_open: std::collections::HashSet<String>,
+    /// Bots whose list shows every past session ("もっと見る" pressed) instead of the newest few.
+    bot_sessions_all: std::collections::HashSet<String>,
     /// Sessions read when a bot's list was expanded (bot_sessions::list; capped, refreshed on each expand).
     bot_sessions: std::collections::HashMap<String, Vec<crate::bot_sessions::Session>>,
     /// The bot whose row is asking "delete?" (second click confirms).
@@ -706,6 +708,7 @@ impl Workspace {
             bot_panes: Default::default(),
             bot_config_pane: None,
             bot_sessions_open: Default::default(),
+            bot_sessions_all: Default::default(),
             bot_sessions: Default::default(),
             bot_delete_ask: None,
             team_delete_ask: None,
@@ -4089,7 +4092,9 @@ impl Workspace {
                     });
                 let mut col = div().flex().flex_col().gap(px(2.)).child(row);
                 if expanded {
-                    let sess_row = |id: ElementId, act: Option<crate::bot::Activity>, text: String, click: Box<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>| {
+                    // badge: glyph + colour (the glyph differs too, so it reads without colour in dark and light).
+                    let (ok_c, hot_c) = (Hsla::from(gpui_kit::rgb(0x2da44e)), attn);
+                    let sess_row = |id: ElementId, badge: (&'static str, Hsla), focused: bool, act: Option<crate::bot::Activity>, text: String, click: Box<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>| {
                         let t = this.clone();
                         div()
                             .id(id.clone())
@@ -4101,13 +4106,16 @@ impl Workspace {
                             .rounded(px(5.))
                             .flex()
                             .items_center()
+                            .gap(px(5.))
                             .text_size(px(11.))
-                            .text_color(if show_activity && act == Some(crate::bot::Activity::Waiting) { attn } else { fg_dim })
+                            .text_color(if focused { fg } else { fg_dim })
+                            .when(focused, |d| d.bg(sel_bg).text_color(fg))
                             .hover(|h| h.bg(hover))
                             .cursor_pointer()
                             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                                 t.update(cx, |t, cx| click(t, window, cx));
                             })
+                            .child(div().flex_none().w(px(10.)).text_color(badge.1).child(badge.0))
                             .child(div().flex_1().min_w(px(0.)).truncate().child(text))
                             .when(show_activity, |d| d.child(activity_dot(act, ElementId::from((id.clone(), "dot")), reduce)))
                     };
@@ -4115,8 +4123,10 @@ impl Workspace {
                         let n = name.clone();
                         col = col.child(sess_row(
                             ElementId::Name(format!("bot-new-{i}").into()),
+                            ("＋", fg_dim),
+                            false,
                             None,
-                            "＋ 新規セッション".into(),
+                            "新規セッション".into(),
                             Box::new(move |t, w, cx| t.new_bot_session(&n, w, cx)),
                         ));
                     }
@@ -4125,22 +4135,68 @@ impl Workspace {
                     // Open sessions Claude has not written to disk yet still get a row.
                     for n in &open_names {
                         if !list.iter().any(|s| &s.name == n) {
-                            list.insert(0, crate::bot_sessions::Session { id: String::new(), modified: now, summary: String::new(), name: n.clone() });
+                            list.insert(0, crate::bot_sessions::Session { id: String::new(), modified: now, summary: String::new(), name: n.clone(), earlier: Vec::new() });
                         }
                     }
                     if list.is_empty() {
                         col = col.child(div().h(px(22.)).pl(px(24.)).flex().items_center().text_size(px(11.)).text_color(fg_dim).child("セッションなし"));
                     }
-                    for (j, s) in list.into_iter().enumerate() {
-                        let is_open = open_names.contains(&s.name);
+                    // The session whose pane has the focus (the active pane of the current tab), if it is this bot's.
+                    let focused_name: Option<String> = self.groups.get(self.cur).and_then(|g| g.tabs.get(g.active_tab)).and_then(|t| {
+                        let id = t.active.id();
+                        self.bot_panes.open(name, |p| all_ids.contains(&p)).into_iter().find(|(_, p)| *p == id).map(|(n, _)| n)
+                    });
+                    let (open_rows, past_rows, hidden) = crate::bot_sessions::arrange(list, &open_names, self.bot_sessions_all.contains(name));
+                    let has_past = !past_rows.is_empty();
+                    let has_open = !open_rows.is_empty();
+                    let mut j = 0usize;
+                    let mut rows: Vec<(bool, crate::bot_sessions::Session)> = open_rows.into_iter().map(|s| (true, s)).collect();
+                    if has_open && has_past {
+                        col = col.child(div().h(px(18.)).pl(px(24.)).flex().items_center().text_size(px(10.)).text_color(fg_dim).child("開いている"));
+                    }
+                    let past_at = rows.len();
+                    rows.extend(past_rows.into_iter().map(|s| (false, s)));
+                    for (k, (is_open, s)) in rows.into_iter().enumerate() {
+                        if k == past_at && has_open && has_past {
+                            col = col.child(div().h(px(18.)).pl(px(24.)).flex().items_center().text_size(px(10.)).text_color(fg_dim).child("過去"));
+                        }
+                        j += 1;
+                        let act = self.bot_activity.get(&(name.clone(), s.name.clone())).copied();
+                        let focused = is_open && focused_name.as_deref() == Some(s.name.as_str());
+                        let badge = match (is_open, act) {
+                            (true, Some(crate::bot::Activity::Working)) => ("▶", ok_c),
+                            (true, Some(crate::bot::Activity::Waiting)) => ("!", hot_c),
+                            (true, None) => ("●", fg),
+                            (false, _) => ("○", fg_dim),
+                        };
                         let n = name.clone();
                         let title = if s.summary.is_empty() { s.id[..s.id.len().min(8)].to_string() } else { s.summary.clone() };
-                        let label = format!("{} {}  {:>3}  {}", if is_open { "●" } else { "○" }, crate::bot_sessions::session_number(name, &s.name).map(|n| format!("{n:02}")).unwrap_or_default(), crate::bot_sessions::ago(s.modified, now), title);
+                        let more = if s.earlier.is_empty() { String::new() } else { format!(" (+{})", s.earlier.len()) };
+                        let label = format!("{}  {:>3}  {}{}", crate::bot_sessions::session_number(name, &s.name).map(|n| format!("{n:02}")).unwrap_or_default(), crate::bot_sessions::ago(s.modified, now), title, more);
                         col = col.child(sess_row(
                             ElementId::Name(format!("bot-sess-{i}-{j}").into()),
-                            self.bot_activity.get(&(name.clone(), s.name.clone())).copied(),
+                            badge,
+                            focused,
+                            act,
                             label,
                             Box::new(move |t, w, cx| t.open_bot_session(&n, &s, w, cx)),
+                        ));
+                    }
+                    let all_on = self.bot_sessions_all.contains(name);
+                    if hidden > 0 || all_on {
+                        let n = name.clone();
+                        col = col.child(sess_row(
+                            ElementId::Name(format!("bot-more-{i}").into()),
+                            ("", fg_dim),
+                            false,
+                            None,
+                            if all_on { "閉じる".to_string() } else { format!("もっと見る (+{hidden})") },
+                            Box::new(move |t, _, cx| {
+                                if !t.bot_sessions_all.remove(&n) {
+                                    t.bot_sessions_all.insert(n.clone());
+                                }
+                                cx.notify();
+                            }),
                         ));
                     }
                 }
