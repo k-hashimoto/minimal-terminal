@@ -111,7 +111,7 @@ You are {name}, a Claude Code bot. This folder is your home.
 minimal-terminal writes this file, CLAUDE.md and bot.yaml at create time; you may edit bot.yaml only when asked.
 ";
 
-const MEMORY_MD: &str = "# Memory\n\n## 持ち主の指示\n\n<!-- 持ち主が書く欄。bot は勝手に変えない・消さない。矛盾したらこちらを優先 -->\n\n## 学んだこと\n\n<!-- bot が書く欄: `- YYYY-MM-DD 事実 (詳細は memory/<topic>.md)`。秘密は書かない -->\n";
+pub(crate) const MEMORY_MD: &str = "# Memory\n\n## 持ち主の指示\n\n<!-- 持ち主が書く欄。bot は勝手に変えない・消さない。矛盾したらこちらを優先 -->\n\n## 学んだこと\n\n<!-- bot が書く欄: `- YYYY-MM-DD 事実 (詳細は memory/<topic>.md)`。秘密は書かない -->\n";
 
 /// Create the bot directory and its files. Fails if the bot exists.
 pub fn create(root: &Path, name: &str, workdir: &Path) -> Result<PathBuf, String> {

@@ -128,6 +128,40 @@ pub fn list(projects: &Path, workdir: &Path, bot: &str, limit: usize) -> Vec<Ses
     out
 }
 
+/// One session file of a bot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnFile {
+    pub id: String,
+    pub name: String,
+    pub modified: SystemTime,
+    pub path: PathBuf,
+}
+
+/// Every session file of `bot` in its workdir's project directories (no cap, unlike `list`), newest first.
+pub fn own_files(projects: &Path, workdir: &Path, bot: &str) -> Vec<OwnFile> {
+    let mut dirs = vec![projects.join(project_dir_name(workdir))];
+    if let Ok(real) = workdir.canonicalize() {
+        let d = projects.join(project_dir_name(&real));
+        if !dirs.contains(&d) {
+            dirs.push(d);
+        }
+    }
+    let mut out: Vec<OwnFile> = dirs
+        .iter()
+        .flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten())
+        .filter(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
+        .filter_map(|e| {
+            let path = e.path();
+            let id = path.file_stem()?.to_str().filter(|s| valid_id(s))?.to_string();
+            let modified = e.metadata().ok()?.modified().ok()?;
+            let (name, _) = inspect(&path, bot)?;
+            Some(OwnFile { id, name, modified, path })
+        })
+        .collect();
+    out.sort_by(|a, b| b.modified.cmp(&a.modified));
+    out
+}
+
 fn read_range(f: &mut std::fs::File, start: u64, len: u64) -> String {
     let mut buf = Vec::new();
     if f.seek(SeekFrom::Start(start)).is_ok() {

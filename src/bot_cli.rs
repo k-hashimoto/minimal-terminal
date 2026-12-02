@@ -21,6 +21,11 @@ commands:
                                   are made anew; inbox, .run and the journal are not carried over. A new workdir is made unless
                                   --workdir names an existing directory (sharing one asks first; --yes skips). --with-peers
                                   copies peers.yaml and adds the original as a peer; --no-owner-notes leaves out its 持ち主の指示
+  cleanup <name> [--dry-run] [--older-than 30d] [--clear-learned] [--permanent] [--yes]
+                                  list what piled up for a bot (its old sessions, leftovers in its workdir, memory/journal and
+                                  memory/*.md older than the age, default 30d), pick what to remove and confirm: it goes to the
+                                  Trash (--permanent: deleted). --dry-run only lists. Kept always: running sessions, git
+                                  repositories, MEMORY.md's 持ち主の指示 (--clear-learned also offers to empty 学んだこと)
   delete <name> [--yes]           move the bot home to the Trash (asks first); the workdir is never touched
   context --home DIR [--session N] [--part P]   print AGENTS.md, ROLE.md, MEMORY.md and the recent journal of a bot home (SessionStart hooks of `run`, one per --part)
   state --home DIR --session NAME working|waiting|idle
@@ -58,6 +63,7 @@ pub fn run(args: &[String]) -> i32 {
         Some("sessions") => sessions_cmd(&root, rest),
         Some("delete") => delete_cmd(&root, rest),
         Some("copy") => copy_cmd(&root, rest),
+        Some("cleanup") => cleanup_cmd(&root, rest),
         Some("migrate") => migrate_cmd(&root),
         Some("send") => send_cmd(&root, rest),
         Some("peers") => peers_cmd(&root, rest),
@@ -185,6 +191,71 @@ fn copy_cmd(root: &Path, args: &[String]) -> Result<(), String> {
     println!("edit its ROLE.md, then: minimal-terminal bot run {new_name}");
     println!("{}", copy_peers_hint(new_name));
     Ok(())
+}
+
+fn cleanup_cmd(root: &Path, args: &[String]) -> Result<(), String> {
+    use crate::bot_cleanup as cl;
+    const USAGE: &str = "usage: bot cleanup <name> [--dry-run] [--older-than 30d] [--clear-learned] [--permanent] [--yes]";
+    let (mut name, mut older, mut dry, mut yes, mut permanent, mut learned) = (None, cl::DEFAULT_AGE, false, false, false, false);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--dry-run" | "-n" => dry = true,
+            "--yes" | "-y" => yes = true,
+            "--permanent" => permanent = true,
+            "--clear-learned" => learned = true,
+            "--older-than" => older = cl::parse_age(it.next().ok_or("--older-than needs a value (e.g. 30d)")?)?,
+            s if s.starts_with('-') => return Err(format!("unknown option `{s}`")),
+            s if name.is_none() => name = Some(s.to_string()),
+            s => return Err(format!("unexpected argument `{s}`")),
+        }
+    }
+    let name = name.ok_or(USAGE)?;
+    let cfg = bot::load(root, &name)?;
+    let projects = crate::bot_sessions::projects_dir().ok_or("$HOME is not set")?;
+    let claude_dir = projects.parent().map(Path::to_path_buf).unwrap_or_default();
+    let (home, workdir) = (root.join(&name), PathBuf::from(&cfg.workdir));
+    let live = cl::live_session_ids(&claude_dir);
+    let now = std::time::SystemTime::now();
+    let plan = cl::build_plan(&cl::PlanInput { bot: &name, home: &home, workdir: &workdir, projects: &projects, live_ids: &live, now, older_than: older, clear_learned: learned });
+    let user_home = std::env::var_os("HOME").map(PathBuf::from);
+    print!("{}", cl::render(&plan, now, user_home.as_deref()));
+    if plan.items.is_empty() {
+        println!("nothing to clean up for bot `{name}`");
+        return Ok(());
+    }
+    let total: u64 = plan.items.iter().map(|i| i.bytes).sum();
+    println!("{} items, {}", plan.items.len(), cl::human_bytes(total));
+    if dry {
+        println!("(dry run: nothing was changed)");
+        return Ok(());
+    }
+    let picked: Vec<usize> = if yes {
+        (0..plan.items.len()).collect()
+    } else {
+        cl::parse_selection(&ask("remove which? (all / numbers like 1,3-5 / none)")?, plan.items.len())?
+    };
+    if picked.is_empty() {
+        println!("cancelled");
+        return Ok(());
+    }
+    let items: Vec<&cl::Item> = picked.iter().map(|&i| &plan.items[i]).collect();
+    let trash = if permanent { None } else { bot::trash_dir() };
+    if !yes {
+        let sum: u64 = items.iter().map(|i| i.bytes).sum();
+        let how = if trash.is_some() { "moved to the Trash" } else { "deleted for good (no Trash available or --permanent)" };
+        let answer = ask(&format!("{} items ({}) will be {how}. Continue? [y/N]", items.len(), cl::human_bytes(sum)))?;
+        if !matches!(answer.to_ascii_lowercase().as_str(), "y" | "yes") {
+            println!("cancelled");
+            return Ok(());
+        }
+    }
+    let out = cl::execute(&items, &name, trash.as_deref(), bot::unix_secs());
+    match &out.trashed_to {
+        Some(t) => println!("moved {} items ({}) to {}", out.done, cl::human_bytes(out.bytes), t.display()),
+        None => println!("deleted {} items ({})", out.done, cl::human_bytes(out.bytes)),
+    }
+    if out.failed.is_empty() { Ok(()) } else { Err(format!("could not remove:\n{}", out.failed.join("\n"))) }
 }
 
 /// Shown after `bot copy`: nobody else knows the copy until it is registered as their peer.
