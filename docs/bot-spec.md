@@ -9,7 +9,7 @@ Orca の bot を参考に、「設定済みの Claude Code セッションを一
 
 | ファイル | 内容 |
 |---|---|
-| `bot.yaml` | `name`, `workdir` (絶対パス), `claude:` (任意。`model`, `permission_mode`, `extra_args`) |
+| `bot.yaml` | `name`, `workdir` (絶対パス), `claude:` (任意。`model`, `permission_mode`, `extra_args`, `extra_write_paths`) |
 | `CLAUDE.md` | `@AGENTS.md` の1行 (bot home を開いたとき用) |
 | `AGENTS.md` | create 時に生成。環境とツールの手順用 (ROLE.md は持ち主が頼んだときだけ変える / 絶対パスで書く / 秘密を書かない)。**記録のルールは書かず**、導入文に任せる。古い AGENTS.md に記録ルールが残っていても導入文を優先する (#61) |
 | `ROLE.md` | 役割。ユーザーが書く (create 後にエディタペインで開く) |
@@ -276,3 +276,12 @@ minimal-terminal team delete <name> [--yes]
 ## 今後 (今回はやらない)
 
 常駐。startup から bot を単独ペイン (シェルを挟まない) で起動したくなった場合は、startup に bot 専用の指定 (例 `bot: <name>`) を足す必要がある。
+
+## サンドボックス (#15)
+
+`.run/<session>.settings.json` (`bot::settings_json` → `sandbox_json`) に Claude Code の `sandbox` を必ず入れる: `enabled: true`, `failIfUnavailable: true` (使えないとき制限なしで動かさず、コマンドを拒否), `allowUnsandboxedCommands: false`, `autoAllowBashIfSandboxed: true`。
+- `filesystem.allowWrite`: workdir / `<home>/{memory,MEMORY.md,peers.yaml,.run,inbox}` / 起動時に存在する全 bot の `inbox/` (`bot send` はアプリ外の CLI なのでサンドボックス内から書く。起動後に作った bot 宛ては次の起動から) / `~/.claude` / `/tmp` 等 / `claude.extra_write_paths` (`~` 展開)。
+- `filesystem.denyWrite`: `<home>/bot.yaml` (実機で allow 外に加え deny も効くことを確認)。`denyRead`: `~/.ssh ~/.aws ~/.gnupg ~/.config/gh ~/.netrc`。
+- ネットワーク: `network.allowedDomains: ["*"]` で全許可 (実機で `*` が効くことを確認。既定は全拒否)。macOS で `gh` の TLS 検証が失敗するため `enableWeakerNetworkIsolation: true`。
+- IPC: `bot send` はアプリの unix ソケット (`~/.config/minimal-terminal/run`, `$XDG_RUNTIME_DIR/minimal-terminal`) に繋ぐので `network.allowUnixSockets` に入れる (実機で、無いと connect が Operation not permitted になることを確認)。
+- 既知の限界: `.run/` 内 (`.settings.json` など) は bot から書けるが、実行中のセッションの設定は変わらない。`bot.yaml` の `claude.extra_args` に `--dangerously-skip-permissions` 等を入れる/`--settings` を足すのは持ち主の操作。

@@ -8,7 +8,7 @@ bot は「役割 (ROLE.md) と記憶 (MEMORY.md) を持たせた Claude Code セ
 
 | ファイル | 内容 |
 |---|---|
-| `bot.yaml` | `name`、`workdir` (絶対パス)、任意で `claude:` (`model` / `permission_mode` / `extra_args`) |
+| `bot.yaml` | `name`、`workdir` (絶対パス)、任意で `claude:` (`model` / `permission_mode` / `extra_args` / `extra_write_paths`) |
 | `ROLE.md` | 役割。自分で書く (作成後にエディタで開く) |
 | `MEMORY.md` | 長期記憶。「持ち主の指示」(bot は勝手に変えない) と「学んだこと」(bot が書く) |
 | `AGENTS.md` | 環境の説明。作成時に生成 |
@@ -72,3 +72,18 @@ bot は「役割 (ROLE.md) と記憶 (MEMORY.md) を持たせた Claude Code セ
 ## サンプル bot
 
 初回起動時に `mt-pdm` (プロダクトマネージャー役) と `mt-dev` (開発者役) が 1 回だけ配置されます。互いの `peers.yaml` が設定済みで、すぐ `bot send` で送り合えます。削除しても復活しません (配置済みマーカー `~/.minimal-terminal/bots/.samples-seeded`。消すと再配置)。同名の既存 bot は上書きされません。
+
+## 書き込みの制限 (サンドボックス)
+
+bot の Bash は OS サンドボックスの中で動き、書き込めるのは次だけです (読み取り・ネットワークは制限しません。`~/.ssh` `~/.aws` `~/.gnupg` `~/.config/gh` `~/.netrc` は読めません)。
+
+- `workdir`、bot home の `memory/` `MEMORY.md` `peers.yaml` `.run/` `inbox/`、各 bot の `inbox/` (`bot send` 用。起動時にある bot のみ)、`~/.claude`、一時ディレクトリ
+- `bot.yaml` は書き換えられません (`workdir` の書き換えで制限を外されないため)
+- 足したいパスは `bot.yaml` の `claude.extra_write_paths` に書きます (`~` 可。次の起動から有効)
+
+```yaml
+claude:
+  extra_write_paths: [~/work/shared]
+```
+
+サンドボックスが使えない環境では、コマンドは実行されず拒否されます (`failIfUnavailable`)。
