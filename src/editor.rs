@@ -1915,7 +1915,7 @@ impl Render for EditorPane {
                 .id("md-preview-toggle")
                 .absolute()
                 .top(px(6.0))
-                .right(px(SB_W + 8.0))
+                .left(px(8.0))
                 .px(px(8.0))
                 .h(px(22.0))
                 .flex()
@@ -1924,6 +1924,7 @@ impl Render for EditorPane {
                 .text_size(px(11.0))
                 .text_color(fg)
                 .bg(hsla(crate::config::mix_rgb(th_bg, th_fg, if on { 0.2 } else { 0.1 })))
+                .when(!on, |d| d.opacity(0.7))
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     cx.stop_propagation();

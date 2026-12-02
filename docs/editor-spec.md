@@ -142,7 +142,7 @@ minimal-terminal に、ターミナルペインと並ぶ **エディタペイン
 
 Markdown ファイル (`Lang::Markdown` と同じ判定: `md` / `markdown` / `mdx`) で、編集表示とプレビューを同じペイン内で切り替える。
 
-- 操作: ペイン右上の「Preview」/「Edit」ボタン、`Cmd+Shift+V` (`keybindings.editor_toggle_preview`)、メニュー「Editor」›「Toggle Markdown Preview」。Markdown 以外のファイルではボタンを出さず、ショートカットは通知のみ。
+- 操作: ペイン左上の「Preview」/「Edit」ボタン、`Cmd+Shift+V` (`keybindings.editor_toggle_preview`)、メニュー「Editor」›「Toggle Markdown Preview」。Markdown 以外のファイルではボタンを出さず、ショートカットは通知のみ。
 - 描画: セルグリッドの装飾ではなく、別の gpui 要素ツリー (縦スクロールの列) を編集の行描画の代わりに表示する (`src/markdown_view.rs`)。パースは `pulldown-cmark` (default features なし。`src/markdown_preview.rs` が純粋なブロックモデルに変換)。
 - 状態の保持: バッファ・カーソル・選択・スクロール位置・undo は一切触らない (表示だけを切り替える)。プレビュー中はテキスト編集・検索・貼り付けなどを無効にし、スクロールだけを受ける。戻すと編集前と同じ位置から続けられる。
 - 未保存の編集を反映する (ディスクではなくバッファから描画する)。ファイル監視 (diskwatch) には関与しないので競合しない。
