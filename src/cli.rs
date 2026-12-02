@@ -586,6 +586,7 @@ pub fn effective_json(cfg: &Config, raw_startup: Option<&Value>) -> Value {
         "ui": {
             "sidebar_width": num(cfg.ui.sidebar_width),
             "show_group_icons": cfg.ui.show_group_icons,
+            "group_tabs": cfg.ui.group_tabs,
             "show_bots": cfg.ui.show_bots,
             "show_bot_activity": cfg.ui.show_bot_activity,
             "show_claude_usage": cfg.ui.show_claude_usage,

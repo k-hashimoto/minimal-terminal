@@ -143,6 +143,13 @@ pub struct UiSection {
     /// polled about once a second; nothing is polled while this is false or the group list is hidden.
     #[schemars(extend("x-apply" = "immediate"))]
     pub show_group_icons: Option<bool>,
+    /// EXPERIMENTAL. Move group switching from the sidebar to tabs in the title bar row (next to the sidebar
+    /// button): one tab per normal group with agent icon, attention colour, `+`, double-click rename and a
+    /// close button; overflow scrolls horizontally. The sidebar then has no Groups list or Groups/Files
+    /// switch: it shows the file tree (and the BOTS list). Bot groups never get a tab. The `new_group` /
+    /// `next_group` / `prev_group` shortcuts work as before. false: the sidebar group list.
+    #[schemars(extend("x-apply" = "immediate"))]
+    pub group_tabs: Option<bool>,
     /// List the bots (experimental; `~/.minimal-terminal/bots/<name>/bot.yaml`, see docs/bot-spec.md) in a
     /// collapsible BOTS section under the group list; clicking one runs `bot run <name>`. The section is
     /// hidden while there are no bots. The list is re-read at launch, on config reload and when the section
@@ -1097,6 +1104,7 @@ theme:
 ui:
   sidebar_width: 250
   show_group_icons: false
+  group_tabs: true
   show_bots: false
   show_bot_activity: false
   show_claude_usage: false
@@ -1178,6 +1186,7 @@ startup:
         let cases = [
             ("ui: { sidebar_width: 50 }", "ui.sidebar_width"),
             ("ui: { show_group_icons: 1 }", "ui.show_group_icons"),
+            ("ui: { group_tabs: 1 }", "ui.group_tabs"),
             ("ui: { show_bots: 1 }", "ui.show_bots"),
             ("ui: { show_bot_activity: 1 }", "ui.show_bot_activity"),
             ("ui: { show_claude_usage: 1 }", "ui.show_claude_usage"),
