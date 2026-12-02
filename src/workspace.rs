@@ -1446,7 +1446,7 @@ impl Workspace {
 
     fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // `inherit`: the active pane's directory (None, e.g. unknown: configured default).
-        let cwd = crate::session::new_tab_cwd(config::get().terminal.new_tab_cwd, self.pane_cwd(cx));
+        let cwd = crate::session::new_tab_cwd(config::get().terminal.new_tab_cwd, self.pane_cwd(cx), self.pane_claude_cwd(cx));
         let pane = Pane::Term(self.new_pane(window, cx, cwd, None));
         self.new_tab_with(pane, window, cx);
     }
@@ -3123,6 +3123,14 @@ impl Workspace {
     fn tree_opts() -> filetree::Opts {
         let c = &config::get().filetree;
         filetree::Opts { show_hidden: c.show_hidden, respect_gitignore: c.respect_gitignore, max_entries: c.max_entries }
+    }
+
+    /// Launch directory of the Claude Code session running in the active pane (a terminal; None for an editor).
+    fn pane_claude_cwd(&self, cx: &App) -> Option<PathBuf> {
+        let g = self.group();
+        let Pane::Term(t) = &g.tabs.get(g.active_tab)?.active else { return None };
+        let probe = t.read(cx).probe.clone()?;
+        crate::agent_icons::claude_session(&probe.scan(), &config::home()?).map(|(_, cwd)| cwd)
     }
 
     /// Working directory of the focused terminal pane (the tab's first terminal when the

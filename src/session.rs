@@ -396,7 +396,12 @@ pub fn effective_cwd(saved: Option<&Path>, default: Option<&Path>) -> Option<Pat
 
 /// Directory a new tab (cmd-t) starts in per `terminal.new_tab_cwd`: `inherit` uses the active
 /// pane's directory when it is known and still exists; otherwise None (= `terminal.working_directory`).
-pub fn new_tab_cwd(mode: crate::config::NewTabCwd, pane_cwd: Option<PathBuf>) -> Option<PathBuf> {
+/// A Claude Code session running in the active pane (its launch directory, when that still exists)
+/// wins over the mode, `fixed` included.
+pub fn new_tab_cwd(mode: crate::config::NewTabCwd, pane_cwd: Option<PathBuf>, claude_cwd: Option<PathBuf>) -> Option<PathBuf> {
+    if let Some(c) = claude_cwd.filter(|p| p.is_dir()) {
+        return Some(c);
+    }
     match mode {
         crate::config::NewTabCwd::Inherit => pane_cwd.filter(|p| p.is_dir()),
         crate::config::NewTabCwd::Fixed => None,
@@ -497,10 +502,17 @@ mod tests {
     fn new_tab_cwd_inherits_only_an_existing_pane_dir() {
         use crate::config::NewTabCwd::{Fixed, Inherit};
         let tmp = Some(PathBuf::from("/tmp"));
-        assert_eq!(new_tab_cwd(Inherit, tmp.clone()), tmp);
-        assert_eq!(new_tab_cwd(Fixed, tmp), None);
-        assert_eq!(new_tab_cwd(Inherit, None), None);
-        assert_eq!(new_tab_cwd(Inherit, Some(PathBuf::from("/no/such/dir/xyz"))), None);
+        assert_eq!(new_tab_cwd(Inherit, tmp.clone(), None), tmp);
+        assert_eq!(new_tab_cwd(Fixed, tmp.clone(), None), None);
+        assert_eq!(new_tab_cwd(Inherit, None, None), None);
+        assert_eq!(new_tab_cwd(Inherit, Some(PathBuf::from("/no/such/dir/xyz")), None), None);
+        // Claude Code's launch directory wins, `fixed` too; a missing one falls back to the mode.
+        let claude = Some(std::env::temp_dir().join("."));
+        let other = Some(PathBuf::from("/"));
+        assert_eq!(new_tab_cwd(Fixed, None, claude.clone()), claude);
+        assert_eq!(new_tab_cwd(Inherit, other, claude.clone()), claude);
+        assert_eq!(new_tab_cwd(Inherit, tmp, Some(PathBuf::from("/no/such/dir/xyz"))), Some(PathBuf::from("/tmp")));
+        assert_eq!(new_tab_cwd(Fixed, None, Some(PathBuf::from("/no/such/dir/xyz"))), None);
     }
 
     fn term(cwd: &str) -> Node {
