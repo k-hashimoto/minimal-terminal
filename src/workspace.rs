@@ -112,8 +112,6 @@ fn bot_icon_slot(path: &str, color: Hsla) -> gpui_kit::Div {
 pub const STATUS_BAR_HEIGHT: f32 = 24.0;
 /// Border width around each pane (per side).
 pub const PANE_BORDER: f32 = 1.0;
-/// Accent colour of the active pane's border.
-const ACTIVE_PANE_COLOR: u32 = 0x3b8eea;
 /// Top row under the transparent native title bar (traffic lights + sidebar toggle).
 pub const TITLEBAR_INSET: f32 = 28.0;
 /// Left padding of that row so the toggle sits right of the traffic lights.
@@ -4259,11 +4257,8 @@ impl Workspace {
                     .relative()
                     .size_full()
                     .border(px(PANE_BORDER))
-                    .border_color(if multi && id == active {
-                        hsla(ACTIVE_PANE_COLOR)
-                    } else {
-                        bg_alpha(config::get().theme.background)
-                    })
+                    // Invisible: it only keeps the content inset the same as before.
+                    .border_color(bg_alpha(config::get().theme.background))
                     .child(pane.element())
                     .children(multi.then(|| self.render_pane_buttons(id, grp, cx)))
                     .into_any_element()
