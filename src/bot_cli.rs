@@ -16,6 +16,11 @@ commands:
                                   open a pane in the bot's workdir and start `claude` with the bot's context
                                   (--resume ID: pick up one of the sessions shown by `sessions`)
   sessions <name>                 the bot's past Claude sessions (id, age, summary), newest first
+  copy <name> <new-name> [--workdir DIR] [--with-peers] [--no-owner-notes] [--yes]
+                                  copy a bot under a new name: bot.yaml and ROLE.md (marked as a copy); AGENTS.md and MEMORY.md
+                                  are made anew; inbox, .run and the journal are not carried over. A new workdir is made unless
+                                  --workdir names an existing directory (sharing one asks first; --yes skips). --with-peers
+                                  copies peers.yaml and adds the original as a peer; --no-owner-notes leaves out its 持ち主の指示
   delete <name> [--yes]           move the bot home to the Trash (asks first); the workdir is never touched
   context --home DIR [--session N] [--part P]   print AGENTS.md, ROLE.md, MEMORY.md and the recent journal of a bot home (SessionStart hooks of `run`, one per --part)
   state --home DIR --session NAME working|waiting|idle
@@ -52,6 +57,7 @@ pub fn run(args: &[String]) -> i32 {
         Some("list") => list_cmd(&root),
         Some("sessions") => sessions_cmd(&root, rest),
         Some("delete") => delete_cmd(&root, rest),
+        Some("copy") => copy_cmd(&root, rest),
         Some("migrate") => migrate_cmd(&root),
         Some("send") => send_cmd(&root, rest),
         Some("peers") => peers_cmd(&root, rest),
@@ -134,6 +140,46 @@ fn create_cmd(root: &Path, args: &[String]) -> Result<(), String> {
     send(&Request::open(vec![FileSpec { path: role.to_string_lossy().into_owned(), line: None }], pane, false))
         .map_err(|e| format!("created, but cannot open the editor: {e}\nwrite the role in {}", role.display()))?;
     println!("write the bot's role in ROLE.md, then: minimal-terminal bot run {name}");
+    Ok(())
+}
+
+fn copy_cmd(root: &Path, args: &[String]) -> Result<(), String> {
+    const USAGE: &str = "usage: bot copy <name> <new-name> [--workdir DIR] [--with-peers] [--no-owner-notes] [--yes]";
+    let (mut names, mut workdir, mut opts, mut yes) = (Vec::new(), None, bot::CopyOpts::default(), false);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--workdir" => workdir = Some(it.next().ok_or("--workdir needs a value")?.clone()),
+            "--with-peers" => opts.with_peers = true,
+            "--no-owner-notes" => opts.no_owner_notes = true,
+            "--yes" | "-y" => yes = true,
+            s if s.starts_with('-') => return Err(format!("unknown option `{s}`")),
+            s => names.push(s.to_string()),
+        }
+    }
+    let [src, new_name] = names.as_slice() else { return Err(USAGE.into()) };
+    if let Some(w) = workdir {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+        let w = bot::resolve_workdir(&w, home.as_deref(), &cwd)?;
+        let sharing = bot::bots_sharing_workdir(root, &w);
+        if !sharing.is_empty() && !yes {
+            let answer = ask(&format!(
+                "workdir {} is also used by {}: they would share it (files, git). Continue? [y/N]",
+                w.display(),
+                sharing.join(", ")
+            ))?;
+            if !matches!(answer.to_ascii_lowercase().as_str(), "y" | "yes") {
+                println!("cancelled");
+                return Ok(());
+            }
+        }
+        opts.workdir = Some(w);
+    }
+    let done = bot::copy_bot(root, src, new_name, &opts)?;
+    println!("copied {src} -> {}", done.home.display());
+    println!("workdir: {}{}", done.workdir.display(), if done.new_workdir { " (new)" } else { "" });
+    println!("edit its ROLE.md, then: minimal-terminal bot run {new_name}");
     Ok(())
 }
 

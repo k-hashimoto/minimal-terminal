@@ -156,6 +156,123 @@ pub fn create_from_input(root: &Path, input: &str, workdir_base: &Path) -> Resul
     })
 }
 
+/// What `bot copy` does besides copying the role.
+#[derive(Clone, Debug, Default)]
+pub struct CopyOpts {
+    /// An existing directory to use as the copy's workdir; `None`: a new one under the workdirs root.
+    pub workdir: Option<PathBuf>,
+    /// Carry over the source's `peers.yaml` (and add the source as a peer of the copy).
+    pub with_peers: bool,
+    /// Leave the source's "持ち主の指示" out of the copy's MEMORY.md.
+    pub no_owner_notes: bool,
+}
+
+/// What `copy_bot` made.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Copied {
+    pub home: PathBuf,
+    pub workdir: PathBuf,
+    /// The workdir was created for the copy (not given with `--workdir`).
+    pub new_workdir: bool,
+}
+
+/// The body of the "持ち主の指示" section of a MEMORY.md (up to the next `## ` heading).
+fn owner_notes(memory_md: &str) -> Option<String> {
+    let start = memory_md.find("## 持ち主の指示")?;
+    let rest = &memory_md[start..];
+    let after_heading = rest.find('\n').map_or(rest.len(), |i| i + 1);
+    let body = &rest[after_heading..];
+    let end = body.find("\n## ").map_or(body.len(), |i| i + 1);
+    Some(body[..end].trim().to_string())
+}
+
+/// MEMORY.md of a copy: the blank template, with the source's owner notes when given.
+fn copy_memory_md(owner: Option<&str>) -> String {
+    match owner {
+        Some(n) if !n.is_empty() => MEMORY_MD.replacen("## 持ち主の指示\n\n<!-- 持ち主が書く欄。bot は勝手に変えない・消さない。矛盾したらこちらを優先 -->\n", &format!("## 持ち主の指示\n\n{n}\n"), 1),
+        _ => MEMORY_MD.to_string(),
+    }
+}
+
+/// A new name must not read as a numbered session of an existing bot (`<bot>-07` is `mt-bot-<bot>-07`, the old
+/// session naming `bot_sessions::session_number` still accepts).
+fn check_copy_name(root: &Path, new_name: &str) -> Result<(), String> {
+    validate_name(new_name)?;
+    if root.join(new_name).exists() {
+        return Err(format!("bot `{new_name}` already exists"));
+    }
+    for (cfg, _) in list(root) {
+        if let Some(rest) = new_name.strip_prefix(&format!("{}-", cfg.name)) {
+            if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(format!("`{new_name}` would read as session {rest} of bot `{}`; pick another name", cfg.name));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Bots whose workdir is `dir` (compared after resolving symlinks).
+pub fn bots_sharing_workdir(root: &Path, dir: &Path) -> Vec<String> {
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let want = canon(dir);
+    list(root).into_iter().filter(|(c, _)| canon(Path::new(&c.workdir)) == want).map(|(c, _)| c.name).collect()
+}
+
+/// Copy bot `src` to a new bot `new_name`: bot.yaml (name and workdir replaced, claude options kept) and ROLE.md
+/// (with a first line saying whose copy it is); AGENTS.md / CLAUDE.md / MEMORY.md are made anew for the new name.
+/// inbox, `.run/`, the journal and past memory, and session history are not carried over, and nothing of the source
+/// is written. The home is built in a hidden temp directory and renamed into place, so a failure leaves no bot (and
+/// no workdir made for it) behind.
+pub fn copy_bot(root: &Path, src: &str, new_name: &str, opts: &CopyOpts) -> Result<Copied, String> {
+    copy_bot_in(root, src, new_name, opts, &default_workdirs_root())
+}
+
+fn copy_bot_in(root: &Path, src: &str, new_name: &str, opts: &CopyOpts, workdirs: &Path) -> Result<Copied, String> {
+    let cfg = load(root, src)?;
+    check_copy_name(root, new_name)?;
+    let src_home = root.join(src);
+    let (workdir, new_workdir) = match &opts.workdir {
+        Some(w) if w.is_dir() => (w.clone(), false),
+        Some(w) => return Err(format!("not a directory: {}", w.display())),
+        None => {
+            let w = workdirs.join(random_suffix());
+            std::fs::create_dir_all(&w).map_err(|e| format!("cannot create {}: {e}", w.display()))?;
+            (w, true)
+        }
+    };
+    let tmp = root.join(format!(".copy-{new_name}.tmp"));
+    let built = (|| -> Result<(), String> {
+        let _ = std::fs::remove_dir_all(&tmp);
+        let io = |e: std::io::Error| format!("cannot write {}: {e}", tmp.display());
+        std::fs::create_dir_all(tmp.join("memory/journal")).map_err(io)?;
+        let new_cfg = BotConfig { name: new_name.into(), workdir: workdir.to_string_lossy().into_owned(), claude: cfg.claude.clone() };
+        std::fs::write(tmp.join("bot.yaml"), serde_yaml_ng::to_string(&new_cfg).map_err(|e| e.to_string())?).map_err(io)?;
+        std::fs::write(tmp.join("CLAUDE.md"), "@AGENTS.md\n").map_err(io)?;
+        std::fs::write(tmp.join("AGENTS.md"), AGENTS_MD.replace("{name}", new_name)).map_err(io)?;
+        let role = std::fs::read_to_string(src_home.join("ROLE.md")).unwrap_or_default();
+        std::fs::write(tmp.join("ROLE.md"), format!("> {src} のコピー\n\n{role}")).map_err(io)?;
+        let owner = if opts.no_owner_notes { None } else { std::fs::read_to_string(src_home.join("MEMORY.md")).ok().and_then(|m| owner_notes(&m)) };
+        std::fs::write(tmp.join("MEMORY.md"), copy_memory_md(owner.as_deref())).map_err(io)?;
+        std::fs::write(tmp.join("memory/journal/.gitkeep"), "").map_err(io)?;
+        if opts.with_peers {
+            let mut peers = load_peers(&src_home)?;
+            if !peers.iter().any(|p| p.bot == src) {
+                peers.push(Peer { bot: src.to_string(), session: None, alias: Vec::new(), description: Some(format!("コピー元 ({src})")) });
+            }
+            write_peers(&tmp, &peers)?;
+        }
+        std::fs::rename(&tmp, root.join(new_name)).map_err(|e| format!("cannot create {}: {e}", root.join(new_name).display()))
+    })();
+    if let Err(e) = built {
+        let _ = std::fs::remove_dir_all(&tmp);
+        if new_workdir {
+            let _ = std::fs::remove_dir(&workdir);
+        }
+        return Err(e);
+    }
+    Ok(Copied { home: root.join(new_name), workdir, new_workdir })
+}
+
 /// Marker in the bots root: sample bots were seeded once; never seed again (even if the user deleted them).
 pub const SAMPLES_MARKER: &str = ".samples-seeded";
 
@@ -2292,4 +2409,110 @@ mod tests {
         t.forget("b");
         assert!(!t.contains(9));
     }
+
+    // ---- bot copy ----
+
+    fn copy_fixture(tag: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let root = tmp(tag);
+        let work = tmp(&format!("{tag}-w"));
+        let src_work = work.join("src");
+        std::fs::create_dir_all(&src_work).unwrap();
+        create(&root, "mt-dev", &src_work).unwrap();
+        let home = root.join("mt-dev");
+        std::fs::write(home.join("ROLE.md"), "# dev\n実装担当\n").unwrap();
+        std::fs::write(home.join("MEMORY.md"), "# Memory\n\n## 持ち主の指示\n\n- 日本語で答える\n\n## 学んだこと\n\n- 2026-01-01 秘密の学び\n").unwrap();
+        for d in ["inbox/pending", "inbox/delivered", ".run", "memory/journal"] {
+            std::fs::create_dir_all(home.join(d)).unwrap();
+        }
+        std::fs::write(home.join("inbox/pending/1.md"), "依頼").unwrap();
+        std::fs::write(home.join(".run/.state"), "x").unwrap();
+        std::fs::write(home.join("memory/journal/2026-01-01.md"), "- 作業").unwrap();
+        std::fs::write(home.join("memory/topic.md"), "past").unwrap();
+        (root, work.clone(), work.join("new"))
+    }
+
+    #[test]
+    fn copy_takes_the_role_and_remakes_the_rest() {
+        let (root, work, new_work) = copy_fixture("copy1");
+        std::fs::create_dir_all(&new_work).unwrap();
+        let opts = CopyOpts { workdir: Some(new_work.clone()), ..Default::default() };
+        let done = copy_bot_in(&root, "mt-dev", "mt-dev2", &opts, &work).unwrap();
+        let h = &done.home;
+        assert_eq!(done.workdir, new_work);
+        assert!(!done.new_workdir);
+        let cfg = load(&root, "mt-dev2").unwrap();
+        assert_eq!(cfg.name, "mt-dev2");
+        assert_eq!(cfg.workdir, new_work.to_string_lossy());
+        let agents = std::fs::read_to_string(h.join("AGENTS.md")).unwrap();
+        assert!(agents.contains("You are mt-dev2"));
+        assert!(!agents.contains("mt-dev,") && !agents.contains("You are mt-dev,"), "{agents}");
+        assert_eq!(std::fs::read_to_string(h.join("CLAUDE.md")).unwrap(), "@AGENTS.md\n");
+        let role = std::fs::read_to_string(h.join("ROLE.md")).unwrap();
+        assert!(role.starts_with("> mt-dev のコピー\n") && role.contains("実装担当"));
+        let mem = std::fs::read_to_string(h.join("MEMORY.md")).unwrap();
+        assert!(mem.contains("日本語で答える") && !mem.contains("秘密の学び"), "{mem}");
+        assert!(mem.contains("## 学んだこと"));
+        for gone in ["inbox", ".run", "memory/topic.md", "memory/journal/2026-01-01.md", "peers.yaml"] {
+            assert!(!h.join(gone).exists(), "{gone} must not be copied");
+        }
+        // The source is untouched.
+        assert!(root.join("mt-dev/inbox/pending/1.md").exists());
+        assert!(list(&root).iter().any(|(c, _)| c.name == "mt-dev2"));
+    }
+
+    #[test]
+    fn copy_can_leave_the_owner_notes_out() {
+        let (root, work, new_work) = copy_fixture("copy2");
+        std::fs::create_dir_all(&new_work).unwrap();
+        let opts = CopyOpts { workdir: Some(new_work), no_owner_notes: true, ..Default::default() };
+        let done = copy_bot_in(&root, "mt-dev", "c", &opts, &work).unwrap();
+        assert_eq!(std::fs::read_to_string(done.home.join("MEMORY.md")).unwrap(), MEMORY_MD);
+    }
+
+    #[test]
+    fn copy_makes_a_new_workdir_by_default() {
+        let (root, work, _) = copy_fixture("copy3");
+        let done = copy_bot_in(&root, "mt-dev", "c", &CopyOpts::default(), &work.join("wd")).unwrap();
+        assert!(done.new_workdir && done.workdir.starts_with(work.join("wd")) && done.workdir.is_dir());
+        assert!(bots_sharing_workdir(&root, &done.workdir) == vec!["c".to_string()]);
+    }
+
+    #[test]
+    fn copy_peers_are_opt_in_and_point_back_to_the_source() {
+        let (root, work, new_work) = copy_fixture("copy4");
+        std::fs::create_dir_all(&new_work).unwrap();
+        create(&root, "mt-pdm", &work).unwrap();
+        write_peers(&root.join("mt-dev"), &[Peer { bot: "mt-pdm".into(), session: None, alias: vec!["PM".into()], description: None }]).unwrap();
+        let plain = copy_bot_in(&root, "mt-dev", "a", &CopyOpts { workdir: Some(new_work.clone()), ..Default::default() }, &work).unwrap();
+        assert!(load_peers(&plain.home).unwrap().is_empty(), "no peers by default");
+        let with = copy_bot_in(&root, "mt-dev", "b", &CopyOpts { workdir: Some(new_work), with_peers: true, ..Default::default() }, &work).unwrap();
+        let names: Vec<String> = load_peers(&with.home).unwrap().into_iter().map(|p| p.bot).collect();
+        assert_eq!(names, vec!["mt-pdm".to_string(), "mt-dev".to_string()]);
+        // Other bots' peers are not edited.
+        assert_eq!(load_peers(&root.join("mt-dev")).unwrap().len(), 1);
+        assert!(load_peers(&root.join("mt-pdm")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn copy_names_are_checked_and_failures_leave_nothing() {
+        let (root, work, _) = copy_fixture("copy5");
+        let o = CopyOpts::default();
+        assert!(copy_bot_in(&root, "mt-dev", "mt-dev", &o, &work).unwrap_err().contains("already exists"));
+        assert!(copy_bot_in(&root, "mt-dev", "bad name", &o, &work).is_err());
+        assert!(copy_bot_in(&root, "mt-dev", "mt-dev-07", &o, &work).unwrap_err().contains("session 07"));
+        assert!(copy_bot_in(&root, "mt-dev", "mt-dev-x", &o, &work).is_ok(), "not a session number");
+        assert!(copy_bot_in(&root, "nobody", "z", &o, &work).is_err());
+        // A workdir that is not a directory: nothing is made.
+        let bad = CopyOpts { workdir: Some(work.join("missing")), ..Default::default() };
+        assert!(copy_bot_in(&root, "mt-dev", "y", &bad, &work).is_err());
+        assert!(!root.join("y").exists());
+        // A failure after the workdir was made (a broken peers.yaml) removes the workdir and the temp home.
+        std::fs::write(root.join("mt-dev/peers.yaml"), "peers: [oops").unwrap();
+        let wd = work.join("wd2");
+        let with = CopyOpts { with_peers: true, ..Default::default() };
+        assert!(copy_bot_in(&root, "mt-dev", "q", &with, &wd).is_err());
+        assert!(!root.join("q").exists() && !root.join(".copy-q.tmp").exists());
+        assert_eq!(std::fs::read_dir(&wd).map_or(0, |d| d.count()), 0, "the new workdir is removed");
+    }
+
 }

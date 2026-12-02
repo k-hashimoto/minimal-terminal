@@ -27,6 +27,7 @@ bot は「役割 (ROLE.md) と記憶 (MEMORY.md) を持たせた Claude Code セ
 | `bot run <name> [--continue \| --resume ID]` | workdir で新しいペインを開き、bot の文脈つきで `claude` を起動する。`--resume ID` は `sessions` に出る過去セッションを再開 |
 | `bot list` | bot と workdir、`ROLE.md` の 1 行目 |
 | `bot sessions <name>` | その bot の過去の Claude セッション (id・経過時間・要約)。新しい順 |
+| `bot copy <name> <new-name> [--workdir DIR] [--with-peers] [--no-owner-notes] [--yes]` | bot をコピーして別名の bot を作る。`bot.yaml` と `ROLE.md` (先頭に「<元> のコピー」の 1 行) を引き継ぎ、`AGENTS.md` と `MEMORY.md` は新しい名前で作り直す (「持ち主の指示」は元から取り込む。`--no-owner-notes` で外す)。inbox・`.run`・journal・過去の記録は引き継がない。workdir は新規に割り当て、`--workdir` で既存ディレクトリを指定できる (他の bot と共有になるときは確認)。`--with-peers` で `peers.yaml` も引き継ぎ、元を peer に加える。サイドバーの bot 行にホバーで出る `⧉` でも同じコピーができる (workdir は新規、peers なし) |
 | `bot delete <name> [--yes]` | bot のホームをゴミ箱へ移す (確認あり)。workdir には触れない |
 | `bot send --from NAME <to> <message...>` | `NAME` の `peers.yaml` にある相手の開いているセッションへメッセージを送る (`-` で標準入力) |
 | `bot peers add FROM TO [--alias A]... [--description D]` / `peers remove FROM TO` / `peers <name>` | 送信先の登録・削除・一覧 |
