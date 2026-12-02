@@ -179,8 +179,17 @@ fn copy_cmd(root: &Path, args: &[String]) -> Result<(), String> {
     let done = bot::copy_bot(root, src, new_name, &opts)?;
     println!("copied {src} -> {}", done.home.display());
     println!("workdir: {}{}", done.workdir.display(), if done.new_workdir { " (new)" } else { "" });
+    for w in &done.warnings {
+        eprintln!("warning: still mentions `{src}` (not rewritten) at {w}");
+    }
     println!("edit its ROLE.md, then: minimal-terminal bot run {new_name}");
+    println!("{}", copy_peers_hint(new_name));
     Ok(())
+}
+
+/// Shown after `bot copy`: nobody else knows the copy until it is registered as their peer.
+fn copy_peers_hint(new_name: &str) -> String {
+    format!("to let another bot send to it: minimal-terminal bot peers add <bot> {new_name} --alias <name>")
 }
 
 fn run_cmd(root: &Path, args: &[String]) -> Result<(), String> {
@@ -442,4 +451,15 @@ fn peers_remove(root: &Path, args: &[String]) -> Result<(), String> {
         println!("`{to}` was not a peer of `{from}`");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copy_hint_names_the_copy_and_the_peers_command() {
+        let h = copy_peers_hint("mt-dev2");
+        assert!(h.contains("bot peers add <bot> mt-dev2 --alias"), "{h}");
+    }
 }

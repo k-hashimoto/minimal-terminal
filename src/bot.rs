@@ -174,6 +174,26 @@ pub struct Copied {
     pub workdir: PathBuf,
     /// The workdir was created for the copy (not given with `--workdir`).
     pub new_workdir: bool,
+    /// Places where the copy still mentions the source's name (not rewritten): `ROLE.md:5: <line>`.
+    pub warnings: Vec<String>,
+}
+
+/// Lines (1-based, from `skip` lines on) of `text` that contain `name` as a whole bot name (`bots/<name>/...`
+/// paths too; `<name>2` or `<name>-x` are other names), as `file:line: trimmed line`.
+fn mentions(file: &str, text: &str, name: &str, skip: usize) -> Vec<String> {
+    let is_name = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    text.lines()
+        .enumerate()
+        .skip(skip)
+        .filter(|(_, l)| {
+            l.match_indices(name).any(|(i, _)| {
+                let before = l[..i].chars().next_back().is_none_or(|c| !is_name(c));
+                let after = l[i + name.len()..].chars().next().is_none_or(|c| !is_name(c));
+                before && after
+            })
+        })
+        .map(|(n, l)| format!("{file}:{}: {}", n + 1, l.trim()))
+        .collect()
 }
 
 /// The body of the "持ち主の指示" section of a MEMORY.md (up to the next `## ` heading).
@@ -241,6 +261,7 @@ fn copy_bot_in(root: &Path, src: &str, new_name: &str, opts: &CopyOpts, workdirs
         }
     };
     let tmp = root.join(format!(".copy-{new_name}.tmp"));
+    let mut warnings = Vec::new();
     let built = (|| -> Result<(), String> {
         let _ = std::fs::remove_dir_all(&tmp);
         let io = |e: std::io::Error| format!("cannot write {}: {e}", tmp.display());
@@ -250,9 +271,13 @@ fn copy_bot_in(root: &Path, src: &str, new_name: &str, opts: &CopyOpts, workdirs
         std::fs::write(tmp.join("CLAUDE.md"), "@AGENTS.md\n").map_err(io)?;
         std::fs::write(tmp.join("AGENTS.md"), AGENTS_MD.replace("{name}", new_name)).map_err(io)?;
         let role = std::fs::read_to_string(src_home.join("ROLE.md")).unwrap_or_default();
-        std::fs::write(tmp.join("ROLE.md"), format!("> {src} のコピー\n\n{role}")).map_err(io)?;
+        let role_head = format!("> {src} のコピー\n> あなたは {new_name} であり {src} ではない。`bot send` の `--from` には {new_name} を使う。\n\n");
+        warnings.extend(mentions("ROLE.md", &format!("{role_head}{role}"), src, role_head.lines().count()));
+        std::fs::write(tmp.join("ROLE.md"), format!("{role_head}{role}")).map_err(io)?;
         let owner = if opts.no_owner_notes { None } else { std::fs::read_to_string(src_home.join("MEMORY.md")).ok().and_then(|m| owner_notes(&m)) };
-        std::fs::write(tmp.join("MEMORY.md"), copy_memory_md(owner.as_deref())).map_err(io)?;
+        let memory = copy_memory_md(owner.as_deref());
+        warnings.extend(mentions("MEMORY.md", &memory, src, 0));
+        std::fs::write(tmp.join("MEMORY.md"), memory).map_err(io)?;
         std::fs::write(tmp.join("memory/journal/.gitkeep"), "").map_err(io)?;
         if opts.with_peers {
             let mut peers = load_peers(&src_home)?;
@@ -270,7 +295,7 @@ fn copy_bot_in(root: &Path, src: &str, new_name: &str, opts: &CopyOpts, workdirs
         }
         return Err(e);
     }
-    Ok(Copied { home: root.join(new_name), workdir, new_workdir })
+    Ok(Copied { home: root.join(new_name), workdir, new_workdir, warnings })
 }
 
 /// Marker in the bots root: sample bots were seeded once; never seed again (even if the user deleted them).
@@ -2448,7 +2473,9 @@ mod tests {
         assert!(!agents.contains("mt-dev,") && !agents.contains("You are mt-dev,"), "{agents}");
         assert_eq!(std::fs::read_to_string(h.join("CLAUDE.md")).unwrap(), "@AGENTS.md\n");
         let role = std::fs::read_to_string(h.join("ROLE.md")).unwrap();
-        assert!(role.starts_with("> mt-dev のコピー\n") && role.contains("実装担当"));
+        assert!(role.starts_with("> mt-dev のコピー\n> あなたは mt-dev2 であり mt-dev ではない。"), "{role}");
+        assert!(role.contains("`--from` には mt-dev2 を使う") && role.contains("実装担当"));
+        assert!(done.warnings.is_empty(), "nothing mentions the old name: {:?}", done.warnings);
         let mem = std::fs::read_to_string(h.join("MEMORY.md")).unwrap();
         assert!(mem.contains("日本語で答える") && !mem.contains("秘密の学び"), "{mem}");
         assert!(mem.contains("## 学んだこと"));
@@ -2513,6 +2540,28 @@ mod tests {
         assert!(copy_bot_in(&root, "mt-dev", "q", &with, &wd).is_err());
         assert!(!root.join("q").exists() && !root.join(".copy-q.tmp").exists());
         assert_eq!(std::fs::read_dir(&wd).map_or(0, |d| d.count()), 0, "the new workdir is removed");
+    }
+
+    #[test]
+    fn copy_warns_where_the_old_name_remains() {
+        let (root, work, new_work) = copy_fixture("copy6");
+        std::fs::create_dir_all(&new_work).unwrap();
+        std::fs::write(
+            root.join("mt-dev/ROLE.md"),
+            "# mt-dev\n実装\nsend --from mt-dev mt-pdm 'x'\nsee ~/.minimal-terminal/bots/mt-dev/memory\nmt-dev2 と mt-dev-x は別名\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("mt-dev/MEMORY.md"), "# Memory\n\n## 持ち主の指示\n\n- mt-dev は日本語で\n\n## 学んだこと\n\n- mt-dev の学び\n").unwrap();
+        let opts = CopyOpts { workdir: Some(new_work), ..Default::default() };
+        let done = copy_bot_in(&root, "mt-dev", "c", &opts, &work).unwrap();
+        let w = done.warnings.join("\n");
+        assert!(w.contains("ROLE.md:4: # mt-dev"), "{w}");
+        assert!(w.contains("ROLE.md:6: send --from mt-dev mt-pdm"), "{w}");
+        assert!(w.contains("ROLE.md:7: see ~/.minimal-terminal/bots/mt-dev/memory"), "{w}");
+        assert!(w.contains("MEMORY.md:5: - mt-dev は日本語で"), "{w}");
+        assert!(!w.contains("mt-dev2 と") && !w.contains("学び"), "other names and the dropped 学んだこと are not reported: {w}");
+        // The text is not rewritten.
+        assert!(std::fs::read_to_string(done.home.join("ROLE.md")).unwrap().contains("send --from mt-dev mt-pdm"));
     }
 
 }

@@ -1932,7 +1932,12 @@ impl Workspace {
                     Ok(buf) => self.open_loaded(buf, Some(role), OpenTarget::Tab, window, cx),
                     Err(_) => self.focus_active(window, cx),
                 }
-                self.set_notice(format!("Bot {src} copied to {}", name), cx);
+                let mut msg = format!("Bot {src} copied to {name}");
+                if !done.warnings.is_empty() {
+                    let at: Vec<&str> = done.warnings.iter().filter_map(|w| w.split(": ").next()).collect();
+                    msg.push_str(&format!(" (still mentions {src} at {}: edit them)", at.join(", ")));
+                }
+                self.set_notice(msg, cx);
             }
             Err(e) => {
                 p.error = Some(e);
