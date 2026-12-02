@@ -3138,22 +3138,30 @@ impl Workspace {
         })
     }
 
-    /// Tree root per `filetree.root`: fixed path, else pane cwd, `terminal.working_directory`, HOME.
+    /// Workdir of the bot whose group is active (from the list re-read from bot.yaml), if any.
+    fn active_bot_workdir(&self) -> Option<PathBuf> {
+        let name = self.groups.get(self.cur)?.bot.as_deref()?;
+        self.bots.iter().find(|b| b.0 == name).map(|b| PathBuf::from(&b.1))
+    }
+
+    /// Tree root per `filetree.root`: fixed path, else pane cwd, `terminal.working_directory`, HOME;
+    /// an active bot group's workdir wins over all of them.
     fn compute_root(&self, cx: &App) -> PathBuf {
         let cfg = config::get();
-        filetree::resolve_root(
+        let decided = filetree::resolve_root(
             cfg.filetree.root.as_deref(),
             self.pane_cwd(cx).as_deref(),
             cfg.terminal.working_directory.as_deref(),
             config::home().as_deref(),
             &|p| p.is_dir(),
-        )
+        );
+        filetree::with_bot_root(self.active_bot_workdir().as_deref(), decided)
     }
 
     /// Settings were reloaded: new options apply at once; a changed fixed root is adopted.
     fn apply_filetree_config(&mut self) {
         let mut changed = self.tree.set_opts(Self::tree_opts());
-        if let Some(r) = config::get().filetree.root.as_ref().filter(|r| r.is_dir()) {
+        if let Some(r) = config::get().filetree.root.as_ref().filter(|r| r.is_dir()).filter(|_| self.active_bot_workdir().is_none()) {
             if self.tree.root() != r.as_path() {
                 self.tree.set_root(r.clone());
                 changed = true;
@@ -3182,7 +3190,12 @@ impl Workspace {
     fn tree_rows(&mut self) -> Rc<Vec<Row>> {
         if self.tree_rows.is_none() {
             self.tree.sync();
-            self.tree_rows = Some(Rc::new(self.tree.rows()));
+            let mut rows = self.tree.rows();
+            if self.active_bot_workdir().is_some_and(|w| !w.is_dir()) {
+                let msg = format!("workdir が見つかりません: {}", self.tree.root().display());
+                rows = vec![Row { path: self.tree.root().to_path_buf(), name: msg.clone(), depth: 0, kind: RowKind::Error(msg) }];
+            }
+            self.tree_rows = Some(Rc::new(rows));
         }
         self.tree_rows.clone().expect("just filled")
     }
@@ -3199,6 +3212,7 @@ impl Workspace {
             config::home().as_deref(),
             &|p| p.is_dir(),
         );
+        let root = filetree::with_bot_root(self.active_bot_workdir().as_deref(), root);
         if self.tree.retarget_root(root) {
             self.tree_rows = None;
         }
