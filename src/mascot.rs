@@ -5,12 +5,12 @@
 
 /// Frames: `#` = body, `.` = nothing, `o` = eye (the background shows through).
 pub const FRAMES: [[&str; 8]; 3] = [
-    // 0: resting
-    ["#.....#..", "#######..", "#o###o#..", "#######..", ".######..", ".######..", ".########", ".##..##.."],
+    // 0: resting (the tail lies along the floor)
+    ["#....#...", "######...", "#o##o#...", "######...", "######...", "######...", "#########", ".#..#...."],
     // 1: eyes closed
-    ["#.....#..", "#######..", "#######..", "#######..", ".######..", ".######..", ".########", ".##..##.."],
-    // 2: tail up
-    ["#.....#..", "#######..", "#o###o#..", "#######..", ".######.#", ".######.#", ".########", ".##..##.."],
+    ["#....#...", "######...", "######...", "######...", "######...", "######...", "#########", ".#..#...."],
+    // 2: tail up (five dots tall)
+    ["#....#...", "######...", "#o##o#..#", "######..#", "######..#", "######..#", "#########", ".#..#...."],
 ];
 pub const REST: usize = 0;
 
@@ -66,7 +66,7 @@ mod tests {
     #[test]
     fn runs_merge_neighbours_per_row() {
         let body = runs(REST, '#');
-        assert!(body.contains(&(1, 0, 7)));
+        assert!(body.contains(&(1, 0, 6)));
         let dots: usize = FRAMES[REST].iter().map(|r| r.chars().filter(|c| *c == '#').count()).sum();
         assert_eq!(body.iter().map(|r| r.2).sum::<usize>(), dots, "every dot is covered once");
         assert_eq!(runs(REST, 'o').len(), 2);
