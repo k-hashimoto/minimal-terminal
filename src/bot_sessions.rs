@@ -24,6 +24,9 @@ pub struct Session {
     pub summary: String,
     /// The claude session name (`mt-bot-<bot>-NN`, or the legacy unnumbered `mt-bot-<bot>`).
     pub name: String,
+    /// Older files of the same session name (`/clear` and resume start a new file but keep the name): `(id, modified)`,
+    /// newest first. Folded into this row; `id` / `modified` / `summary` above are the newest file's.
+    pub earlier: Vec<(String, SystemTime)>,
 }
 
 /// The unnumbered name older versions gave every run (still recognised as the bot's, counted as number 1).
@@ -83,7 +86,19 @@ pub fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && !id.starts_with('-') && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
-/// The bot's sessions, newest first, at most `limit`. `workdir` is the bot's workdir.
+/// Closed sessions shown by default under a bot; the rest sit behind "もっと見る".
+pub const PAST_DEFAULT: usize = 3;
+
+/// Split `list` (newest first) into the open sessions (always all shown, first) and the closed ones, of which only
+/// `PAST_DEFAULT` are kept unless `all`. Returns `(open, past, hidden)`; `hidden` is how many closed rows were cut.
+pub fn arrange(list: Vec<Session>, open: &[String], all: bool) -> (Vec<Session>, Vec<Session>, usize) {
+    let (open_rows, mut past): (Vec<_>, Vec<_>) = list.into_iter().partition(|s| open.contains(&s.name));
+    let hidden = if all { 0 } else { past.len().saturating_sub(PAST_DEFAULT) };
+    past.truncate(past.len() - hidden);
+    (open_rows, past, hidden)
+}
+
+/// The bot's sessions, one per session name, newest first, at most `limit` rows. `workdir` is the bot's workdir.
 pub fn list(projects: &Path, workdir: &Path, bot: &str, limit: usize) -> Vec<Session> {
     let mut dirs = vec![projects.join(project_dir_name(workdir))];
     if let Ok(real) = workdir.canonicalize() {
@@ -101,12 +116,13 @@ pub fn list(projects: &Path, workdir: &Path, bot: &str, limit: usize) -> Vec<Ses
     files.sort_by(|a, b| b.0.cmp(&a.0));
     let mut out = Vec::new();
     for (modified, path) in files.into_iter().take(SCAN_MAX) {
-        if out.len() >= limit {
-            break;
-        }
         let Some(id) = path.file_stem().and_then(|s| s.to_str()).filter(|s| valid_id(s)) else { continue };
-        if let Some((name, summary)) = inspect(&path, bot) {
-            out.push(Session { id: id.to_string(), modified, summary, name });
+        let Some((name, summary)) = inspect(&path, bot) else { continue };
+        // Newest first, so the first file of a name is its row; later ones only fold into it.
+        match out.iter().position(|s: &Session| s.name == name) {
+            Some(i) => out[i].earlier.push((id.to_string(), modified)),
+            None if out.len() < limit => out.push(Session { id: id.to_string(), modified, summary, name, earlier: Vec::new() }),
+            None => {}
         }
     }
     out
@@ -212,23 +228,56 @@ mod tests {
         let dir = root.join(project_dir_name(wd));
         let named = |n: &str| format!(r#"{{"type":"custom-title","customTitle":"{n}","sessionId":"x"}}"#);
         let prompt = r#"{"type":"user","message":{"role":"user","content":"  fix the\nbug  "}}"#;
-        write(&dir, "aaa", &[&named("mt-bot-alpha"), prompt], 300);
-        write(&dir, "bbb", &[&named("mt-bot-alpha"), r#"{"type":"user","message":{"content":[{"type":"text","text":"<system-reminder>x"}]}}"#,
+        write(&dir, "aaa", &[&named("mt-bot-alpha-02"), prompt], 300);
+        write(&dir, "bbb", &[&named("mt-bot-alpha-01"), r#"{"type":"user","message":{"content":[{"type":"text","text":"<system-reminder>x"}]}}"#,
             r#"{"type":"user","message":{"content":[{"type":"text","text":"second"}]}}"#, r#"{"type":"ai-title","aiTitle":"Nice title"}"#], 100);
         write(&dir, "ccc", &[&named("mt-bot-beta"), prompt], 50); // other bot
         write(&dir, "ddd", &[prompt], 10); // unnamed session of the same workdir
-        write(&dir, "eee", &[r#"{"type":"agent-name","agentName":"mt-bot-alpha"}"#, "not json"], 400); // agent-name only
+        write(&dir, "eee", &[r#"{"type":"agent-name","agentName":"mt-bot-alpha-03"}"#, "not json"], 400); // agent-name only
         let l = list(&root, wd, "alpha", 10);
         assert_eq!(l.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["bbb", "aaa", "eee"]);
         assert_eq!(l[0].summary, "Nice title");
         assert_eq!(l[1].summary, "fix the bug");
         assert_eq!(l[2].summary, "");
-        assert_eq!(l[0].name, "mt-bot-alpha");
+        assert_eq!(l[0].name, "mt-bot-alpha-01");
         assert_eq!(list(&root, wd, "alpha", 2).len(), 2);
         assert!(list(&root, wd, "gamma", 10).is_empty());
         assert!(list(&root, Path::new("/w/other"), "alpha", 10).is_empty());
         assert!(list(&root.join("missing"), wd, "alpha", 10).is_empty());
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn same_name_files_fold_into_one_row_with_the_newest_as_representative() {
+        let root = tmp("fold");
+        let wd = Path::new("/w/f");
+        let dir = root.join(project_dir_name(wd));
+        let t = |n: &str| format!(r#"{{"type":"custom-title","customTitle":"{n}"}}"#);
+        let ai = |s: &str| format!(r#"{{"type":"ai-title","aiTitle":"{s}"}}"#);
+        write(&dir, "old1", &[&t("mt-bot-a-01"), &ai("first")], 300);
+        write(&dir, "old2", &[&t("mt-bot-a-01"), &ai("after clear")], 200); // /clear: same name, new file
+        write(&dir, "new1", &[&t("mt-bot-a-01"), &ai("latest")], 100);
+        write(&dir, "other", &[&t("mt-bot-a-02")], 150);
+        let l = list(&root, wd, "a", 10);
+        assert_eq!(l.iter().map(|s| (s.id.as_str(), s.summary.as_str())).collect::<Vec<_>>(), [("new1", "latest"), ("other", "")]);
+        assert_eq!(l[0].earlier.iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), ["old2", "old1"]);
+        assert!(l[1].earlier.is_empty());
+        // limit counts rows (names), not files
+        assert_eq!(list(&root, wd, "a", 1).len(), 1);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn arrange_puts_open_first_and_caps_past() {
+        let s = |n: &str| Session { id: n.into(), modified: SystemTime::now(), summary: String::new(), name: n.into(), earlier: vec![] };
+        let list: Vec<Session> = ["a", "b", "c", "d", "e", "f"].iter().map(|n| s(n)).collect();
+        let (open, past, hidden) = arrange(list.clone(), &["d".to_string(), "b".to_string()], false);
+        assert_eq!(open.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["b", "d"]);
+        assert_eq!(past.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["a", "c", "e"]);
+        assert_eq!(hidden, 1);
+        let (_, past, hidden) = arrange(list, &["d".to_string()], true);
+        assert_eq!((past.len(), hidden), (5, 0));
+        assert_eq!(arrange(vec![], &[], false).2, 0);
     }
 
     #[test]
