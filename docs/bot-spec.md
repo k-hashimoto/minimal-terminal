@@ -68,7 +68,7 @@ minimal-terminal bot delete <name> [--yes]
 
 アプリの初回起動時に、サンプル bot `mt-pdm` (プロダクトマネージャー: 要件整理・issue 作成・優先度付け。実装は mt-dev に依頼) と `mt-dev` (開発者: 実装・テスト・PR 作成。仕様は mt-pdm に質問) をバックグラウンドで配置する。
 
-- 構成は `bot create` と同じ。`ROLE.md` に役割を日本語で書き、`peers.yaml` で mt-pdm→mt-dev (alias `開発者`, `dev`) / mt-dev→mt-pdm (alias `PM`, `プロダクトマネージャー`, `pdm`) を description 付きで登録済み。すぐ `bot send` で送り合える (`claude` が PATH に必要)。
+- 構成は `bot create` と同じ。`ROLE.md` に役割を日本語で書き、`peers.yaml` で mt-pdm→mt-dev (alias `開発者`, `dev`) / mt-dev→mt-pdm (alias `PM`, `プロダクトマネージャー`, `pdm`) を description 付きで登録済み。すぐ `bot send` で送り合える (`claude` が PATH に必要)。生成する `ROLE.md` (サンプル bot とチームの司令塔・作業) は素の `minimal-terminal bot send` を書かず、「コマンドは起動時の案内文にある `bot send` の絶対パスで実行する」と書く (実バイナリ名は `MinimalTerminal` で PATH にも無いため)。生成済みの `ROLE.md` は書き換えない。
 - workdir は bot ごとに別々の `~/.minimal-terminal/workdirs/<8 桁の英数字小文字>` (配置時に作成し `bot.yaml` に書く。乱数は標準ライブラリのハッシュキー+時刻+PID+カウンタで生成し、依存は増やさない)。サンプルなので `bot.yaml` の `workdir` や `ROLE.md` は自由に編集してよい。
 - 配置は **1 回きり**: bots ルートに空のマーカー `.samples-seeded` を作る。マーカーがあれば何もしないので、ユーザーが bot を削除しても復活しない。再配置したいときはマーカーを消す。
 - **既存は上書きしない**: 同名のディレクトリがあればその bot は飛ばす (中身も触らない)。他の bot があっても、同名がなければ追加する。
