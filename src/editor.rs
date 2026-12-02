@@ -43,7 +43,8 @@ actions!(
         ToggleCase,
         ToggleRegex,
         ToggleWord,
-        ReplaceAll
+        ReplaceAll,
+        TogglePreview
     ]
 );
 
@@ -189,6 +190,11 @@ pub struct EditorPane {
     banner: Option<Banner>,
     /// Size of the file that raised `Banner::TooLarge`.
     large_size: u64,
+    /// Markdown preview shown in place of the text (the buffer, cursor and scroll state are left as they are).
+    preview: bool,
+    preview_scroll: gpui_kit::ScrollHandle,
+    /// Parsed document, per buffer revision.
+    preview_blocks: Option<(u64, std::rc::Rc<Vec<crate::markdown_preview::Block>>)>,
 }
 
 impl EventEmitter<PaneEvent> for EditorPane {}
@@ -224,7 +230,69 @@ impl EditorPane {
             marked_sel: 0..0,
             search: SearchModel::default(),
             syntax: None,
+            preview: false,
+            preview_scroll: gpui_kit::ScrollHandle::new(),
+            preview_blocks: None,
         }
+    }
+
+    /// The file is Markdown (same rule as the highlighter: `md` / `markdown` / `mdx`).
+    fn is_markdown(&self) -> bool {
+        self.path.as_deref().and_then(Lang::from_path) == Some(Lang::Markdown)
+    }
+
+    /// Edit <-> preview. Only the view changes: buffer, cursor, selection, scroll and undo are untouched.
+    fn toggle_preview(&mut self, cx: &mut Context<Self>) {
+        if !self.is_markdown() {
+            cx.emit(PaneEvent::Notice("Preview: only Markdown files (.md / .markdown / .mdx)".into()));
+            return;
+        }
+        self.preview = !self.preview;
+        self.marked = None;
+        self.drag = None;
+        self.sb_drag = None;
+        cx.notify();
+    }
+
+    /// The preview: the current buffer (saved or not) as formatted blocks in a scroll container of its own.
+    fn render_preview(&mut self) -> gpui_kit::AnyElement {
+        let rev = self.buf.revision();
+        if self.preview_blocks.as_ref().is_none_or(|(r, _)| *r != rev) {
+            self.preview_blocks = Some((rev, std::rc::Rc::new(crate::markdown_preview::parse(&self.buf.contents()))));
+        }
+        let blocks = self.preview_blocks.as_ref().map(|(_, b)| b.clone()).unwrap_or_default();
+        let st = crate::markdown_view::Style::from_config(&config::get());
+        div()
+            .id("md-preview")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.preview_scroll)
+            .child(div().w_full().max_w(px(860.0)).mx_auto().px(px(28.0)).py(px(20.0)).child(crate::markdown_view::render(&blocks, &st)))
+            .into_any_element()
+    }
+
+    /// Keys while previewing: scrolling only (nothing edits the hidden text).
+    fn preview_key(&mut self, key: &str, cx: &mut Context<Self>) {
+        let page = f32::from(self.view.height) * 0.9;
+        let step = f32::from(self.lh) * 3.0;
+        let off = self.preview_scroll.offset();
+        let max = self.preview_scroll.max_offset().y;
+        let y = f32::from(off.y);
+        let ny = match key {
+            "up" => y + step,
+            "down" => y - step,
+            "pageup" => y + page,
+            "pagedown" | "space" => y - page,
+            "home" => 0.0,
+            "end" => -f32::from(max),
+            _ => return,
+        };
+        self.preview_scroll.set_offset(point(off.x, px(ny.clamp(-f32::from(max), 0.0))));
+        cx.notify();
+        cx.stop_propagation();
     }
 
     pub fn refresh_metrics(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -765,6 +833,9 @@ impl EditorPane {
     fn on_mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle, cx);
         cx.emit(PaneEvent::Focused);
+        if self.preview {
+            return;
+        }
         if self.scrollbar_press(e.position) {
             self.changed(cx);
             return;
@@ -788,6 +859,9 @@ impl EditorPane {
     }
 
     fn on_mouse_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.preview {
+            return;
+        }
         if let Some((axis, grab)) = self.sb_drag {
             let (v, h) = self.tracks();
             let rel = match axis {
@@ -820,6 +894,9 @@ impl EditorPane {
     }
 
     fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.preview {
+            return;
+        }
         self.drag = None;
         if self.sb_drag.take().is_some() {
             cx.notify();
@@ -827,6 +904,9 @@ impl EditorPane {
     }
 
     fn on_wheel(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.preview {
+            return;
+        }
         let d = e.delta.pixel_delta(self.lh);
         self.wheel.1 += f32::from(d.y) / f32::from(self.lh);
         self.wheel.0 += f32::from(d.x) / f32::from(self.cw);
@@ -851,6 +931,12 @@ impl EditorPane {
         let ks = &e.keystroke;
         let m = &ks.modifiers;
         if m.control {
+            return;
+        }
+        if self.preview {
+            if !m.platform {
+                self.preview_key(ks.key.as_str(), cx);
+            }
             return;
         }
         if !self.in_bar() {
@@ -1351,6 +1437,9 @@ impl EntityInputHandler for EditorPane {
 
     /// Committed text (typed characters, IME results) is inserted at the cursor.
     fn replace_text_in_range(&mut self, _: Option<Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
+        if self.preview {
+            return;
+        }
         self.marked = None;
         self.marked_sel = 0..0;
         if self.in_bar() {
@@ -1378,6 +1467,9 @@ impl EntityInputHandler for EditorPane {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.preview {
+            return;
+        }
         if new_text.is_empty() {
             self.marked = None;
             self.marked_sel = 0..0;
@@ -1643,7 +1735,7 @@ impl Render for EditorPane {
             .on_key_down(cx.listener(Self::on_key_down))
             .on_action(cx.listener(|this, _: &EditCopy, _, cx| this.copy(cx)))
             .on_action(cx.listener(|this, _: &EditCut, _, cx| {
-                if this.in_bar() {
+                if this.in_bar() || this.preview {
                     return;
                 }
                 this.copy(cx);
@@ -1651,6 +1743,9 @@ impl Render for EditorPane {
                 this.edited(cx);
             }))
             .on_action(cx.listener(|this, _: &EditPaste, _, cx| {
+                if this.preview {
+                    return;
+                }
                 if let Some(t) = cx.read_from_clipboard().and_then(|c| c.text()) {
                     if this.in_bar() {
                         this.bar_insert(&t, cx);
@@ -1668,25 +1763,29 @@ impl Render for EditorPane {
                 this.changed(cx);
             }))
             .on_action(cx.listener(|this, _: &EditUndo, _, cx| {
-                if !this.in_bar() && this.buf.undo() {
+                if !this.in_bar() && !this.preview && this.buf.undo() {
                     this.edited(cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &EditRedo, _, cx| {
-                if !this.in_bar() && this.buf.redo() {
+                if !this.in_bar() && !this.preview && this.buf.redo() {
                     this.edited(cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &Find, _, cx| this.open_search(false, cx)))
-            .on_action(cx.listener(|this, _: &FindReplace, _, cx| this.open_search(true, cx)))
+            .on_action(cx.listener(|this, _: &Find, _, cx| if !this.preview { this.open_search(false, cx) }))
+            .on_action(cx.listener(|this, _: &FindReplace, _, cx| if !this.preview { this.open_search(true, cx) }))
             .on_action(cx.listener(|this, _: &FindNext, _, cx| this.find_step(true, cx)))
             .on_action(cx.listener(|this, _: &FindPrev, _, cx| this.find_step(false, cx)))
             .on_action(cx.listener(|this, _: &ToggleCase, _, cx| this.toggle_opt(|o| o.case = !o.case, cx)))
             .on_action(cx.listener(|this, _: &ToggleRegex, _, cx| this.toggle_opt(|o| o.regex = !o.regex, cx)))
             .on_action(cx.listener(|this, _: &ToggleWord, _, cx| this.toggle_opt(|o| o.word = !o.word, cx)))
-            .on_action(cx.listener(|this, _: &ReplaceAll, _, cx| this.do_replace_all(cx)))
+            .on_action(cx.listener(|this, _: &ReplaceAll, _, cx| if !this.preview { this.do_replace_all(cx) }))
+            .on_action(cx.listener(|this, _: &TogglePreview, _, cx| this.toggle_preview(cx)))
             .on_action(cx.listener(|this, _: &Save, _, cx| this.do_save(cx)))
             .on_action(cx.listener(|this, _: &EditTab, _, cx| {
+                if this.preview {
+                    return;
+                }
                 if this.in_bar() {
                     this.switch_bar_field(cx);
                     return;
@@ -1701,6 +1800,9 @@ impl Render for EditorPane {
             }))
             // Shift+Tab: outdent the selected lines (the cursor line without a selection).
             .on_action(cx.listener(|this, _: &EditBackTab, _, cx| {
+                if this.preview {
+                    return;
+                }
                 if this.in_bar() {
                     this.switch_bar_field(cx);
                     return;
@@ -1710,7 +1812,7 @@ impl Render for EditorPane {
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleComment, _, cx| {
-                if this.in_bar() {
+                if this.in_bar() || this.preview {
                     return;
                 }
                 match this.path.as_deref().and_then(Lang::from_path).and_then(Lang::comment_style) {
@@ -1771,7 +1873,38 @@ impl Render for EditorPane {
                 ),
             )
         });
-        root.children(banner).children(row_els).children(bar).children(bars)
+        // The Preview / Edit button (Markdown files only), top right.
+        let (th_bg, th_fg) = { let t = &config::get().theme; (t.background, t.foreground) };
+        let button = self.is_markdown().then(|| {
+            let toggle = cx.entity();
+            let on = self.preview;
+            div()
+                .id("md-preview-toggle")
+                .absolute()
+                .top(px(6.0))
+                .right(px(SB_W + 8.0))
+                .px(px(8.0))
+                .h(px(22.0))
+                .flex()
+                .items_center()
+                .rounded(px(5.0))
+                .text_size(px(11.0))
+                .text_color(fg)
+                .bg(hsla(crate::config::mix_rgb(th_bg, th_fg, if on { 0.2 } else { 0.1 })))
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    cx.stop_propagation();
+                    toggle.update(cx, |p, cx| p.toggle_preview(cx));
+                })
+                .child(if on { "Edit" } else { "Preview" })
+        });
+        let root = root.children(banner);
+        if self.preview {
+            let p = self.render_preview();
+            root.child(p).children(button)
+        } else {
+            root.children(row_els).children(bar).children(bars).children(button)
+        }
     }
 }
 
