@@ -75,7 +75,7 @@ bot は「役割 (ROLE.md) と記憶 (MEMORY.md) を持たせた Claude Code セ
 
 ## 書き込みの制限 (サンドボックス)
 
-bot の Bash は OS サンドボックスの中で動き、書き込めるのは次だけです (読み取り・ネットワークは制限しません。`~/.ssh` `~/.aws` `~/.gnupg` `~/.config/gh` `~/.netrc` は読めません)。
+bot の Bash は OS サンドボックスの中で動き、書き込めるのは次だけです (読み取り・ネットワークは制限しません。`~/.ssh` `~/.aws` `~/.gnupg` `~/.netrc` は読めません。gh が動くよう `~/.config/gh` は読めるため、gh のトークンは bot から読めます)。
 
 - `workdir`、bot home の `memory/` `MEMORY.md` `peers.yaml` `.run/` `inbox/`、各 bot の `inbox/` (`bot send` 用。起動時にある bot のみ)、`~/.claude`、一時ディレクトリ
 - `bot.yaml` は書き換えられません (`workdir` の書き換えで制限を外されないため)

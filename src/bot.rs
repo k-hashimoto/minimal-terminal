@@ -1174,7 +1174,7 @@ pub fn sandbox_json(cfg: &BotConfig, home: &Path) -> serde_json::Value {
         "filesystem": {
             "allowWrite": allow,
             "denyWrite": [s(&home.join("bot.yaml"))],
-            "denyRead": ["~/.ssh", "~/.aws", "~/.gnupg", "~/.config/gh", "~/.netrc"],
+            "denyRead": ["~/.ssh", "~/.aws", "~/.gnupg", "~/.netrc"],
         },
     })
 }
