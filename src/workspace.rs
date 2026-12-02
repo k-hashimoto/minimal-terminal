@@ -141,7 +141,7 @@ const TAB_PLUS_FONT_SIZE: f32 = 15.0;
 const TAB_PLUS_GAP: f32 = 4.0;
 
 /// The `ui.mascot` cat: solid rectangles on whole-pixel dots (`mascot::SCALE`), eyes in the background colour.
-fn mascot_element(body: Hsla, eye: Hsla) -> impl IntoElement {
+fn mascot_element(frame: usize, body: Hsla, eye: Hsla) -> impl IntoElement {
     use crate::mascot::{runs, HEIGHT, SCALE, WIDTH};
     gpui_kit::canvas(
         |_, _, _| {},
@@ -149,7 +149,7 @@ fn mascot_element(body: Hsla, eye: Hsla) -> impl IntoElement {
             // Snap the origin to a whole pixel so no dot is blurred.
             let (x0, y0) = (f32::from(bounds.origin.x).round(), f32::from(bounds.origin.y).round());
             for (ch, color) in [('#', body), ('o', eye)] {
-                for (y, x, n) in runs(ch) {
+                for (y, x, n) in runs(frame, ch) {
                     let origin = gpui_kit::point(px(x0 + x as f32 * SCALE), px(y0 + y as f32 * SCALE));
                     let size = gpui_kit::size(px(n as f32 * SCALE), px(SCALE));
                     window.paint_quad(gpui_kit::fill(gpui_kit::Bounds { origin, size }, color));
@@ -650,6 +650,8 @@ pub struct Workspace {
     teams_stamp: Vec<(String, Option<std::time::SystemTime>)>,
     /// The normal group that was active last (index; validated on use). Where the bot-settings tab goes from a bot group.
     last_normal_group: Option<usize>,
+    /// Frame of the `ui.mascot` cat (`mascot::REST` except for a moment during a blink / tail flick).
+    mascot_frame: usize,
     /// `bot::stamp` at the last `refresh_bots`; the config poller compares it to pick up bots created/removed outside the app.
     bots_stamp: Vec<(String, Option<std::time::SystemTime>, Option<std::time::SystemTime>, Option<std::time::SystemTime>)>,
     /// The panes sidebar launches started per bot, so a click can switch to one while any lives.
@@ -725,6 +727,7 @@ impl Workspace {
             teams_folded: Default::default(),
             teams_stamp: Vec::new(),
             last_normal_group: None,
+            mascot_frame: crate::mascot::REST,
             bots_stamp: Vec::new(),
             bot_panes: Default::default(),
             bot_config_pane: None,
@@ -762,6 +765,7 @@ impl Workspace {
         this.tree.set_root(root);
         this.refresh_bots();
         this.watch_tree(window, cx);
+        this.watch_mascot(window, cx);
         this.watch_config(window, cx);
         this.watch_agents(window, cx);
         this.watch_files(window, cx);
@@ -3511,6 +3515,45 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The `ui.mascot` cat moves now and then: one single-shot timer sleeps 4-9 s, and only when the cat is
+    /// on screen (option on, group tabs, wide enough, window active, no "Reduce motion") does it show a
+    /// frame for a moment and rest again: two redraws per movement, none otherwise.
+    fn watch_mascot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| loop {
+            let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos() as u64 ^ d.as_secs());
+            let (wait, frame, hold) = crate::mascot::next_event(seed);
+            smol::Timer::after(std::time::Duration::from_secs(wait)).await;
+            let moved = this.update_in(cx, |this, window, cx| {
+                let on = Self::group_tabs()
+                    && config::get().ui.mascot
+                    && f32::from(window.viewport_size().width) >= crate::mascot::MIN_WINDOW_PX
+                    && window.is_window_active()
+                    && !cx.reduce_motion();
+                if on {
+                    this.mascot_frame = frame;
+                    cx.notify();
+                }
+                on
+            });
+            match moved {
+                Err(_) => break,
+                Ok(false) => continue,
+                Ok(true) => {}
+            }
+            smol::Timer::after(std::time::Duration::from_millis(hold)).await;
+            if this
+                .update_in(cx, |this, _, cx| {
+                    this.mascot_frame = crate::mascot::REST;
+                    cx.notify();
+                })
+                .is_err()
+            {
+                break;
+            }
+        })
+        .detach();
+    }
+
     /// Re-scan changed directories about every 2 seconds while the tree is visible.
     fn watch_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| loop {
@@ -3704,7 +3747,7 @@ impl Workspace {
         let group_tabs_el = Self::group_tabs().then(|| self.render_group_tabs(cx));
         // The mascot yields to the tabs in a narrow window.
         let mascot_el = (Self::group_tabs() && config::get().ui.mascot && window_w >= crate::mascot::MIN_WINDOW_PX)
-            .then(|| mascot_element(hsla(mix(th.foreground, th.background, 0.35)), hsla(th.background)));
+            .then(|| mascot_element(self.mascot_frame, hsla(mix(th.foreground, th.background, 0.35)), hsla(th.background)));
 
         // Sidebar toggle: rounded grey button with a "window with sidebar" icon.
         let toggle = this.clone();

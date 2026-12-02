@@ -1,33 +1,36 @@
-//! The group-tab bar's mascot (`ui.mascot`): a sitting cat in 12x11 dots, kept as text in the code.
+//! The group-tab bar's mascot (`ui.mascot`): a sitting cat in 9x8 dots, kept as text in the code.
 //! Painted as a few solid rectangles at whole-pixel positions (`SCALE` px per dot), so the dots stay
-//! sharp; it is a still picture, so it never asks for a redraw.
+//! sharp. It only moves now and then (a blink, a flick of the tail) from one single-shot timer;
+//! between those moments nothing is redrawn.
 
-/// `#` = body, `.` = nothing, `o` = eye (the background shows through).
-pub const ART: [&str; 11] = [
-    "#.#......#.#",
-    "############",
-    "############",
-    "##o######o##",
-    "##o######o##",
-    "############",
-    ".##########.",
-    ".##########.",
-    ".##########.",
-    "..##....##.#",
-    "..##....##.#",
+/// Frames: `#` = body, `.` = nothing, `o` = eye (the background shows through).
+pub const FRAMES: [[&str; 8]; 3] = [
+    // 0: resting
+    ["#.....#..", "#######..", "#o###o#..", "#######..", ".######..", ".######..", ".########", ".##..##.."],
+    // 1: eyes closed
+    ["#.....#..", "#######..", "#######..", "#######..", ".######..", ".######..", ".########", ".##..##.."],
+    // 2: tail up
+    ["#.....#..", "#######..", "#o###o#..", "#######..", ".######.#", ".######.#", ".########", ".##..##.."],
 ];
+pub const REST: usize = 0;
 
 /// Pixels per dot.
 pub const SCALE: f32 = 2.0;
-pub const WIDTH: usize = 12;
-pub const HEIGHT: usize = 11;
+pub const WIDTH: usize = 9;
+pub const HEIGHT: usize = 8;
 /// Below this window width (px) the tabs get the room and the mascot is hidden.
 pub const MIN_WINDOW_PX: f32 = 700.0;
 
-/// Horizontal runs of `ch` per row: `(row, first column, length)`.
-pub fn runs(ch: char) -> Vec<(usize, usize, usize)> {
+/// One movement: which frame to show, and for how long (ms).
+pub fn next_event(seed: u64) -> (u64, usize, u64) {
+    let wait_secs = 4 + (seed / 4) % 6; // 4..=9
+    if seed % 4 == 0 { (wait_secs, 2, 250) } else { (wait_secs, 1, 150) }
+}
+
+/// Horizontal runs of `ch` in a frame: `(row, first column, length)`.
+pub fn runs(frame: usize, ch: char) -> Vec<(usize, usize, usize)> {
     let mut out = Vec::new();
-    for (y, row) in ART.iter().enumerate() {
+    for (y, row) in FRAMES[frame.min(FRAMES.len() - 1)].iter().enumerate() {
         let cells: Vec<char> = row.chars().collect();
         let mut x = 0;
         while x < cells.len() {
@@ -50,21 +53,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn art_is_a_rectangle_of_known_chars() {
-        assert_eq!(ART.len(), HEIGHT);
-        for r in ART {
-            assert_eq!(r.chars().count(), WIDTH, "{r}");
-            assert!(r.chars().all(|c| "#.o".contains(c)));
+    fn frames_share_one_size_and_known_chars() {
+        for f in FRAMES {
+            assert_eq!(f.len(), HEIGHT);
+            for r in f {
+                assert_eq!(r.chars().count(), WIDTH, "{r}");
+                assert!(r.chars().all(|c| "#.o".contains(c)));
+            }
         }
     }
 
     #[test]
     fn runs_merge_neighbours_per_row() {
-        let body = runs('#');
-        assert!(body.contains(&(1, 0, 12)));
-        assert!(body.contains(&(0, 0, 1)) && body.contains(&(0, 2, 1)));
-        let dots: usize = ART.iter().map(|r| r.chars().filter(|c| *c == '#').count()).sum();
+        let body = runs(REST, '#');
+        assert!(body.contains(&(1, 0, 7)));
+        let dots: usize = FRAMES[REST].iter().map(|r| r.chars().filter(|c| *c == '#').count()).sum();
         assert_eq!(body.iter().map(|r| r.2).sum::<usize>(), dots, "every dot is covered once");
-        assert_eq!(runs('o').len(), 4);
+        assert_eq!(runs(REST, 'o').len(), 2);
+        assert_eq!(runs(1, 'o').len(), 0, "eyes closed");
+    }
+
+    #[test]
+    fn events_are_rare_and_short() {
+        for seed in 0..1000u64 {
+            let (wait, frame, hold) = next_event(seed);
+            assert!((4..=9).contains(&wait));
+            assert!(frame != REST && frame < FRAMES.len());
+            assert!((100..=300).contains(&hold));
+        }
     }
 }
