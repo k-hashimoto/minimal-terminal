@@ -166,9 +166,9 @@ pub struct UiSection {
     /// Show the local time as `HH:MM` at the right end of the bottom status bar (updated about once a minute).
     #[schemars(extend("x-apply" = "immediate"))]
     pub show_clock: Option<bool>,
-    /// How the boundaries between split panes are drawn. `normal`: only the active pane has a thin accent
-    /// border. `highlight`: every pane gets a visible border, the dividers are drawn in the same colour and
-    /// the active pane's accent border is thicker. A tab with a single pane looks the same in both.
+    /// How the dividers between split panes are drawn. `normal`: the default thin divider. `highlight`: every
+    /// divider is always drawn as a solid grey line (a little lighter under the pointer). Pane borders are
+    /// not affected, and a tab with a single pane looks the same in both.
     #[schemars(extend("x-apply" = "immediate"))]
     pub pane_border: Option<PaneBorder>,
     /// Agent detection rules; the first rule that matches wins. A group shows the icon of the first of its

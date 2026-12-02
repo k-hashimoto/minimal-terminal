@@ -1880,7 +1880,7 @@
           "default": true
         },
         "pane_border": {
-          "description": "How the boundaries between split panes are drawn. `normal`: only the active pane has a thin accent\nborder. `highlight`: every pane gets a visible border, the dividers are drawn in the same colour and\nthe active pane's accent border is thicker. A tab with a single pane looks the same in both.",
+          "description": "How the dividers between split panes are drawn. `normal`: the default thin divider. `highlight`: every\ndivider is always drawn as a solid grey line (a little lighter under the pointer). Pane borders are\nnot affected, and a tab with a single pane looks the same in both.",
           "type": [
             "string",
             "null"

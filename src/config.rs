@@ -216,7 +216,7 @@ pub struct UiConfig {
     pub show_claude_usage: bool,
     /// Show the local time (HH:MM) in the status bar.
     pub show_clock: bool,
-    /// How the boundaries between split panes are drawn.
+    /// How the dividers between split panes are drawn.
     pub pane_border: PaneBorder,
     /// Agent detection rules (first match wins); `[]` = no icons.
     pub group_icons: Vec<crate::agent_icons::IconRule>,
@@ -225,9 +225,9 @@ pub struct UiConfig {
 /// `ui.pane_border`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PaneBorder {
-    /// Only the active pane gets a thin accent border.
+    /// The default thin divider.
     Normal,
-    /// Every pane and divider is drawn visibly, with a thicker accent border on the active pane.
+    /// Dividers between panes are always drawn as a solid grey line.
     Highlight,
 }
 
