@@ -418,6 +418,13 @@ pub fn root_on_show(
     resolve_root(None, pane_cwd, work_dir, home, is_dir)
 }
 
+/// A bot's workdir (while a bot group is active) wins over whatever `filetree.root` /
+/// the pane cwd decided; without one the decided root stands. The workdir is not checked
+/// for existence here: a missing one is shown as such by the tree.
+pub fn with_bot_root(bot_workdir: Option<&Path>, decided: PathBuf) -> PathBuf {
+    bot_workdir.map(Path::to_path_buf).unwrap_or(decided)
+}
+
 /// `/Users/me/src` -> `~/src` for display.
 pub fn tilde(p: &Path, home: Option<&Path>) -> String {
     if let Some(h) = home {
@@ -465,6 +472,14 @@ mod tests {
 
     fn names(t: &Tree) -> Vec<String> {
         t.rows().iter().map(|r| format!("{}{}", "  ".repeat(r.depth), r.name)).collect()
+    }
+
+    #[test]
+    fn bot_root_wins_even_when_missing() {
+        let decided = PathBuf::from("/home/me");
+        assert_eq!(with_bot_root(None, decided.clone()), decided);
+        assert_eq!(with_bot_root(Some(Path::new("/bots/w")), decided.clone()), Path::new("/bots/w"));
+        assert_eq!(with_bot_root(Some(Path::new("/nonexistent/w")), decided), Path::new("/nonexistent/w"));
     }
 
     #[test]
