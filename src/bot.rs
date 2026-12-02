@@ -20,6 +20,9 @@ pub struct ClaudeOpts {
     pub permission_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_args: Vec<String>,
+    /// Extra paths the bot may write to (on top of workdir, its own memory/ and .run/, ...). See `sandbox_json`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_write_paths: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1118,13 +1121,71 @@ pub fn aggregate(sessions: impl IntoIterator<Item = Option<Activity>>) -> Option
     out
 }
 
+/// Expand a leading `~` / `~/` with `$HOME`.
+fn expand_tilde(p: &str) -> String {
+    match (p.strip_prefix("~/"), std::env::var("HOME")) {
+        (Some(rest), Ok(h)) => format!("{}/{rest}", h.trim_end_matches('/')),
+        (None, Ok(h)) if p == "~" => h,
+        _ => p.to_string(),
+    }
+}
+
+/// The `sandbox` section of `--settings` (issue #15): the bot's Bash may write only to its workdir, its own
+/// `memory/`, `MEMORY.md`, `peers.yaml` and `.run/`, every bot's `inbox/` (for `bot send`), `~/.claude`, the temp
+/// dirs and `claude.extra_write_paths`. `bot.yaml` is never writable (it holds `workdir`). Reads are open except
+/// secrets (`denyRead`). The sandbox must come up (`failIfUnavailable`) and there is no unsandboxed retry.
+pub fn sandbox_json(cfg: &BotConfig, home: &Path) -> serde_json::Value {
+    let s = |p: &Path| p.to_string_lossy().into_owned();
+    let mut allow = vec![
+        cfg.workdir.clone(),
+        s(&home.join("memory")),
+        s(&home.join("MEMORY.md")),
+        s(&home.join("peers.yaml")),
+        s(&home.join(".run")),
+        s(&home.join("inbox")),
+        "~/.claude".into(),
+        "/tmp".into(),
+        "/private/tmp".into(),
+        "/private/var/folders".into(),
+    ];
+    // `bot send` writes into the receiver's inbox/; only bots that exist at launch are covered.
+    if let Some(root) = home.parent() {
+        for (c, _) in list(root) {
+            allow.push(s(&root.join(&c.name).join("inbox")));
+        }
+    }
+    // `bot send` / `bot state` talk to the app over its IPC socket (see ipc::socket_path).
+    let mut sockets = vec!["~/.config/minimal-terminal/run".to_string()];
+    if let Some(x) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
+        sockets.push(Path::new(&x).join("minimal-terminal").to_string_lossy().into_owned());
+    }
+    allow.extend(cfg.claude.extra_write_paths.iter().map(|p| expand_tilde(p)));
+    let mut seen = std::collections::HashSet::new();
+    allow.retain(|p| seen.insert(p.clone()));
+    serde_json::json!({
+        "enabled": true,
+        "failIfUnavailable": true,
+        "allowUnsandboxedCommands": false,
+        "autoAllowBashIfSandboxed": true,
+        // Network is not restricted: "*" lets every host through the sandbox proxy; the macOS option lets
+        // gh/git validate TLS certificates inside the sandbox.
+        "network": { "allowedDomains": ["*"], "allowUnixSockets": sockets },
+        "enableWeakerNetworkIsolation": true,
+        "filesystem": {
+            "allowWrite": allow,
+            "denyWrite": [s(&home.join("bot.yaml"))],
+            "denyRead": ["~/.ssh", "~/.aws", "~/.gnupg", "~/.config/gh", "~/.netrc"],
+        },
+    })
+}
+
 /// `--settings` JSON: SessionStart hooks (startup/resume/clear/compact), one per `context_parts()` entry, each running
 /// `<exe> bot context --home <home> --part <part>` (one hook's output is capped at 10,000 chars, so the text is split),
 /// plus activity hooks that run `<exe> bot state --home <home> --session <session> <state>` (UserPromptSubmit and
 /// PostToolUse = working, a permission Notification = waiting, Stop and SessionEnd = idle).
 /// plus a `statusLine` (`<exe> usage tee`) that records the plan usage for the status bar (it replaces the user's own
 /// statusLine in these sessions). claude merges the rest with user/project settings; nothing is overwritten.
-pub fn settings_json(exe: &Path, home: &Path, session: &str) -> String {
+pub fn settings_json(exe: &Path, home: &Path, session: &str, cfg: &BotConfig) -> String {
     let (exe_q, home_q) = (shell_quote(&exe.to_string_lossy()), shell_quote(&home.to_string_lossy()));
     let session_start: Vec<_> = context_parts()
         .iter()
@@ -1133,6 +1194,7 @@ pub fn settings_json(exe: &Path, home: &Path, session: &str) -> String {
     let state = |s: &str| format!("{exe_q} bot state --home {home_q} --session {} {s}", shell_quote(session));
     let hook = |c: String| serde_json::json!([{ "hooks": [ { "type": "command", "command": c } ] }]);
     serde_json::json!({
+        "sandbox": sandbox_json(cfg, home),
         // Feeds the status bar's Claude usage (`usage tee` prints a one-line summary for claude to show).
         "statusLine": { "type": "command", "command": format!("{exe_q} usage tee") },
         "hooks": {
@@ -1224,7 +1286,7 @@ pub fn run_command(cfg: &BotConfig, home: &Path, exe: &Path, resume: Resume, ses
     // is dropped, which left the shell at a `quote>` prompt. So the long texts live in files under `<home>/.run/`
     // and the line only references them. If the files cannot be written, fall back to inline arguments.
     let intro_text = full_intro(cfg, home, exe, session_name, true);
-    let settings = settings_json(exe, home, session_name);
+    let settings = settings_json(exe, home, session_name, cfg);
     let dir = home.join(".run");
     let intro_file = dir.join(format!("{session_name}.intro.md"));
     let settings_file = dir.join(format!("{session_name}.settings.json"));
@@ -1668,10 +1730,35 @@ mod tests {
     }
 
     #[test]
+    fn sandbox_section_limits_writes_and_fails_closed() {
+        let root = tmp("sbx");
+        let wd = tmp("sbx-wd");
+        let home = create(&root, "a", &wd).unwrap();
+        create(&root, "b", &wd).unwrap();
+        let mut cfg = load(&root, "a").unwrap();
+        cfg.claude.extra_write_paths = vec!["/extra/dir".into(), "~/x".into()];
+        let v: serde_json::Value = serde_json::from_str(&settings_json(Path::new("/app/mt"), &home, "mt-bot-a-01", &cfg)).unwrap();
+        let sb = &v["sandbox"];
+        assert_eq!(sb["enabled"], true);
+        assert_eq!(sb["failIfUnavailable"], true);
+        assert_eq!(sb["allowUnsandboxedCommands"], false);
+        let allow: Vec<&str> = sb["filesystem"]["allowWrite"].as_array().unwrap().iter().map(|x| x.as_str().unwrap()).collect();
+        let h = |p: &str| home.join(p).to_string_lossy().into_owned();
+        for want in [cfg.workdir.as_str(), "/extra/dir", &h("memory"), &h(".run"), &root.join("b/inbox").to_string_lossy()] {
+            assert!(allow.contains(&want), "{want} missing in {allow:?}");
+        }
+        assert!(!allow.contains(&h("bot.yaml").as_str()));
+        assert_eq!(sb["filesystem"]["denyWrite"][0], h("bot.yaml"));
+        assert!(sb["filesystem"]["denyRead"].as_array().unwrap().iter().any(|x| x == "~/.ssh"));
+        std::fs::remove_dir_all(&root).unwrap();
+        std::fs::remove_dir_all(&wd).unwrap();
+    }
+
+    #[test]
     fn hook_settings_and_context() {
         let exe = Path::new("/app/Mini Terminal/it's");
         let home = Path::new("/h/my bot");
-        let v: serde_json::Value = serde_json::from_str(&settings_json(exe, home, "mt-bot-b-01")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&settings_json(exe, home, "mt-bot-b-01", &BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default() })).unwrap();
         let e = &v["hooks"]["SessionStart"][0];
         assert_eq!(e["matcher"], "startup|resume|clear|compact");
         assert_eq!(v["statusLine"]["command"], "'/app/Mini Terminal/it'\\''s' usage tee");
@@ -1680,7 +1767,7 @@ mod tests {
         assert_eq!(e["hooks"].as_array().unwrap().len(), context_parts().len());
         // the whole --settings argument survives one level of shell quoting
         assert!(run_command(&BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default() }, home, exe, Resume::New, "mt-bot-b-01")
-            .contains(&shell_quote(&settings_json(exe, home, "mt-bot-b-01"))));
+            .contains(&shell_quote(&settings_json(exe, home, "mt-bot-b-01", &BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default() }))));
 
         let d = tmp("ctx");
         assert_eq!(context(&d), "");
@@ -1808,7 +1895,7 @@ mod tests {
         assert!(c.starts_with("claude --name 'mt-bot-b-01' --append-system-prompt '"));
         assert!(c.contains("/h/b/ROLE.md") && c.contains("/h/b/memory/") && !c.contains("--continue"));
         assert!(c.contains(" --settings '") && c.contains("SessionStart") && c.contains("bot context --home"));
-        cfg.claude = ClaudeOpts { model: Some("opus".into()), permission_mode: None, extra_args: vec!["--verbose".into()] };
+        cfg.claude = ClaudeOpts { model: Some("opus".into()), permission_mode: None, extra_args: vec!["--verbose".into()], extra_write_paths: vec![] };
         let c = run_command(&cfg, home, exe, Resume::Last, "mt-bot-b-01");
         assert!(c.contains(" --model 'opus'") && c.contains(" '--verbose'") && c.ends_with(" --continue"));
         assert!(c.contains(" --name 'mt-bot-b-01' "));
@@ -1996,7 +2083,7 @@ mod tests {
     fn activity_hooks_in_settings() {
         let exe = Path::new("/app/it's/minimal-terminal");
         let home = Path::new("/h/my bot");
-        let v: serde_json::Value = serde_json::from_str(&settings_json(exe, home, "mt-bot-b-01")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&settings_json(exe, home, "mt-bot-b-01", &BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default() })).unwrap();
         let cmd = |ev: &str| v["hooks"][ev][0]["hooks"][0]["command"].as_str().unwrap().to_string();
         let base = r"'/app/it'\''s/minimal-terminal' bot state --home '/h/my bot' --session 'mt-bot-b-01'";
         assert_eq!(cmd("UserPromptSubmit"), format!("{base} working"));
