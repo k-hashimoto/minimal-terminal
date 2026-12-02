@@ -518,6 +518,8 @@ enum PromptKind {
     NewTeam,
     /// Name of a standalone bot to create (BOTS "＋", switched from `NewTeam` with Tab).
     NewBot,
+    /// Name of the copy of bot `src` (BOTS row "⧉").
+    CopyBot { src: String },
 }
 
 /// The in-window mini prompt (path input). IME composition text lives in `rename_marked`.
@@ -1910,6 +1912,41 @@ impl Workspace {
         cx.notify();
     }
 
+    /// BOTS row "⧉": copy bot `src` to the typed name (new workdir, no peers, owner notes kept).
+    fn commit_copy_bot(&mut self, mut p: PromptState, window: &mut Window, cx: &mut Context<Self>) {
+        let PromptKind::CopyBot { src } = &p.kind else { return };
+        let (src, input) = (src.clone(), p.input.text());
+        let name = input.trim();
+        let made = if name.is_empty() {
+            Err("Enter a bot name".to_string())
+        } else {
+            crate::bot::default_root()
+                .ok_or_else(|| "$HOME is not set".to_string())
+                .and_then(|r| crate::bot::copy_bot(&r, &src, name, &crate::bot::CopyOpts::default()))
+        };
+        match made {
+            Ok(done) => {
+                self.refresh_bots();
+                let role = done.home.join("ROLE.md");
+                match editor::load(Some(&role)) {
+                    Ok(buf) => self.open_loaded(buf, Some(role), OpenTarget::Tab, window, cx),
+                    Err(_) => self.focus_active(window, cx),
+                }
+                let mut msg = format!("Bot {src} copied to {name}");
+                if !done.warnings.is_empty() {
+                    let at: Vec<&str> = done.warnings.iter().filter_map(|w| w.split(": ").next()).collect();
+                    msg.push_str(&format!(" (still mentions {src} at {}: edit them)", at.join(", ")));
+                }
+                self.set_notice(msg, cx);
+            }
+            Err(e) => {
+                p.error = Some(e);
+                self.prompt = Some(p);
+            }
+        }
+        cx.notify();
+    }
+
     /// Delete a team: its bot homes and the team file (workdirs untouched). Open panes are left running, as in `delete_bot`.
     fn delete_team(&mut self, name: &str, cx: &mut Context<Self>) {
         self.team_delete_ask = None;
@@ -1934,11 +1971,12 @@ impl Workspace {
         match p.kind {
             PromptKind::NewTeam => return self.commit_new_team(p, window, cx),
             PromptKind::NewBot => return self.commit_new_bot(p, window, cx),
+            PromptKind::CopyBot { .. } => return self.commit_copy_bot(p, window, cx),
             _ => {}
         }
         let path = prompt::resolve_input_path(&p.input.text(), &prompt::default_base());
         match &p.kind {
-            PromptKind::NewTeam | PromptKind::NewBot => {}
+            PromptKind::NewTeam | PromptKind::NewBot | PromptKind::CopyBot { .. } => {}
             PromptKind::Open(target) => {
                 let target = *target;
                 if let Some((path, size)) = path.as_ref().and_then(|f| Some((f.clone(), self.large_size(f)?))) {
@@ -2333,6 +2371,10 @@ impl Workspace {
                 PromptKind::NewBot => (
                     "New bot (standalone; ROLE.md opens after creating)".to_string(),
                     "Enter: 作成  ·  Tab: チームに切替  ·  Esc: 中止".to_string(),
+                ),
+                PromptKind::CopyBot { src } => (
+                    format!("Copy bot {src} (new workdir, no peers; ROLE.md opens after copying)"),
+                    "Enter: コピー  ·  Esc: 中止".to_string(),
                 ),
                 PromptKind::SaveAs { .. } => (
                     format!("Save as (relative paths: {})", prompt::default_base().display()),
@@ -4156,6 +4198,7 @@ impl Workspace {
                 let asking = self.bot_delete_ask.as_deref() == Some(name.as_str());
                 let (tog, ask, yes, no) = (this.clone(), this.clone(), this.clone(), this.clone());
                 let (n_tog, n_ask, n_yes) = (name.clone(), name.clone(), name.clone());
+                let (cp, n_cp) = (this.clone(), name.clone());
                 let small_btn = |id: u64| {
                     div().id(ElementId::Integer(id)).flex_none().size(px(16.)).rounded(px(8.)).flex().items_center().justify_center().hover(|h| h.bg(sel_bg))
                 };
@@ -4210,6 +4253,10 @@ impl Workspace {
                             cx.stop_propagation();
                             tog.update(cx, |t, cx| t.toggle_bot_sessions(&n_tog, cx));
                         }).child(if expanded { "▾" } else { "▸" }))
+                        .child(small_btn(7000 + i as u64).invisible().group_hover("bot", |d| d.visible()).on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                            cx.stop_propagation();
+                            cp.update(cx, |t, cx| t.open_prompt(PromptKind::CopyBot { src: n_cp.clone() }, window, cx));
+                        }).child("⧉"))
                         .child(small_btn(6000 + i as u64).invisible().group_hover("bot", |d| d.visible()).on_mouse_down(MouseButton::Left, move |_, _, cx| {
                             cx.stop_propagation();
                             ask.update(cx, |t, cx| {

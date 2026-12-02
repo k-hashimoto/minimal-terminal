@@ -29,6 +29,7 @@ minimal-terminal bot create [NAME] [--workdir DIR]
 minimal-terminal bot run <name> [--continue | --resume ID]
 minimal-terminal bot list
 minimal-terminal bot sessions <name>
+minimal-terminal bot copy <name> <new-name> [--workdir DIR] [--with-peers] [--no-owner-notes] [--yes]
 minimal-terminal bot delete <name> [--yes]
 ```
 
