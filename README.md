@@ -42,6 +42,8 @@ skill, which lets Claude Code change this app's settings for you. It never overw
 made or edited and never reinstalls one you deleted. Opt out with `ai.claude_skill.install: never`;
 manual control: `minimal-terminal config skill install|uninstall|status`. See `docs/user/claude-skill.md`.
 
+Other bundled skills (e.g. `deep-research-and-synthesis`) are installed only on request: menu "Manage Built-in Skills…" or `minimal-terminal skills list|install|update|uninstall`. See `docs/user/builtin-skills.md`.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).

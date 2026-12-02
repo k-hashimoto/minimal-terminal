@@ -2,6 +2,7 @@ mod agent_icons;
 mod bot;
 mod bot_cleanup;
 mod bot_cli;
+mod builtin_skills;
 mod team;
 mod usage;
 mod bot_sessions;
@@ -61,6 +62,10 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("config") {
         std::process::exit(cli::run(&args[1..]));
+    }
+    // `minimal-terminal skills ...`: built-in Claude Code skills to install on request (src/builtin_skills.rs); never opens a window.
+    if args.first().map(String::as_str) == Some("skills") {
+        std::process::exit(builtin_skills::run(&args[1..]));
     }
     // `minimal-terminal bot ...`: experimental bots (docs/bot-spec.md); never opens a window.
     if args.first().map(String::as_str) == Some("bot") {

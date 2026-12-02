@@ -317,6 +317,24 @@
           ],
           "default": []
         },
+        "manage_builtin_skills": {
+          "description": "Manage Built-in Skills… (global scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": []
+        },
         "show_shortcuts": {
           "description": "Keyboard Shortcuts (global scope).",
           "anyOf": [
