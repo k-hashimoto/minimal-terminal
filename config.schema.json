@@ -1888,6 +1888,14 @@
           "x-apply": "immediate",
           "default": true
         },
+        "mascot": {
+          "description": "Show a small pixel-art cat at the right end of the group-tab bar (only with `ui.group_tabs`; hidden in narrow windows).",
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "x-apply": "immediate"
+        },
         "pane_border": {
           "description": "How the dividers between split panes are drawn. `normal`: the default thin divider. `highlight`: every\ndivider is always drawn as a solid grey line (a little lighter under the pointer).\nA tab with a single pane looks the same in both.",
           "type": [

@@ -140,6 +140,29 @@ const TAB_PLUS_SIZE: f32 = 28.0;
 const TAB_PLUS_FONT_SIZE: f32 = 15.0;
 const TAB_PLUS_GAP: f32 = 4.0;
 
+/// The `ui.mascot` cat: solid rectangles on whole-pixel dots (`mascot::SCALE`), eyes in the background colour.
+fn mascot_element(body: Hsla, eye: Hsla) -> impl IntoElement {
+    use crate::mascot::{runs, HEIGHT, SCALE, WIDTH};
+    gpui_kit::canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            // Snap the origin to a whole pixel so no dot is blurred.
+            let (x0, y0) = (f32::from(bounds.origin.x).round(), f32::from(bounds.origin.y).round());
+            for (ch, color) in [('#', body), ('o', eye)] {
+                for (y, x, n) in runs(ch) {
+                    let origin = gpui_kit::point(px(x0 + x as f32 * SCALE), px(y0 + y as f32 * SCALE));
+                    let size = gpui_kit::size(px(n as f32 * SCALE), px(SCALE));
+                    window.paint_quad(gpui_kit::fill(gpui_kit::Bounds { origin, size }, color));
+                }
+            }
+        },
+    )
+    .flex_none()
+    .mx(px(8.))
+    .w(px(WIDTH as f32 * SCALE))
+    .h(px(HEIGHT as f32 * SCALE))
+}
+
 /// The concave "foot" of the selected tab (Chrome's inverted corner): a `TAB_RADIUS` square whose
 /// quarter-circle cut-out faces away from the tab. `left`: the foot on the tab's left side.
 fn tab_foot(color: Hsla, left: bool) -> impl IntoElement {
@@ -3668,7 +3691,7 @@ impl Workspace {
     }
 
     /// Top row (under the transparent title bar) and the group sidebar.
-    fn render_chrome(&self, tree_rows: Option<Rc<Vec<Row>>>, cx: &mut Context<Self>) -> (impl IntoElement + use<>, Option<AnyElement>) {
+    fn render_chrome(&self, tree_rows: Option<Rc<Vec<Row>>>, window_w: f32, cx: &mut Context<Self>) -> (impl IntoElement + use<>, Option<AnyElement>) {
         let th = &config::get().theme;
         let dark = luminance(th.background) < 0.5;
         let towards = if dark { 0xffffff } else { 0x000000 };
@@ -3679,6 +3702,9 @@ impl Workspace {
         let this = cx.entity();
 
         let group_tabs_el = Self::group_tabs().then(|| self.render_group_tabs(cx));
+        // The mascot yields to the tabs in a narrow window.
+        let mascot_el = (Self::group_tabs() && config::get().ui.mascot && window_w >= crate::mascot::MIN_WINDOW_PX)
+            .then(|| mascot_element(hsla(mix(th.foreground, th.background, 0.35)), hsla(th.background)));
 
         // Sidebar toggle: rounded grey button with a "window with sidebar" icon.
         let toggle = this.clone();
@@ -3720,7 +3746,8 @@ impl Workspace {
             .bg(bg_alpha(th.background))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
             .child(button)
-            .children(group_tabs_el);
+            .children(group_tabs_el)
+            .children(mascot_el);
 
         if !self.sidebar {
             return (top_row, None);
@@ -4581,7 +4608,8 @@ impl Focusable for Workspace {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let window_w = f32::from(window.viewport_size().width);
         let tree_rows = self.tree_showing().then(|| self.tree_rows());
         let group = &self.groups[self.cur];
         let tab = &group.tabs[group.active_tab];
@@ -4737,7 +4765,7 @@ impl Render for Workspace {
             .when(!self.usage_shown.0.is_empty(), |b| b.right(self.usage_element(th)))
             .when(!self.clock_shown.is_empty(), |b| b.right(self.clock_shown.clone()));
 
-        let (top_row, sidebar) = self.render_chrome(tree_rows, cx);
+        let (top_row, sidebar) = self.render_chrome(tree_rows, window_w, cx);
         let modal = self.modal_active();
         let modal_el = self.render_modal(cx);
 

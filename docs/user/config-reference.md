@@ -32,6 +32,7 @@
 | `ui.show_bot_activity` | 真偽値 | `true` | BOTS の行に作業状況を出す。作業中 = 緑の点が脈動、権限確認待ち = 琥珀色の静止点 (bot 名は `theme.attention` 色)、待機中 = 表示なし。複数セッションは一番忙しいものを行に、各セッション行にも個別に出す。OS の「視差効果を減らす」が有効なら静止。この版以前に開いたセッションには出ない (開き直すと有効)。詳細は [bots.md](bots.md) | 即時 |
 | `ui.show_claude_usage` | 真偽値 | `true` | 下バー右側に Claude Code のプラン使用率を `5h 23%  ·  週 41%` で出す (5 時間枠と週枠。日次の値は無い)。データが無い間・窓が期限切れ・`rate_limits` を返さないプランでは非表示。90% 以上は `theme.attention` の色。取得方法は [claude-usage.md](claude-usage.md) | 即時 |
 | `ui.show_clock` | 真偽値 | `true` | 下バー右端に現在時刻 (ローカル時刻の `HH:MM`) を出す。分が変わるたびに更新 | 即時 |
+| `ui.mascot` | 真偽値 | `false` | グループタブ列 (`ui.group_tabs` 有効時) の右端に小さなドット絵のねこを出す。静止画で負荷はなく、ウィンドウが狭い (約 700px 未満) ときはタブを優先して隠れる | 即時 |
 | `ui.pane_border` | `normal` / `highlight` | `normal` | 分割したペインの間の区切り線の描き方。`normal`: 既定の細い線。`highlight`: 区切り線を常に灰色のはっきりした線で描く (ポインタを重ねると少し明るい灰色)。ペインが 1 つのタブはどちらも同じ表示。不正な値は警告して `normal` | 即時 |
 | `ui.show_bots` | 真偽値 | `true` | グループ一覧の下に BOTS セクション (実験的。`~/.minimal-terminal/bots` の bot 一覧) を出す。クリックで `bot run <name>` 相当を新規タブで実行。bot が無い間は出ない。詳細は [bots.md](bots.md) | 即時 |
 | `ui.group_icons` | リスト | claude (`claude` / 引数 `claude-code` / パス `…/claude/versions/…`) と antigravity (`agy` / `antigravity`) の 2 件 | 検出ルール (上から順、最初に一致したものを採用)。`[]` で無効。不正な項目は警告してその項目だけ無視 | 即時 |

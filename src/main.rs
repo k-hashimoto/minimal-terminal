@@ -15,6 +15,7 @@ mod filetree;
 mod gitstatus;
 mod ipc;
 mod keymap;
+mod mascot;
 // Shared with the `mt-edit` binary; its client half is unused here.
 #[allow(dead_code)]
 mod ipc_proto;

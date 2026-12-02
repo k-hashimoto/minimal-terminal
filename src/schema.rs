@@ -173,6 +173,9 @@ pub struct UiSection {
     /// Show the local time as `HH:MM` at the right end of the bottom status bar (updated about once a minute).
     #[schemars(extend("x-apply" = "immediate"))]
     pub show_clock: Option<bool>,
+    /// Show a small pixel-art cat at the right end of the group-tab bar (only with `ui.group_tabs`; hidden in narrow windows).
+    #[schemars(extend("x-apply" = "immediate"))]
+    pub mascot: Option<bool>,
     /// How the dividers between split panes are drawn. `normal`: the default thin divider. `highlight`: every
     /// divider is always drawn as a solid grey line (a little lighter under the pointer).
     /// A tab with a single pane looks the same in both.
@@ -1109,6 +1112,7 @@ ui:
   show_bot_activity: false
   show_claude_usage: false
   show_clock: false
+  mascot: false
   pane_border: highlight
   group_icons:
     - name: claude
@@ -1191,6 +1195,7 @@ startup:
             ("ui: { show_bot_activity: 1 }", "ui.show_bot_activity"),
             ("ui: { show_claude_usage: 1 }", "ui.show_claude_usage"),
             ("ui: { show_clock: 1 }", "ui.show_clock"),
+            ("ui: { mascot: 1 }", "ui.mascot"),
             ("ui: { pane_border: thick }", "ui.pane_border"),
             ("ai: { claude_skill: { install: maybe } }", "ai.claude_skill.install"),
             ("ai: { claude_skill: { install: true } }", "ai.claude_skill.install"),

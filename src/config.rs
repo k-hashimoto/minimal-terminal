@@ -228,6 +228,8 @@ pub struct UiConfig {
     pub show_claude_usage: bool,
     /// Show the local time (HH:MM) in the status bar.
     pub show_clock: bool,
+    /// A small pixel-art cat at the right end of the group-tab bar (needs `group_tabs`).
+    pub mascot: bool,
     /// How the dividers between split panes are drawn.
     pub pane_border: PaneBorder,
     /// Agent detection rules (first match wins); `[]` = no icons.
@@ -328,7 +330,7 @@ const DEFAULT_CONFIG_YAML: &str = DARK_THEME_YAML;
 /// Empty starting point that the embedded YAML is applied onto.
 fn blank() -> Config {
     Config {
-        ui: UiConfig { sidebar_width: 0.0, show_group_icons: false, group_tabs: false, show_bots: false, show_bot_activity: false, show_claude_usage: false, show_clock: false, pane_border: PaneBorder::Normal, group_icons: Vec::new() },
+        ui: UiConfig { sidebar_width: 0.0, show_group_icons: false, group_tabs: false, show_bots: false, show_bot_activity: false, show_claude_usage: false, show_clock: false, mascot: false, pane_border: PaneBorder::Normal, group_icons: Vec::new() },
         session: SessionConfig { restore: true, restore_window: true, resume_claude: true, save_interval_secs: 2 },
         ai: AiConfig { claude_skill_install: crate::claude_skill::InstallMode::Ask },
         filetree: FiletreeConfig { root: None, show_hidden: false, respect_gitignore: true, max_entries: 5000 },
@@ -956,7 +958,7 @@ pub(crate) fn expand_tilde(v: &str) -> PathBuf {
 }
 
 fn read_ui(m: &Mapping, out: &mut UiConfig) {
-    check_keys(m, "ui.", &["sidebar_width", "show_group_icons", "group_tabs", "show_bots", "show_bot_activity", "show_claude_usage", "show_clock", "pane_border", "group_icons"]);
+    check_keys(m, "ui.", &["sidebar_width", "show_group_icons", "group_tabs", "show_bots", "show_bot_activity", "show_claude_usage", "show_clock", "mascot", "pane_border", "group_icons"]);
     if let Some(v) = field::<bool>(m, "ui", "show_group_icons") {
         out.show_group_icons = v;
     }
@@ -974,6 +976,9 @@ fn read_ui(m: &Mapping, out: &mut UiConfig) {
     }
     if let Some(v) = field::<bool>(m, "ui", "show_clock") {
         out.show_clock = v;
+    }
+    if let Some(v) = field::<bool>(m, "ui", "mascot") {
+        out.mascot = v;
     }
     if let Some(v) = field::<String>(m, "ui", "pane_border") {
         match v.as_str() {
@@ -1643,6 +1648,13 @@ mod tests {
         assert!(parse_strict("font: [", "t", Config::default(), None).is_err());
         assert!(parse_strict("- a\n- b", "t", Config::default(), None).is_err());
         assert!(parse_strict("", "t", Config::default(), None).is_ok());
+    }
+
+    #[test]
+    fn mascot_defaults_off_and_parses() {
+        assert!(!Config::default().ui.mascot);
+        assert!(parse("ui:\n  mascot: true\n", "t").ui.mascot);
+        assert!(!parse("ui:\n  mascot: 3\n", "t").ui.mascot);
     }
 
     #[test]

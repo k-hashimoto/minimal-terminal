@@ -591,6 +591,7 @@ pub fn effective_json(cfg: &Config, raw_startup: Option<&Value>) -> Value {
             "show_bot_activity": cfg.ui.show_bot_activity,
             "show_claude_usage": cfg.ui.show_claude_usage,
             "show_clock": cfg.ui.show_clock,
+            "mascot": cfg.ui.mascot,
             "pane_border": cfg.ui.pane_border.name(),
             "group_icons": cfg.ui.group_icons.iter().map(|r| json!({
                 "name": r.name,
