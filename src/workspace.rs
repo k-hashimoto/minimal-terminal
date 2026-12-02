@@ -201,7 +201,7 @@ fn tab_foot(color: Hsla, left: bool) -> impl IntoElement {
 actions!(
     terminal,
     [
-        Quit, ReloadConfig, InstallClaudeSkill, OpenConfig, NewTab, ClosePane, SplitRight, SplitDown, NextTab, PrevTab,
+        Quit, ReloadConfig, InstallClaudeSkill, ManageBuiltinSkills, OpenConfig, NewTab, ClosePane, SplitRight, SplitDown, NextTab, PrevTab,
         NextPane, ToggleSidebar, NewGroup, NextGroup, PrevGroup, NewEditorTab, SplitEditorRight,
         SplitEditorDown, SplitEditorLeft, SplitEditorUp, ToggleFileTree, RevealInTree, PrevPane, ShowShortcuts, HideApp,
         MinimizeWindow, ToggleFullscreen, SelectTab1, SelectTab2, SelectTab3, SelectTab4,
@@ -893,6 +893,20 @@ impl Workspace {
             args.push("--manual".into());
         }
         let pane = cx.new(|cx| TerminalPane::new_program(window, cx, "/bin/sh".into(), args, vec![("MINIMAL_TERMINAL_BIN".into(), exe)]));
+        cx.subscribe_in(&pane, window, |this, p, ev, window, cx| this.on_pane_event(Pane::Term(p.clone()), ev, window, cx)).detach();
+        self.new_tab_with(Pane::Term(pane), window, cx);
+    }
+
+    /// Menu "Manage Built-in Skills…": the checkbox list (skills/builtin-skills.sh) in a new terminal tab. It only
+    /// calls `minimal-terminal skills ...`, which does the copying (builtin_skills.rs).
+    fn manage_builtin_skills(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(env) = crate::builtin_skills::Env::from_process() else { return };
+        let script = match crate::builtin_skills::write_script(&env) {
+            Ok(p) => p,
+            Err(e) => return self.set_notice(format!("Cannot start the skills manager: {e}"), cx),
+        };
+        let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "minimal-terminal".into());
+        let pane = cx.new(|cx| TerminalPane::new_program(window, cx, "/bin/sh".into(), vec![script.display().to_string()], vec![("MINIMAL_TERMINAL_BIN".into(), exe)]));
         cx.subscribe_in(&pane, window, |this, p, ev, window, cx| this.on_pane_event(Pane::Term(p.clone()), ev, window, cx)).detach();
         self.new_tab_with(Pane::Term(pane), window, cx);
     }
@@ -5057,6 +5071,7 @@ impl Render for Workspace {
                 .on_action(cx.listener(|this, _: &NewTab, w, cx| this.new_tab(w, cx)))
                 .on_action(cx.listener(|this, _: &OpenConfig, w, cx| this.open_config(w, cx)))
                 .on_action(cx.listener(|this, _: &InstallClaudeSkill, w, cx| this.run_skill_installer(true, w, cx)))
+                .on_action(cx.listener(|this, _: &ManageBuiltinSkills, w, cx| this.manage_builtin_skills(w, cx)))
                 .on_action(cx.listener(|this, _: &ReloadConfig, w, cx| this.reload_config(w, cx)))
                 .on_action(cx.listener(|this, _: &ClosePane, w, cx| {
                 if let Some(tab) = this.groups[this.cur].tabs.get(this.groups[this.cur].active_tab) {

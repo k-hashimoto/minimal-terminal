@@ -148,7 +148,7 @@ pub fn save_state(env: &Env, st: &State) -> Result<(), String> {
 
 /// FNV-1a 64 over (path, content) of every file, sorted by path. Not cryptographic: it only has to
 /// tell "what the app wrote" from "something else".
-fn hash_files(files: &[(String, Vec<u8>)]) -> String {
+pub(crate) fn hash_files(files: &[(String, Vec<u8>)]) -> String {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     let mut feed = |bytes: &[u8]| {
         for b in bytes {
@@ -174,13 +174,22 @@ pub fn embedded_hash(files: &[(&str, &str)]) -> String {
 /// Hash of what is on disk under `dir`; `None` when it holds anything that is not a plain file or
 /// directory (symlinks...) or cannot be read -- such a directory is never the app's own.
 fn disk_hash(dir: &Path) -> Option<String> {
-    fn walk(base: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) -> Option<()> {
+    disk_hash_skipping(dir, "")
+}
+
+/// `disk_hash` ignoring a file called `skip` directly in `dir` (the mark the builtin skills keep next to
+/// their files, see builtin_skills.rs).
+pub(crate) fn disk_hash_skipping(dir: &Path, skip: &str) -> Option<String> {
+    fn walk(base: &Path, dir: &Path, skip: &str, out: &mut Vec<(String, Vec<u8>)>) -> Option<()> {
         for e in std::fs::read_dir(dir).ok()? {
             let e = e.ok()?;
             let ft = e.file_type().ok()?;
             let p = e.path();
+            if ft.is_file() && dir == base && !skip.is_empty() && e.file_name() == skip {
+                continue;
+            }
             if ft.is_dir() {
-                walk(base, &p, out)?;
+                walk(base, &p, skip, out)?;
             } else if ft.is_file() {
                 let rel = p.strip_prefix(base).ok()?.components().map(|c| c.as_os_str().to_str().map(str::to_string)).collect::<Option<Vec<_>>>()?.join("/");
                 out.push((rel, std::fs::read(&p).ok()?));
@@ -191,7 +200,7 @@ fn disk_hash(dir: &Path) -> Option<String> {
         Some(())
     }
     let mut v = Vec::new();
-    walk(dir, dir, &mut v)?;
+    walk(dir, dir, skip, &mut v)?;
     v.sort();
     Some(hash_files(&v))
 }

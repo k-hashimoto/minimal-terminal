@@ -112,6 +112,7 @@ keybindings:
   open_config: "cmd-,"
   reload_config: "cmd-shift-r"
   install_claude_skill: []            # no default key (menu only): runs the Claude Code skill installer in a new tab
+  manage_builtin_skills: []           # no default key (menu only): pick built-in Claude Code skills to install/update/remove (new tab)
   show_shortcuts: "cmd-shift-/"       # opens the effective shortcut list in an editor pane
   hide_app: "cmd-h"
   minimize_window: "cmd-m"

@@ -85,6 +85,7 @@ defs! {
     "open_config", Global, "Settings…", w::OpenConfig;
     "reload_config", Global, "Reload Config", w::ReloadConfig;
     "install_claude_skill", Global, "Install Claude Code Skill…", w::InstallClaudeSkill;
+    "manage_builtin_skills", Global, "Manage Built-in Skills…", w::ManageBuiltinSkills;
     "show_shortcuts", Global, "Keyboard Shortcuts", w::ShowShortcuts;
     "hide_app", Global, "Hide", w::HideApp;
     "minimize_window", Global, "Minimize", w::MinimizeWindow;
@@ -484,7 +485,7 @@ fn set_menus(cx: &mut App) {
         menus(
             "Terminal",
             &[
-                "open_config", "reload_config", "install_claude_skill", "show_shortcuts", "-", "new_tab", "close_pane", "split_right",
+                "open_config", "reload_config", "install_claude_skill", "manage_builtin_skills", "show_shortcuts", "-", "new_tab", "close_pane", "split_right",
                 "split_down", "next_tab", "prev_tab", "next_pane", "prev_pane", "toggle_minimize_pane", "toggle_maximize_pane", "terminal_copy", "terminal_paste",
                 "terminal_clear", "-", "toggle_sidebar", "toggle_file_tree", "reveal_in_tree", "new_group",
                 "next_group", "prev_group", "-", "hide_app", "minimize_window", "toggle_fullscreen", "quit",

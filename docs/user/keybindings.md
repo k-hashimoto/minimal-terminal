@@ -12,6 +12,7 @@ macOS 前提です (`Cmd` = ⌘、`Ctrl` = ⌃、`Opt` = ⌥)。表のキーは�
 | `Cmd+,` | 設定ファイル (config.yaml) を内蔵エディタで開く (既に開いていればそのタブへ移動。保存すると自動リロード) | `open_config` |
 | `Cmd+Shift+R` | 設定をリロード (キーバインドも再適用) | `reload_config` |
 | (なし) | メニュー「Install Claude Code Skill…」: スキルのインストーラを新しいタブで実行 ([claude-skill.md](claude-skill.md)) | `install_claude_skill` |
+| (なし) | メニュー「Manage Built-in Skills…」: 同梱スキルの一覧 (チェックボックス) を新しいタブで開く ([builtin-skills.md](builtin-skills.md)) | `manage_builtin_skills` |
 | `Cmd+Shift+/` | ショートカット一覧を開く | `show_shortcuts` |
 | `Cmd+H` | アプリを隠す | `hide_app` |
 | `Cmd+M` | ウィンドウを最小化 | `minimize_window` |
