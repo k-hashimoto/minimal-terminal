@@ -4695,6 +4695,7 @@ impl Workspace {
                 .rounded(px(6.))
                 .flex()
                 .items_center()
+                .gap(px(5.))
                 .text_size(px(12.))
                 .whitespace_nowrap()
                 .cursor_pointer()
@@ -4705,8 +4706,12 @@ impl Workspace {
                     cx.stop_propagation();
                     go.update(cx, |this, cx| this.goto_bots(window, cx));
                 })
+                // Robot mark: tells the Bot button from the group tabs at a glance (issue #59).
+                .child(gpui_kit::svg().flex_none().size(px(14.)).text_color(if bot_selected { fg } else { fg_dim }).path("icons/ui/robot.svg"))
                 .child("Bot")
         });
+        // A thin divider between the Bot button and the group tabs.
+        let bot_divider = bot_tab.is_some().then(|| div().flex_none().w(px(1.)).h(px(14.)).mx(px(6.)).bg(hsla(mix(th.background, towards, 0.28))));
         div()
             .id("group-tabs")
             .flex_1()
@@ -4721,6 +4726,7 @@ impl Workspace {
             .gap(px(2.))
             .overflow_x_scroll()
             .children(bot_tab)
+            .children(bot_divider)
             .children(tabs)
             .child(
                 div()
