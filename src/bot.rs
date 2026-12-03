@@ -1261,6 +1261,25 @@ pub fn confirm_waiting(state: Option<Activity>, prompt_on_screen: bool) -> Optio
     }
 }
 
+/// Seconds since the state file was written (`None` when absent / unreadable).
+pub fn state_age(home: &Path, session: &str, now: u64) -> Option<u64> {
+    let text = std::fs::read_to_string(state_file(home, session)).ok()?;
+    let at: u64 = text.split_whitespace().nth(1)?.parse().ok()?;
+    Some(now.saturating_sub(at))
+}
+
+/// A fresh `waiting` is trusted even when the prompt is not found on the screen (the screen check can miss a
+/// prompt layout it does not know); only an old one is dropped, since a No / Esc leaves it behind.
+pub const WAITING_TRUST_SECS: u64 = 120;
+
+/// `confirm_waiting`, but a `waiting` written within `WAITING_TRUST_SECS` stays.
+pub fn confirm_waiting_fresh(state: Option<Activity>, prompt_on_screen: bool, age: Option<u64>) -> Option<Activity> {
+    match (state, age) {
+        (Some(Activity::Waiting), Some(a)) if !prompt_on_screen && a <= WAITING_TRUST_SECS => state,
+        _ => confirm_waiting(state, prompt_on_screen),
+    }
+}
+
 /// One bot's row state from its sessions: any waiting beats any working (it needs the user), else working, else none.
 /// Pass only sessions whose pane is still open: the state of a closed pane (claude killed without a Stop) is ignored.
 pub fn aggregate(sessions: impl IntoIterator<Item = Option<Activity>>) -> Option<Activity> {
@@ -2588,4 +2607,18 @@ mod tests {
         }
     }
 
+}
+
+#[cfg(test)]
+mod waiting_fresh_tests {
+    use super::*;
+
+    #[test]
+    fn fresh_waiting_survives_a_missed_screen_old_one_does_not() {
+        use Activity::Waiting;
+        assert_eq!(confirm_waiting_fresh(Some(Waiting), false, Some(5)), Some(Waiting));
+        assert_eq!(confirm_waiting_fresh(Some(Waiting), false, Some(WAITING_TRUST_SECS + 1)), None);
+        assert_eq!(confirm_waiting_fresh(Some(Waiting), true, Some(9999)), Some(Waiting));
+        assert_eq!(confirm_waiting_fresh(None, false, Some(1)), None);
+    }
 }
