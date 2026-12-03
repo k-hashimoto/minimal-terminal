@@ -1175,13 +1175,24 @@ pub fn peers_intro(name: &str, peers: &[Peer], exe: &Path) -> String {
 }
 
 /// What a bot sees at session start about messages that arrived while it had no open session.
+/// Each listed message is moved to `inbox/delivered/` as it is listed (the list names the new path), so the
+/// next session does not show it again. A message that cannot be moved stays in `pending` and is listed there
+/// (never dropped); one that is already gone (another session took it) is skipped.
 fn unread_section(home: &Path) -> String {
     let files = unread(home);
-    if files.is_empty() {
+    let mut items = Vec::new();
+    for f in files {
+        match mark_delivered(&f) {
+            Ok(to) => items.push(to),
+            Err(_) if !f.exists() => {}
+            Err(_) => items.push(f),
+        }
+    }
+    if items.is_empty() {
         return String::new();
     }
     let mut out = String::from("# 未読メッセージ (他の bot から。読んで対応すること)\n\n");
-    for f in files {
+    for f in items {
         out.push_str(&format!("- @{}\n", f.display()));
     }
     out.push('\n');
@@ -2282,6 +2293,40 @@ mod tests {
     }
 
     #[test]
+    fn unread_section_moves_listed_messages_to_delivered() {
+        let root = tmp("unread-move");
+        let home = root.join("b");
+        std::fs::create_dir_all(&home).unwrap();
+        assert_eq!(unread_section(&home), "");
+        let f1 = write_message(&root, "a", "b", "one", 100).unwrap();
+        let f2 = write_message(&root, "a", "b", "two", 100).unwrap();
+        let body = std::fs::read_to_string(&f1).unwrap();
+        let out = unread_section(&home);
+        let d1 = home.join("inbox/delivered").join(f1.file_name().unwrap());
+        let d2 = home.join("inbox/delivered").join(f2.file_name().unwrap());
+        assert!(out.contains(&format!("@{}", d1.display())) && out.contains(&format!("@{}", d2.display())), "{out}");
+        assert!(!out.contains("inbox/pending"));
+        assert!(unread(&home).is_empty() && !f1.exists() && !f2.exists());
+        assert_eq!(std::fs::read_to_string(&d1).unwrap(), body, "content unchanged");
+        assert_eq!(unread_section(&home), "", "not shown again");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn unread_section_keeps_listing_when_the_move_fails() {
+        let root = tmp("unread-fail");
+        let home = root.join("b");
+        std::fs::create_dir_all(&home).unwrap();
+        let f = write_message(&root, "a", "b", "one", 100).unwrap();
+        // `delivered` exists as a file, so the move cannot succeed.
+        std::fs::write(home.join("inbox/delivered"), "x").unwrap();
+        let out = unread_section(&home);
+        assert!(out.contains(&format!("@{}", f.display())), "{out}");
+        assert!(f.exists(), "stays pending");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn message_lifecycle() {
         let root = tmp("msg");
         std::fs::create_dir_all(root.join("b")).unwrap();
@@ -2292,7 +2337,6 @@ mod tests {
         assert_ne!(f1, f2);
         assert!(std::fs::read_to_string(&f1).unwrap().contains("やって"));
         assert_eq!(unread(&root.join("b")), vec![f1.clone(), f2.clone()]);
-        assert!(context(&root.join("b")).contains("未読") == claude_available());
         let d = mark_delivered(&f1).unwrap();
         assert!(d.starts_with(root.join("b/inbox/delivered")) && d.is_file() && !f1.exists());
         assert_eq!(unread(&root.join("b")), vec![f2]);
