@@ -63,6 +63,26 @@ fn open_without_wait_sends_absolute_path_line_and_pane() {
 }
 
 #[test]
+fn here_is_sent_with_wait_and_line_and_conflicts_with_split() {
+    let d = tmpdir("here");
+    let sock = d.join("ipc-here.sock");
+    let rx = ipc::serve(&sock).unwrap();
+    let gui = std::thread::spawn(move || {
+        let inc = rx.recv_blocking().unwrap();
+        inc.reply.send_blocking(Reply::ack()).unwrap();
+        inc.req
+    });
+    let out = mt_edit(Some(&sock), &d, &["--here", "+7", "a.txt"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let req = gui.join().unwrap();
+    assert!(req.here && req.split.is_none());
+    assert_eq!(req.files[0].line, Some(7));
+    let out = mt_edit(Some(&sock), &d, &["--here", "--split", "right", "a.txt"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
 fn wait_blocks_until_closed_then_exits_zero() {
     let d = tmpdir("wait");
     let sock = d.join("ipc-2.sock");

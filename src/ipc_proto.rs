@@ -67,6 +67,11 @@ pub struct Request {
     /// this request and always splits a new editor (never reuses one). See `SPLIT_DIRS`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub split: Option<String>,
+    /// `open` only: show the (first) file in the calling terminal pane itself instead of a new
+    /// editor pane. The shell keeps running behind the editor; closing the editor brings it back.
+    /// Not combinable with `split`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub here: bool,
 }
 
 /// Values of `Request::split`.
@@ -74,17 +79,17 @@ pub const SPLIT_DIRS: [&str; 4] = ["right", "down", "left", "up"];
 
 impl Request {
     pub fn open(files: Vec<FileSpec>, pane: Option<u64>, wait: bool) -> Self {
-        Request { v: PROTOCOL_VERSION, op: "open".into(), pane, wait, files, cwd: None, command: None, bot: None, session: None, split: None }
+        Request { v: PROTOCOL_VERSION, op: "open".into(), pane, wait, files, cwd: None, command: None, bot: None, session: None, split: None, here: false }
     }
 
     /// Open a new terminal pane (split next to `pane`) in `cwd` running `command` (used by `bot run`).
     pub fn term(cwd: String, command: String, pane: Option<u64>) -> Self {
-        Request { v: PROTOCOL_VERSION, op: "term".into(), pane, wait: false, files: Vec::new(), cwd: Some(cwd), command: Some(command), bot: None, session: None, split: None }
+        Request { v: PROTOCOL_VERSION, op: "term".into(), pane, wait: false, files: Vec::new(), cwd: Some(cwd), command: Some(command), bot: None, session: None, split: None, here: false }
     }
 
     /// Type `line` + Enter into an open session of `bot` (used by `bot send`).
     pub fn send(bot: String, session: Option<String>, line: String) -> Self {
-        Request { v: PROTOCOL_VERSION, op: "send".into(), pane: None, wait: false, files: Vec::new(), cwd: None, command: Some(line), bot: Some(bot), session, split: None }
+        Request { v: PROTOCOL_VERSION, op: "send".into(), pane: None, wait: false, files: Vec::new(), cwd: None, command: Some(line), bot: Some(bot), session, split: None, here: false }
     }
 
     /// One JSON line (with the trailing newline).
@@ -115,6 +120,9 @@ pub fn parse_request(line: &[u8]) -> Result<Request, String> {
     }
     if r.split.as_deref().is_some_and(|s| !SPLIT_DIRS.contains(&s)) {
         return Err("`split` must be one of right|down|left|up".into());
+    }
+    if r.here && r.split.is_some() {
+        return Err("`here` and `split` cannot be combined".into());
     }
     if r.files.is_empty() || r.files.len() > MAX_FILES {
         return Err(format!("`files` must contain 1..={MAX_FILES} entries"));
@@ -323,6 +331,16 @@ mod tests {
             assert_eq!(parse_request(r.to_line().as_bytes()).unwrap().split.as_deref(), Some(d));
         }
         r.split = Some("sideways".into());
+        assert!(parse_request(r.to_line().as_bytes()).is_err());
+    }
+
+    #[test]
+    fn here_roundtrips_and_excludes_split() {
+        let mut r = Request::open(vec![FileSpec { path: "/x".into(), line: None }], Some(3), false);
+        assert!(!r.to_line().contains("here"), "false is not serialized");
+        r.here = true;
+        assert!(parse_request(r.to_line().as_bytes()).unwrap().here);
+        r.split = Some("right".into());
         assert!(parse_request(r.to_line().as_bytes()).is_err());
     }
 
