@@ -130,6 +130,41 @@ const H_MARGIN: usize = 2;
 
 /// Largest first-visible line. Without wrapping the last line may sit at the bottom
 /// edge but not scroll past it; with wrapping rows != lines, so any line may be first.
+/// Shorten `name` to at most `max` chars by dropping the middle, so the start and the extension stay
+/// visible (`very_long…name.rs`). Short names are returned as is.
+fn middle_ellipsis(name: &str, max: usize) -> String {
+    let chars: Vec<char> = name.chars().collect();
+    if chars.len() <= max.max(5) {
+        return name.to_string();
+    }
+    let max = max.max(5);
+    let keep = max - 1;
+    // Keep the extension (and a little before it) in the tail; the head gets the rest.
+    let ext = chars.iter().rposition(|c| *c == '.').map(|i| chars.len() - i).unwrap_or(0);
+    let tail = (keep / 2).max(ext.min(keep.saturating_sub(2))).min(keep - 1);
+    let head = keep - tail;
+    format!("{}…{}", chars[..head].iter().collect::<String>(), chars[chars.len() - tail..].iter().collect::<String>())
+}
+
+/// Tooltip view showing the full path of the file.
+struct PathTip(SharedString);
+
+impl Render for PathTip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let th = &config::get().theme;
+        div()
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(5.))
+            .border_1()
+            .border_color(hsla(crate::config::mix_rgb(th.background, th.foreground, 0.25)))
+            .bg(hsla(crate::config::mix_rgb(th.background, th.foreground, 0.08)))
+            .text_color(hsla(th.foreground))
+            .text_size(px(11.))
+            .child(self.0.clone())
+    }
+}
+
 fn max_top(lines: usize, rows: usize, wrap: bool) -> usize {
     if wrap { lines.saturating_sub(1) } else { lines.saturating_sub(rows) }
 }
@@ -1937,8 +1972,32 @@ impl Render for EditorPane {
                 })
                 .child(if on { "Edit" } else { "Preview" })
         });
-        // The toolbar strip: empty space the buttons are drawn over; the text never enters it.
-        let root = root.child(div().flex_none().w_full().h(px(TOOLBAR_H))).children(banner);
+        // The toolbar strip: the file name (left, after the Preview button for Markdown) and, over it, the
+        // buttons; the text never enters it.
+        let name_x = if self.is_markdown() { 80.0 } else { 12.0 };
+        let max_chars = (((f32::from(self.view.width) - name_x - 12.0) / 6.6).floor().max(8.0)) as usize;
+        let shown = middle_ellipsis(&self.title(), max_chars);
+        let full: SharedString = self.path.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "Untitled".into()).into();
+        let dirty = self.is_dirty();
+        let mut name_fg = fg;
+        name_fg.a = 0.75;
+        let name_el = div()
+            .id("editor-file-name")
+            .absolute()
+            .top_0()
+            .left(px(name_x))
+            .h(px(TOOLBAR_H))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(5.))
+            .text_size(px(11.))
+            .text_color(name_fg)
+            .whitespace_nowrap()
+            .when(dirty, |d| d.child(div().text_color(hsla(th.attention)).child("●")))
+            .child(shown)
+            .tooltip(move |_, cx| cx.new(|_| PathTip(full.clone())).into());
+        let root = root.child(div().flex_none().w_full().h(px(TOOLBAR_H))).child(name_el).children(banner);
         if self.preview {
             let p = self.render_preview(cx);
             root.child(p).children(button)
@@ -1951,6 +2010,15 @@ impl Render for EditorPane {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn middle_ellipsis_keeps_head_and_extension() {
+        assert_eq!(middle_ellipsis("main.rs", 20), "main.rs");
+        let s = middle_ellipsis("a_really_long_file_name_for_testing.rs", 16);
+        assert!(s.chars().count() <= 16, "{s}");
+        assert!(s.ends_with(".rs") && s.starts_with("a_re") && s.contains('…'), "{s}");
+        assert_eq!(middle_ellipsis("日本語のとても長いファイル名.md", 10).chars().count(), 10);
+    }
 
     fn tmpdir(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("mt-editor-test-{}-{name}", std::process::id()));
