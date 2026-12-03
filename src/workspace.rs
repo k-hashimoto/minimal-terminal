@@ -473,6 +473,17 @@ impl Node {
     }
 }
 
+/// `order` := the members of `now`, keeping the existing order and appending new ones (sorted by id so the
+/// result does not depend on hash order). True when it changed.
+fn sync_order<T: Copy + Eq + std::hash::Hash + Ord>(order: &mut Vec<T>, now: &std::collections::HashSet<T>) -> bool {
+    let before = order.clone();
+    order.retain(|x| now.contains(x));
+    let mut fresh: Vec<T> = now.iter().filter(|x| !order.contains(x)).copied().collect();
+    fresh.sort();
+    order.extend(fresh);
+    *order != before
+}
+
 struct TabState {
     /// Fixed title from `startup` (never replaced by the shell's OSC title).
     title: Option<String>,
@@ -676,6 +687,10 @@ pub struct Workspace {
     bot_activity: std::collections::HashMap<(String, String), crate::bot::Activity>,
     /// Terminal panes (of normal groups) whose screen shows a Claude Code permission prompt; refreshed by the poller.
     attention_panes: std::collections::HashSet<EntityId>,
+    /// Panes of bot sessions whose permission prompt is waiting (hook state, confirmed on screen).
+    bot_waiting_panes: std::collections::HashSet<EntityId>,
+    /// Every pane waiting for a permission (normal + bot), oldest first: the sidebar's bottom list (issue #51).
+    waiting_order: Vec<EntityId>,
     /// Last read `claude-usage.json` (raw, expiry applied when shown) and the mtime it came from.
     usage: Option<(crate::usage::Usage, Option<std::time::SystemTime>)>,
     /// What the status bar shows (`usage.visible(now)`): (label, percent) items and whether any is high.
@@ -745,6 +760,8 @@ impl Workspace {
             team_delete_ask: None,
             bot_activity: Default::default(),
             attention_panes: Default::default(),
+            bot_waiting_panes: Default::default(),
+            waiting_order: Vec::new(),
             usage: None,
             usage_shown: Default::default(),
             clock_shown: String::new(),
@@ -2613,6 +2630,9 @@ impl Workspace {
         if self.refresh_attention(cx) {
             cx.notify();
         }
+        if self.sync_waiting_order() {
+            cx.notify();
+        }
         if self.refresh_usage() {
             cx.notify();
         }
@@ -2702,6 +2722,7 @@ impl Workspace {
     /// app launched, so a closed pane's leftover `working` is never looked at). True when something changed.
     fn refresh_bot_activity(&mut self, cx: &App) -> bool {
         let mut now_map = std::collections::HashMap::new();
+        let mut waiting_ids = std::collections::HashSet::new();
         if config::get().ui.show_bots && config::get().ui.show_bot_activity {
             if let Some(root) = crate::bot::default_root() {
                 let panes = self.all_panes();
@@ -2719,17 +2740,50 @@ impl Workspace {
                             a = crate::bot::confirm_waiting(a, on_screen);
                         }
                         if let Some(a) = a {
+                            if a == crate::bot::Activity::Waiting {
+                                waiting_ids.insert(id);
+                            }
                             now_map.insert((name.clone(), session), a);
                         }
                     }
                 }
             }
         }
+        self.bot_waiting_panes = waiting_ids;
         if now_map == self.bot_activity {
             return false;
         }
         self.bot_activity = now_map;
         true
+    }
+
+    /// Keep `waiting_order` = the panes waiting now, in the order they started waiting (new ones last).
+    /// True when the list changed.
+    fn sync_waiting_order(&mut self) -> bool {
+        let now: std::collections::HashSet<EntityId> = self.attention_panes.union(&self.bot_waiting_panes).copied().collect();
+        sync_order(&mut self.waiting_order, &now)
+    }
+
+    /// Label of a waiting pane for the sidebar list: `bot · session` for a bot pane, else `group · tab`.
+    fn waiting_label(&self, id: EntityId, cx: &App) -> String {
+        for g in &self.groups {
+            for t in &g.tabs {
+                let mut leaves = Vec::new();
+                t.root.leaves(&mut leaves);
+                let Some(pane) = leaves.into_iter().find(|l| l.id() == id) else { continue };
+                if let Some(bot) = &g.bot {
+                    let live: Vec<EntityId> = self.all_panes().iter().map(|p| p.id()).collect();
+                    let session = self.bot_panes.open(bot, |i| live.contains(&i)).into_iter().find(|(_, i)| *i == id).map(|(n, _)| n);
+                    return match session {
+                        Some(n) => format!("{bot} · {n}"),
+                        None => bot.clone(),
+                    };
+                }
+                let tab = t.title.clone().filter(|x| !x.is_empty()).unwrap_or_else(|| pane.bar_title(cx));
+                return format!("{} · {tab}", g.name);
+            }
+        }
+        "Claude Code".into()
     }
 
     fn current_teams_stamp() -> Vec<(String, Option<std::time::SystemTime>)> {
@@ -4393,6 +4447,34 @@ impl Workspace {
             });
             div().flex().flex_col().gap(px(2.)).child(head).children(rows)
         });
+        // Panes waiting for a permission, oldest first (nothing when none: no room is taken).
+        let waiting_rows: Vec<AnyElement> = self
+            .waiting_order
+            .iter()
+            .enumerate()
+            .map(|(i, id)| {
+                let (id, t) = (*id, this.clone());
+                div()
+                    .id(ElementId::Name(format!("waiting-{i}").into()))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.))
+                    .h(px(26.))
+                    .px(px(8.))
+                    .rounded(px(5.))
+                    .text_size(px(12.))
+                    .text_color(fg)
+                    .hover(|h| h.bg(hover))
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        t.update(cx, |t, cx| t.activate_pane(id, window, cx));
+                    })
+                    .child(div().flex_none().size(px(6.)).rounded(px(3.)).bg(attn))
+                    .child(div().flex_1().min_w(px(0.)).truncate().child(self.waiting_label(id, cx)))
+                    .into_any_element()
+            })
+            .collect();
         let sidebar = div()
             .id("sidebar")
             .flex_none()
@@ -4442,6 +4524,20 @@ impl Workspace {
             })
             .children(bots_el)
             .children(files_el)
+            .when(!waiting_rows.is_empty(), |d| {
+                d.child(
+                    div()
+                        .mt_auto()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .pt(px(6.))
+                        .border_t_1()
+                        .border_color(edge)
+                        .child(div().h(px(20.)).px(px(8.)).text_size(px(11.)).text_color(attn).child("承認待ち"))
+                        .children(waiting_rows),
+                )
+            })
             .child(
                 // Drag handle on the right edge.
                 div()
@@ -5389,4 +5485,25 @@ fn local_hhmm() -> String {
         tm
     };
     format!("{:02}:{:02}", t.tm_hour, t.tm_min)
+}
+
+#[cfg(test)]
+mod waiting_tests {
+    use super::sync_order;
+    use std::collections::HashSet;
+
+    #[test]
+    fn waiting_list_is_oldest_first_and_drops_resolved() {
+        let mut order: Vec<u32> = Vec::new();
+        let set = |v: &[u32]| v.iter().copied().collect::<HashSet<u32>>();
+        assert!(!sync_order(&mut order, &set(&[])), "nothing waiting: no change");
+        assert!(sync_order(&mut order, &set(&[7])));
+        assert!(sync_order(&mut order, &set(&[7, 3])));
+        assert_eq!(order, [7, 3], "7 waited first even though 3 sorts lower");
+        assert!(!sync_order(&mut order, &set(&[3, 7])));
+        assert!(sync_order(&mut order, &set(&[3])), "answered: removed");
+        assert_eq!(order, [3]);
+        assert!(sync_order(&mut order, &set(&[])));
+        assert!(order.is_empty());
+    }
 }
