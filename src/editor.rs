@@ -120,6 +120,10 @@ enum Axis {
 
 /// Scrollbar thickness (px) and the shortest thumb.
 const SB_W: f32 = 8.0;
+/// Height of the toolbar strip at the top of the pane: the Preview / Edit button (left) and the workspace's pane
+/// buttons (fold / maximize, right, drawn over the pane) live here, so the text starts below them (issue #57).
+/// Everything that positions the text (rows, scrollbar tracks, mouse hit-testing, IME) goes through `banner_h`.
+const TOOLBAR_H: f32 = 28.0;
 const SB_MIN: f32 = 24.0;
 /// Columns of empty space allowed after the longest line.
 const H_MARGIN: usize = 2;
@@ -298,9 +302,10 @@ impl EditorPane {
         div()
             .id("md-preview")
             .absolute()
-            .top_0()
+            .top(px(TOOLBAR_H))
             .left_0()
-            .size_full()
+            .right_0()
+            .bottom_0()
             .overflow_y_scroll()
             .track_scroll(&self.preview_scroll)
             .child(div().w_full().max_w(px(860.0)).mx_auto().px(px(28.0)).py(px(20.0)).child(body))
@@ -637,9 +642,9 @@ impl EditorPane {
         if self.search.open { self.bar_row_h() * if self.search.show_replace { 2.0 } else { 1.0 } } else { px(0.0) }
     }
 
-    /// Height of the file-on-disk bar at the top (0 when none).
+    /// Height above the first text row: the toolbar strip plus the file-on-disk bar (when shown).
     fn banner_h(&self) -> Pixels {
-        if self.banner.is_some() { self.bar_row_h() } else { px(0.0) }
+        px(TOOLBAR_H) + if self.banner.is_some() { self.bar_row_h() } else { px(0.0) }
     }
 
     /// Height available to the text rows.
@@ -1914,7 +1919,7 @@ impl Render for EditorPane {
             div()
                 .id("md-preview-toggle")
                 .absolute()
-                .top(px(6.0))
+                .top(px((TOOLBAR_H - 22.0) / 2.0))
                 .left(px(8.0))
                 .px(px(8.0))
                 .h(px(22.0))
@@ -1932,7 +1937,8 @@ impl Render for EditorPane {
                 })
                 .child(if on { "Edit" } else { "Preview" })
         });
-        let root = root.children(banner);
+        // The toolbar strip: empty space the buttons are drawn over; the text never enters it.
+        let root = root.child(div().flex_none().w_full().h(px(TOOLBAR_H))).children(banner);
         if self.preview {
             let p = self.render_preview(cx);
             root.child(p).children(button)
