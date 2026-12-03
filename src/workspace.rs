@@ -523,6 +523,33 @@ struct Group {
     /// `Some(name)`: this group holds the panes of bot `name` (started from the sidebar). It is not
     /// listed under GROUPS, skipped by group cycling, and not saved in the session.
     bot: Option<String>,
+    /// Identity that survives renames, reordering and deletions of other groups (keys `side`).
+    uid: u64,
+    /// Sidebar fold state this group had when it was last left (`None` = never left: defaults).
+    side: Option<session::SideState>,
+}
+
+/// Whose sidebar fold state the live fields (`bots_open`, `tree_open`, ...) currently hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SideOwner {
+    Group(u64),
+    /// The title bar's Bot button: every bot group shares one state.
+    Bots,
+}
+
+/// The fold state to load when entering a tab: its saved one, else the defaults, except on the very first frame
+/// (`had_prev` false) where the state the session restored stays.
+fn side_to_apply(had_prev: bool, saved: Option<session::SideState>) -> Option<session::SideState> {
+    match (had_prev, saved) {
+        (_, Some(s)) => Some(s),
+        (true, None) => Some(session::SideState::default()),
+        (false, None) => None,
+    }
+}
+
+fn next_group_uid() -> u64 {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// What is being closed; unsaved editors inside it are confirmed first.
@@ -684,6 +711,10 @@ pub struct Workspace {
     /// (name, workdir, icon file)
     bots: Vec<(String, String, Option<String>)>,
     bots_open: bool,
+    /// Whose fold state the live fields hold (see `sync_side`); `None` until the first frame.
+    side_owner: Option<SideOwner>,
+    /// Fold state of the Bot button (saved with the session).
+    bot_side: Option<session::SideState>,
     /// The sidebar's FILE TREE section is unfolded (memory only, like `bots_open`).
     tree_open: bool,
     /// Teams defined in `teams/*.yaml` (re-read with the bots); folded teams are in `teams_folded` (memory only, like `bots_open`).
@@ -747,6 +778,8 @@ impl Workspace {
                 tabs: Vec::new(),
                 active_tab: 0,
                 bot: None,
+                uid: next_group_uid(),
+                side: None,
             }],
             cur: 0,
             group_seq: 1,
@@ -774,6 +807,8 @@ impl Workspace {
             sidebar_mode: session::SidebarMode::Groups,
             bots: Vec::new(),
             bots_open: true,
+            side_owner: None,
+            bot_side: None,
             tree_open: true,
             teams: Vec::new(),
             teams_folded: Default::default(),
@@ -1131,6 +1166,7 @@ impl Workspace {
     fn snapshot(&self, window: &Window, cx: &App) -> session::Session {
         // Bot groups are not saved (their panes are rebuilt by `bot run`); `active_group` counts only saved ones.
         let active_group = self.groups[..self.cur].iter().filter(|g| g.bot.is_none()).count();
+        let live_side = self.live_side();
         let groups = self
             .groups
             .iter()
@@ -1138,6 +1174,7 @@ impl Workspace {
             .map(|g| session::Group {
                 name: g.name.clone(),
                 active_tab: g.active_tab,
+                side: if self.side_owner == Some(SideOwner::Group(g.uid)) { Some(live_side.clone()) } else { g.side.clone() },
                 tabs: g
                     .tabs
                     .iter()
@@ -1161,6 +1198,7 @@ impl Workspace {
             sidebar_width: self.sidebar_width,
             window: config::get().session.restore_window.then(|| Self::window_state(window)),
             filetree_expanded: self.tree.expanded_paths(),
+            bot_side: if self.side_owner == Some(SideOwner::Bots) { Some(live_side) } else { self.bot_side.clone() },
             groups,
         }
     }
@@ -1296,7 +1334,7 @@ impl Workspace {
                 let active = panes.get(t.active_pane).or(panes.first()).cloned().expect("a tab has a pane");
                 tabs.push(TabState { title: t.title.clone(), root, active });
             }
-            self.groups.push(Group { name: g.name.clone(), tabs, active_tab: g.active_tab, bot: None });
+            self.groups.push(Group { name: g.name.clone(), tabs, active_tab: g.active_tab, bot: None, uid: next_group_uid(), side: g.side.clone() });
         }
         self.group_seq = self.groups.len();
         self.cur = s.active_group.min(self.groups.len() - 1);
@@ -1304,6 +1342,7 @@ impl Workspace {
         self.sidebar = s.sidebar_open.unwrap_or(false);
         self.sidebar_width = s.sidebar_width;
         self.tree.set_expanded(s.filetree_expanded.clone());
+        self.bot_side = s.bot_side.clone();
         self.tree_rows = None;
         if !missing.is_empty() {
             for m in &missing {
@@ -1397,6 +1436,8 @@ impl Workspace {
                 tabs,
                 active_tab: g.active_tab,
                 bot: None,
+                uid: next_group_uid(),
+                side: None,
             });
         }
         self.group_seq = self.groups.len();
@@ -2980,6 +3021,71 @@ impl Workspace {
         }
     }
 
+    /// The sidebar's fold state as it is now.
+    fn live_side(&self) -> session::SideState {
+        let sorted = |s: &std::collections::HashSet<String>| {
+            let mut v: Vec<String> = s.iter().cloned().collect();
+            v.sort();
+            v
+        };
+        let mut tree_expanded = self.tree.expanded_paths();
+        tree_expanded.sort();
+        session::SideState {
+            bots_open: self.bots_open,
+            tree_open: self.tree_open,
+            teams_folded: sorted(&self.teams_folded),
+            bot_sessions_open: sorted(&self.bot_sessions_open),
+            tree_expanded,
+        }
+    }
+
+    fn apply_side(&mut self, s: &session::SideState) {
+        self.bots_open = s.bots_open;
+        self.tree_open = s.tree_open;
+        self.teams_folded = s.teams_folded.iter().cloned().collect();
+        self.bot_sessions_open = s.bot_sessions_open.iter().cloned().collect();
+        for name in s.bot_sessions_open.clone() {
+            self.load_bot_sessions(&name);
+        }
+        self.tree.set_expanded(s.tree_expanded.clone());
+        self.tree_rows = None;
+    }
+
+    /// Whose fold state the sidebar should show: the Bot button's for a bot group, else the current group's.
+    fn side_key(&self) -> SideOwner {
+        let g = self.group();
+        if g.bot.is_some() { SideOwner::Bots } else { SideOwner::Group(g.uid) }
+    }
+
+    /// When the current tab changed, store the live fold state in the tab left and load the one entered (a tab
+    /// never left before starts from the defaults; the very first one keeps what the session restored).
+    /// Runs at the start of every frame, before the sidebar is built, so a switch never shows the old state.
+    /// A group that was deleted in between simply loses its state; a renamed one keeps it (the key is `uid`).
+    fn sync_side(&mut self) {
+        let key = self.side_key();
+        if self.side_owner == Some(key) {
+            return;
+        }
+        let prev = self.side_owner.replace(key);
+        let live = self.live_side();
+        match prev {
+            Some(SideOwner::Bots) => self.bot_side = Some(live),
+            Some(SideOwner::Group(uid)) => {
+                if let Some(g) = self.groups.iter_mut().find(|g| g.uid == uid) {
+                    g.side = Some(live);
+                }
+            }
+            None => {}
+        }
+        let incoming = match key {
+            SideOwner::Bots => self.bot_side.clone(),
+            SideOwner::Group(uid) => self.groups.iter().find(|g| g.uid == uid).and_then(|g| g.side.clone()),
+        };
+        if let Some(s) = side_to_apply(prev.is_some(), incoming) {
+            self.apply_side(&s);
+        }
+    }
+
     fn activate_pane(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
         self.reveal_pane(id);
         self.focus_active(window, cx);
@@ -3097,7 +3203,7 @@ impl Workspace {
         let gi = match self.groups.iter().position(|g| g.bot.as_deref() == Some(name)) {
             Some(gi) => gi,
             None => {
-                self.groups.push(Group { name: name.to_string(), tabs: Vec::new(), active_tab: 0, bot: Some(name.to_string()) });
+                self.groups.push(Group { name: name.to_string(), tabs: Vec::new(), active_tab: 0, bot: Some(name.to_string()), uid: next_group_uid(), side: None });
                 self.groups.len() - 1
             }
         };
@@ -3912,6 +4018,8 @@ impl Workspace {
             }],
             active_tab: 0,
             bot: None,
+            uid: next_group_uid(),
+            side: None,
         });
         self.cur = self.groups.len() - 1;
         self.focus_active(window, cx);
@@ -5113,6 +5221,7 @@ impl Focusable for Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let window_w = f32::from(window.viewport_size().width);
+        self.sync_side();
         self.note_focused_session();
         let tree_rows = self.tree_showing().then(|| self.tree_rows());
         let group = &self.groups[self.cur];
@@ -5671,5 +5780,20 @@ mod waiting_tests {
         assert_eq!(order, [3]);
         assert!(sync_order(&mut order, &set(&[])));
         assert!(order.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod side_tests {
+    use super::side_to_apply;
+    use crate::session::SideState;
+
+    #[test]
+    fn a_tab_loads_its_saved_state_else_defaults_but_the_first_frame_keeps_the_restored_one() {
+        let saved = SideState { bots_open: false, tree_open: false, tree_expanded: vec!["/a".into()], ..Default::default() };
+        assert_eq!(side_to_apply(true, Some(saved.clone())), Some(saved.clone()));
+        assert_eq!(side_to_apply(false, Some(saved.clone())), Some(saved));
+        assert_eq!(side_to_apply(true, None), Some(SideState::default()), "a tab never visited starts from the defaults");
+        assert_eq!(side_to_apply(false, None), None, "first frame: nothing to load, the restored state stays");
     }
 }
