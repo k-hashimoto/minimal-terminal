@@ -1536,6 +1536,27 @@ impl<T: Copy + PartialEq> PaneTracker<T> {
         Some(e.1)
     }
 
+    /// The pane `id` was focused: if it runs a bot session, that session becomes the most recent of its bot.
+    /// Returns whether the order changed.
+    pub fn touch(&mut self, id: T) -> bool {
+        for v in self.panes.values_mut() {
+            if let Some(i) = v.iter().position(|(_, p)| *p == id) {
+                if i + 1 == v.len() {
+                    return false;
+                }
+                let e = v.remove(i);
+                v.push(e);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The most recently used open session (name and pane) without changing the order.
+    pub fn peek_latest(&self, bot: &str, alive: impl Fn(T) -> bool) -> Option<(String, T)> {
+        self.open(bot, alive).pop()
+    }
+
     /// The most recently used open pane (closed ones dropped), which becomes the most recent.
     pub fn latest(&mut self, bot: &str, alive: impl Fn(T) -> bool) -> Option<T> {
         let name = self.open_names(bot, &alive).pop()?;
@@ -2324,6 +2345,26 @@ mod tests {
         assert!(out.contains(&format!("@{}", f.display())), "{out}");
         assert!(f.exists(), "stays pending");
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn focusing_a_pane_makes_its_session_the_most_recent() {
+        let mut t = PaneTracker::<u32>::default();
+        t.add("b", "b-01", 1);
+        t.add("b", "b-02", 2);
+        t.add("c", "c-01", 3);
+        let all = |_| true;
+        assert_eq!(t.peek_latest("b", all), Some(("b-02".into(), 2)));
+        assert!(t.touch(1), "tab of b-01 focused");
+        assert_eq!(t.peek_latest("b", all), Some(("b-01".into(), 1)));
+        assert_eq!(t.peek_latest("b", all), Some(("b-01".into(), 1)), "peeking does not reorder");
+        assert!(!t.touch(1), "already the most recent");
+        assert!(!t.touch(99), "not a bot pane");
+        assert_eq!(t.open_names("b", all), vec!["b-02", "b-01"]);
+        assert_eq!(t.peek_latest("c", all), Some(("c-01".into(), 3)), "other bots are untouched");
+        // A focused pane that has closed is skipped.
+        assert_eq!(t.peek_latest("b", |id| id != 1), Some(("b-02".into(), 2)));
+        assert_eq!(t.peek_latest("none", all), None);
     }
 
     #[test]

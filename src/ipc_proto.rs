@@ -188,9 +188,15 @@ pub struct Reply {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event: Option<String>,
+    /// `send` only: the claude session the message was typed into.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 impl Reply {
+    pub fn delivered(session: impl Into<String>) -> Self {
+        Reply { ok: Some(true), session: Some(session.into()), ..Default::default() }
+    }
     pub fn ack() -> Self {
         Reply { ok: Some(true), ..Default::default() }
     }
@@ -255,6 +261,11 @@ pub enum ClientError {
 
 /// Send `req` to the socket and wait for the outcome (for `wait`, until closed).
 pub fn send_request(sock: &Path, req: &Request) -> Result<(), ClientError> {
+    send_request_reply(sock, req).map(|_| ())
+}
+
+/// Like `send_request`, returning the server's first (acknowledging) reply.
+pub fn send_request_reply(sock: &Path, req: &Request) -> Result<Reply, ClientError> {
     let mut s = UnixStream::connect(sock)
         .map_err(|e| ClientError::Connect(format!("cannot connect to {}: {e}", sock.display())))?;
     s.write_all(req.to_line().as_bytes())
@@ -262,18 +273,18 @@ pub fn send_request(sock: &Path, req: &Request) -> Result<(), ClientError> {
     let _ = s.set_read_timeout(Some(Duration::from_secs(15)));
     let mut r = BufReader::new(s.try_clone().map_err(|e| ClientError::Connect(e.to_string()))?);
     let first = read_reply(&mut r, 15)?;
-    match (first.ok, first.error) {
+    match (first.ok, &first.error) {
         (Some(true), _) => {}
-        (_, e) => return Err(ClientError::Rejected(e.unwrap_or_else(|| "request rejected".into()))),
+        (_, e) => return Err(ClientError::Rejected(e.clone().unwrap_or_else(|| "request rejected".into()))),
     }
     if !req.wait {
-        return Ok(());
+        return Ok(first);
     }
     let _ = s.set_read_timeout(None);
     loop {
         let m = read_reply(&mut r, 0)?;
         if m.event.as_deref() == Some("closed") {
-            return Ok(());
+            return Ok(first);
         }
         if m.ok == Some(false) {
             return Err(ClientError::Rejected(m.error.unwrap_or_default()));

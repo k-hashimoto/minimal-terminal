@@ -2970,6 +2970,16 @@ impl Workspace {
         }
     }
 
+    /// The pane shown in the current tab was focused last: when it runs a bot session, that session is the
+    /// bot's most recent one (where `bot send` delivers by default).
+    fn note_focused_session(&mut self) {
+        let g = self.group();
+        if let Some(t) = g.tabs.get(g.active_tab) {
+            let id = t.active.id();
+            self.bot_panes.touch(id);
+        }
+    }
+
     fn activate_pane(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
         self.reveal_pane(id);
         self.focus_active(window, cx);
@@ -3110,11 +3120,16 @@ impl Workspace {
             let _ = reply.try_send(Reply::err("bot and command are required"));
             return;
         };
+        self.note_focused_session();
         let live: Vec<EntityId> = self.all_panes().iter().map(|p| p.id()).collect();
         let alive = |id| live.contains(&id);
-        let id = match req.session.as_deref() {
-            Some(s) => self.bot_panes.activate(bot, s, alive),
-            None => self.bot_panes.latest(bot, alive),
+        // Default target: the session focused last (not reordered by sending, so a run of messages stays put).
+        let (id, session) = match req.session.as_deref() {
+            Some(s) => (self.bot_panes.activate(bot, s, alive), Some(s.to_string())),
+            None => match self.bot_panes.peek_latest(bot, alive) {
+                Some((n, id)) => (Some(id), Some(n)),
+                None => (None, None),
+            },
         };
         let term = id.and_then(|id| {
             self.all_panes().into_iter().find_map(|p| match p {
@@ -3125,7 +3140,10 @@ impl Workspace {
         match term {
             Some(t) => {
                 t.read(cx).send_line(line);
-                let _ = reply.try_send(Reply::ack());
+                let _ = reply.try_send(match session {
+                    Some(s) => Reply::delivered(s),
+                    None => Reply::ack(),
+                });
             }
             None => {
                 let what = req.session.as_deref().map(|s| format!("session {s}")).unwrap_or_else(|| "an open session".into());
@@ -5095,6 +5113,7 @@ impl Focusable for Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let window_w = f32::from(window.viewport_size().width);
+        self.note_focused_session();
         let tree_rows = self.tree_showing().then(|| self.tree_rows());
         let group = &self.groups[self.cur];
         let tab = &group.tabs[group.active_tab];

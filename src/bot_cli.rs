@@ -5,7 +5,7 @@ use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
 use crate::bot;
-use crate::ipc_proto::{send_request, FileSpec, Request, ENV_IPC, ENV_PANE};
+use crate::ipc_proto::{send_request, send_request_reply, FileSpec, Request, ENV_IPC, ENV_PANE};
 
 const USAGE: &str = "\
 usage: minimal-terminal bot <command>
@@ -461,15 +461,17 @@ fn send_cmd(root: &Path, args: &[String]) -> Result<(), String> {
     let delivered = bot::mark_delivered(&pending)?;
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("minimal-terminal"));
     let line = bot::mention_line(&delivered, from, &peer.bot, &exe);
-    match send(&Request::send(peer.bot.clone(), peer.session.clone(), line)) {
-        Ok(()) => {
+    let sent = app().and_then(|(sock, _)| send_request_reply(&sock, &Request::send(peer.bot.clone(), peer.session.clone(), line)).map_err(|e| format!("{e:?}")));
+    match sent {
+        Ok(reply) => {
             // Let the receiver reply: register the sender as its peer (no-op if already there).
             match bot::ensure_reply_peer(root, &peer.bot, from) {
                 Ok(true) => println!("registered `{from}` as a peer of `{}` so it can reply", peer.bot),
                 Ok(false) => {}
                 Err(e) => println!("warning: could not register `{from}` as a peer of `{}` ({e}); it must run `bot peers add {} {from}` to reply", peer.bot, peer.bot),
             }
-            println!("sent to {} ({})", peer.bot, delivered.display());
+            let target = reply.session.map(|s| format!(" session {s}")).unwrap_or_default();
+            println!("sent to {}{target} ({})", peer.bot, delivered.display());
             Ok(())
         }
         Err(e) => {
