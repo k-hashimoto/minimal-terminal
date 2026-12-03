@@ -174,7 +174,7 @@ pub struct UiSection {
     #[schemars(extend("x-apply" = "immediate"))]
     pub show_clock: Option<bool>,
     /// Show a small pixel-art cat at the right end of the group-tab bar (only with `ui.group_tabs`; hidden in narrow windows).
-    #[schemars(extend("x-apply" = "immediate"))]
+    #[schemars(extend("x-apply" = "immediate", "default" = false))]
     pub mascot: Option<bool>,
     /// How the dividers between split panes are drawn. `normal`: the default thin divider. `highlight`: every
     /// divider is always drawn as a solid grey line (a little lighter under the pointer).
@@ -347,6 +347,7 @@ pub struct SessionSection {
     pub restore_window: Option<bool>,
     /// true: terminal panes that were running Claude Code when the app quit are restored with
     /// `claude --resume <session id>` typed in (needs `restore`). false: plain shells.
+    #[schemars(extend("default" = true))]
     pub resume_claude: Option<bool>,
     /// While the state changes it is written at most this often, in seconds (1-3600).
     #[schemars(extend("minimum" = 1, "maximum" = 3600))]
@@ -400,9 +401,10 @@ pub struct BackgroundImageSection {
     #[schemars(extend("pattern" = "\\S"))]
     pub path: Option<String>,
     /// How the image is fitted to the window.
+    #[schemars(extend("default" = "cover"))]
     pub fit: Option<ImageFit>,
     /// Image opacity, 0.0-1.0.
-    #[schemars(extend("minimum" = 0, "maximum" = 1))]
+    #[schemars(extend("minimum" = 0, "maximum" = 1, "default" = 1.0))]
     pub opacity: Option<f32>,
 }
 
@@ -1054,6 +1056,17 @@ mod tests {
         format!("{}\n{}{}", &doc[..a], markdown_table(), &doc[b..])
     }
 
+    /// A wholly generated file: header + table.
+    fn generated_reference(kind: &str) -> String {
+        let (title, intro, table) = match kind {
+            "config-keys" => ("config.yaml items", "Every setting of config.yaml (and theme files): type, allowed values, built-in default, when a change applies.", markdown_table()),
+            _ => ("Keybindings", "Every action with its scope and default keys (override in `keybindings:`).", crate::keymap::markdown_table()),
+        };
+        format!(
+            "<!-- GENERATED FILE: do not edit. Regenerate with `UPDATE_GENERATED=1 cargo test generated_files_are_current` (docs/contributing.md). -->\n# {title} (generated)\n\n{intro}\n\n{table}"
+        )
+    }
+
     #[test]
     fn generated_files_are_current() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -1062,9 +1075,14 @@ mod tests {
         let schema_now = schema_text();
         let doc = std::fs::read_to_string(&doc_path).expect("docs/ai-config.md");
         let doc_now = with_table(&doc);
+        let refs = [("docs/generated/config-keys.md", generated_reference("config-keys")), ("docs/generated/keybindings.md", generated_reference("keybindings"))];
         if update_mode() {
             std::fs::write(&schema_path, &schema_now).unwrap();
             std::fs::write(&doc_path, &doc_now).unwrap();
+            std::fs::create_dir_all(root.join("docs/generated")).unwrap();
+            for (p, text) in &refs {
+                std::fs::write(root.join(p), text).unwrap();
+            }
             return;
         }
         let schema_file = std::fs::read_to_string(&schema_path).unwrap_or_default();
@@ -1076,6 +1094,19 @@ mod tests {
             doc == doc_now,
             "the item table in docs/ai-config.md is stale: run `UPDATE_GENERATED=1 cargo test generated_files_are_current` and commit it"
         );
+        for (p, text) in &refs {
+            let file = std::fs::read_to_string(root.join(p)).unwrap_or_default();
+            assert!(&file == text, "{p} is stale: run `UPDATE_GENERATED=1 cargo test generated_files_are_current` and commit it");
+        }
+    }
+
+    #[test]
+    fn items_without_a_schema_default_in_dark_yaml_still_show_the_loader_default() {
+        let get = |path: &str| keys().into_iter().find(|k| k.path == path).and_then(|k| k.default);
+        assert_eq!(get("ui.mascot"), Some(serde_json::json!(false)));
+        assert_eq!(get("session.resume_claude"), Some(serde_json::json!(true)));
+        assert_eq!(get("window.background_image.fit"), Some(serde_json::json!("cover")));
+        assert_eq!(get("window.background_image.opacity"), Some(serde_json::json!(1.0)));
     }
 
     #[test]
