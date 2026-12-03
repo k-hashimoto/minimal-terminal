@@ -43,7 +43,53 @@ pub struct Session {
     /// Expanded directories of the file tree (absolute paths).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub filetree_expanded: Vec<PathBuf>,
+    /// Sidebar fold state of the title bar's Bot button (all bot groups share it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_side: Option<SideState>,
     pub groups: Vec<Group>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// Which sidebar items are unfolded, kept per group tab (and once for the Bot button), so switching
+/// tabs brings back that tab's own layout of the sidebar. Only fold state: visibility and width are global.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SideState {
+    /// BOTS section unfolded.
+    #[serde(default = "yes")]
+    pub bots_open: bool,
+    /// FILE TREE section unfolded.
+    #[serde(default = "yes")]
+    pub tree_open: bool,
+    /// Teams folded in the BOTS section.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub teams_folded: Vec<String>,
+    /// Bots whose session list is unfolded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bot_sessions_open: Vec<String>,
+    /// Expanded directories of the file tree (absolute paths).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tree_expanded: Vec<PathBuf>,
+}
+
+impl Default for SideState {
+    /// What a tab never visited starts with.
+    fn default() -> Self {
+        SideState { bots_open: true, tree_open: true, teams_folded: Vec::new(), bot_sessions_open: Vec::new(), tree_expanded: Vec::new() }
+    }
+}
+
+const MAX_SIDE_NAMES: usize = 200;
+
+impl SideState {
+    fn sanitize(&mut self) {
+        self.teams_folded.truncate(MAX_SIDE_NAMES);
+        self.bot_sessions_open.truncate(MAX_SIDE_NAMES);
+        self.tree_expanded.retain(|p| p.is_absolute());
+        self.tree_expanded.truncate(crate::filetree::MAX_PERSISTED_EXPANDED);
+    }
 }
 
 /// Window geometry in logical pixels (global screen coordinates, as gpui reports them).
@@ -159,6 +205,9 @@ pub struct Group {
     #[serde(default)]
     pub active_tab: usize,
     pub tabs: Vec<Tab>,
+    /// Sidebar fold state last used with this group (absent = never set: defaults).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side: Option<SideState>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -341,6 +390,9 @@ impl Session {
             let name: String = g.name.trim().chars().take(MAX_PANE_NAME).collect();
             g.name = if name.is_empty() { format!("Group {}", gi + 1) } else { name };
             g.active_tab = g.active_tab.min(g.tabs.len() - 1);
+            if let Some(side) = &mut g.side {
+                side.sanitize();
+            }
             for t in &mut g.tabs {
                 t.layout.normalize(0)?;
                 let n = t.layout.leaves().len();
@@ -357,6 +409,9 @@ impl Session {
             .sidebar_width
             .filter(|w| w.is_finite())
             .map(|w| w.clamp(crate::config::SIDEBAR_WIDTH_MIN, crate::config::SIDEBAR_WIDTH_MAX));
+        if let Some(side) = &mut self.bot_side {
+            side.sanitize();
+        }
         self.filetree_expanded.retain(|p| p.is_absolute());
         self.filetree_expanded.truncate(crate::filetree::MAX_PERSISTED_EXPANDED);
         Ok(())
@@ -528,10 +583,12 @@ mod tests {
             sidebar_width: Some(260.0),
             window: Some(WindowState { width: 1000.0, height: 700.0, x: Some(120.0), y: Some(80.0), mode: WindowMode::Maximized }),
             filetree_expanded: vec!["/tmp".into(), "/tmp/a".into()],
+            bot_side: Some(SideState { bots_open: false, ..Default::default() }),
             groups: vec![
                 Group {
                     name: "Dev".into(),
                     active_tab: 1,
+                    side: Some(SideState { tree_open: false, teams_folded: vec!["t".into()], bot_sessions_open: vec!["b".into()], tree_expanded: vec!["/tmp/x".into()], ..Default::default() }),
                     tabs: vec![
                         Tab { title: None, active_pane: 0, layout: term("/tmp") },
                         Tab {
@@ -555,7 +612,7 @@ mod tests {
                         },
                     ],
                 },
-                Group { name: "Other".into(), active_tab: 0, tabs: vec![Tab { title: None, active_pane: 0, layout: term("/") }] },
+                Group { name: "Other".into(), active_tab: 0, side: None, tabs: vec![Tab { title: None, active_pane: 0, layout: term("/") }] },
             ],
         }
     }
@@ -648,6 +705,25 @@ mod tests {
         // truncated file
         let json = serde_json::to_string(&sample()).unwrap();
         assert!(parse(&json.as_bytes()[..json.len() / 2]).is_err());
+    }
+
+    #[test]
+    fn side_state_roundtrips_defaults_and_is_sanitized() {
+        let s = sample();
+        let json = String::from_utf8(serde_json::to_vec(&s).unwrap()).unwrap();
+        assert_eq!(parse(json.as_bytes()).unwrap(), s);
+        // absent = never set; an empty object = the defaults (both sections unfolded)
+        let src = r#"{"version":1,"bot_side":{},"groups":[{"name":"g","side":{"tree_expanded":["rel","/ok"]},"tabs":[{"layout":{"kind":"terminal"}}]}]}"#;
+        let p = parse(src.as_bytes()).unwrap();
+        assert_eq!(p.bot_side, Some(SideState::default()));
+        let side = p.groups[0].side.clone().unwrap();
+        assert!(side.bots_open && side.tree_open);
+        assert_eq!(side.tree_expanded, vec![PathBuf::from("/ok")], "relative paths are dropped");
+        let old = br#"{"version":1,"groups":[{"name":"g","tabs":[{"layout":{"kind":"terminal"}}]}]}"#;
+        let o = parse(old).unwrap();
+        assert!(o.bot_side.is_none() && o.groups[0].side.is_none());
+        let json = String::from_utf8(serde_json::to_vec(&o).unwrap()).unwrap();
+        assert!(!json.contains("\"side\"") && !json.contains("bot_side"), "{json}");
     }
 
     #[test]
