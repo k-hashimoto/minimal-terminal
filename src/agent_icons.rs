@@ -284,9 +284,10 @@ pub fn pick<'a>(rules: &'a [IconRule], panes: &[Vec<ProcInfo>]) -> Option<&'a Ic
 pub fn claude_asks_permission(lines: &[String]) -> bool {
     // `❯ 1. Yes`, `  2. Yes, allow ...`, `3. No, ...`: optional cursor glyph, number, dot, text.
     let item = |l: &str| -> Option<(u32, String)> {
-        let t = l.trim_start().trim_start_matches(['❯', '>', '›']).trim_start();
+        // The prompt may sit in a box (`│ ❯ 1. Yes   │`): drop the border and the cursor glyph.
+        let t = l.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '│' | '┃' | '|' | '❯' | '>' | '›')).trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '│' | '┃' | '|'));
         let (num, rest) = t.split_once(". ")?;
-        Some((num.parse().ok().filter(|n| (1..=9).contains(n))?, rest.to_string()))
+        Some((num.parse().ok().filter(|n| (1..=9).contains(n))?, rest.trim_end().to_string()))
     };
     let items: Vec<(u32, String)> = lines.iter().filter_map(|l| item(l)).collect();
     let yes = items.iter().position(|(n, t)| *n == 1 && t.starts_with("Yes"));
@@ -452,6 +453,9 @@ mod tests {
         assert!(!super::claude_asks_permission(&v(&["1. Yes we can", "2. Maybe", "3. Later"])));
         assert!(!super::claude_asks_permission(&v(&["1. No", "2. Yes"])));
         assert!(!super::claude_asks_permission(&[]));
+        // boxed prompt, edit prompt
+        assert!(super::claude_asks_permission(&v(&["│ Do you want to make this edit to a.rs? │", "│ ❯ 1. Yes                               │", "│   2. Yes, allow all edits during this session (shift+tab) │", "│   3. No, and tell Claude what to do differently (esc)     │"])));
+        assert!(super::claude_asks_permission(&v(&["│ ❯ 1. Yes │", "│   2. No  │"])));
         // selection menu (no Yes/No)
         let menu = v(&["  3. 確認項目を変える", "     今は確認を始めない", "  4. Type something.", "────", "  5. Chat about this", "Enter to select · ↑/↓ to navigate · Esc to cancel"]);
         assert!(super::claude_asks_permission(&menu));
