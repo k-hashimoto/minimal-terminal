@@ -407,6 +407,18 @@ impl Node {
         }
     }
 
+    /// Put `new` in the place of the leaf `id` (same position in the tree).
+    fn replace_leaf(&mut self, id: EntityId, new: &Pane) -> bool {
+        match self {
+            Node::Leaf(p) if p.id() == id => {
+                *p = new.clone();
+                true
+            }
+            Node::Leaf(_) => false,
+            Node::Split { children, .. } => children.iter_mut().any(|c| c.replace_leaf(id, new)),
+        }
+    }
+
     /// Replace the leaf `id` with a split containing it and `new`.
     fn split(
         &mut self,
@@ -615,6 +627,9 @@ struct OpenJob {
     /// A direction chosen explicitly (file tree context menu): the first new editor always
     /// splits that way, never reusing an editor pane, regardless of `editor.open_split`.
     forced: Option<openplan::SplitAxis>,
+    /// `mt-edit --here`: the first new editor takes the calling terminal pane's place (the
+    /// terminal stays alive in `Workspace::covered`). Cleared once the first file is placed.
+    here: bool,
 }
 
 /// The file tree's right-click menu: the file and where the menu was opened (window coords).
@@ -654,6 +669,9 @@ pub struct Workspace {
     editor_mru: std::cell::RefCell<Vec<EntityId>>,
     /// Panes folded into a bar (`ToggleMinimizePane`). Their PTY / buffer keeps running; only the view is replaced.
     minimized: std::collections::HashSet<EntityId>,
+    /// `mt-edit --here`: editor pane -> the terminal pane it stands in for. The shell keeps
+    /// running while off screen; closing the editor puts it back (see `uncover_term`).
+    covered: std::collections::HashMap<EntityId, Pane>,
     /// Maximized panes (every other pane of their tab folded), with the panes that were already folded before.
     maximized: std::collections::HashMap<EntityId, std::collections::HashSet<EntityId>>,
     /// The session last written (or restored), to skip writes when nothing changed.
@@ -749,6 +767,7 @@ impl Workspace {
             waiters: Waiters::default(),
             editor_mru: Default::default(),
             minimized: Default::default(),
+            covered: Default::default(),
             maximized: Default::default(),
             session_last: None,
             session_err_logged: false,
@@ -1478,7 +1497,14 @@ impl Workspace {
 
     fn on_pane_event(&mut self, pane: Pane, event: &PaneEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            PaneEvent::Exited => self.close_pane(pane.id(), window, cx),
+            PaneEvent::Exited => {
+                // A shell that ends behind an editor: forget it, so closing the editor closes the pane.
+                if let Some(ed) = self.covered.iter().find_map(|(e, t)| (t.id() == pane.id()).then_some(*e)) {
+                    self.covered.remove(&ed);
+                    return;
+                }
+                self.close_pane(pane.id(), window, cx)
+            }
             PaneEvent::Changed => cx.notify(),
             PaneEvent::Focused => {
                 if let Some(tab) = self
@@ -1596,6 +1622,9 @@ impl Workspace {
 
     fn close_pane(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
         self.release_waiters(&[id]);
+        if self.uncover_term(id, window, cx) {
+            return;
+        }
         self.minimized.remove(&id);
         self.maximized.remove(&id);
         let Some((gi, ti)) = self
@@ -1637,8 +1666,68 @@ impl Workspace {
                 }
             }
         }
+        self.drop_orphan_covered(cx);
         self.focus_active(window, cx);
         cx.notify();
+    }
+
+    /// Whether pane `id` is a terminal in some tab.
+    fn has_term(&self, id: EntityId) -> bool {
+        self.all_panes().iter().any(|p| p.id() == id && matches!(p, Pane::Term(_)))
+    }
+
+    /// Swap the leaf `from` for `to` in its tab (keeps position and the tab's active pane).
+    fn swap_leaf(&mut self, from: EntityId, to: &Pane) {
+        for t in self.groups.iter_mut().flat_map(|g| g.tabs.iter_mut()) {
+            if t.root.replace_leaf(from, to) {
+                if t.active.id() == from {
+                    t.active = to.clone();
+                }
+                let leaves = {
+                    let mut v = Vec::new();
+                    t.root.leaves(&mut v);
+                    v
+                };
+                for p in leaves {
+                    self.maximized.remove(&p.id());
+                }
+                self.minimized.remove(&from);
+                return;
+            }
+        }
+    }
+
+    /// `mt-edit --here`: show editor `ed` where terminal `term` is; the terminal stays alive off screen.
+    fn cover_term(&mut self, term: EntityId, ed: &Entity<EditorPane>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(t) = self.all_panes().into_iter().find(|p| p.id() == term) else { return };
+        self.swap_leaf(term, &Pane::Edit(ed.clone()));
+        self.covered.insert(ed.entity_id(), t);
+        self.reveal_pane(ed.entity_id());
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    /// The editor `id` closes: when it stood in for a terminal, that terminal takes its place back
+    /// (true = handled, the pane count does not change).
+    fn uncover_term(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(term) = self.covered.remove(&id) else { return false };
+        self.swap_leaf(id, &term);
+        self.reveal_pane(term.id());
+        self.focus_active(window, cx);
+        cx.notify();
+        true
+    }
+
+    /// Terminals whose covering editor left with its tab / group: end their shells.
+    fn drop_orphan_covered(&mut self, cx: &mut Context<Self>) {
+        let live: std::collections::HashSet<EntityId> = self.all_panes().iter().map(Pane::id).collect();
+        self.covered.retain(|ed, term| {
+            let keep = live.contains(ed);
+            if !keep {
+                term.shutdown(cx);
+            }
+            keep
+        });
     }
 
     /// Only bot groups left (the last normal group went away): add an empty-shell group so GROUPS is never empty.
@@ -1685,6 +1774,7 @@ impl Workspace {
         } else if g.active_tab >= g.tabs.len() || ti < g.active_tab {
             g.active_tab = g.active_tab.saturating_sub(1);
         }
+        self.drop_orphan_covered(cx);
         self.focus_active(window, cx);
         cx.notify();
     }
@@ -2622,7 +2712,7 @@ impl Workspace {
             "up" => Some(openplan::SplitAxis::Up),
             _ => None,
         });
-        self.open_files(files, anchor, req.wait, forced, reply, window, cx);
+        self.open_files(files, anchor, req.wait, forced, req.here, reply, window, cx);
     }
 
     /// Called from the config poll tick: re-read the list when the bots dir changed (e.g. `bot create`
@@ -2744,7 +2834,7 @@ impl Workspace {
         if config::get().ui.show_bots && config::get().ui.show_bot_activity {
             if let Some(root) = crate::bot::default_root() {
                 let panes = self.all_panes();
-                let live: std::collections::HashSet<EntityId> = panes.iter().map(|p| p.id()).collect();
+                let live: std::collections::HashSet<EntityId> = panes.iter().map(|p| p.id()).chain(self.covered.values().map(Pane::id)).collect();
                 let now = crate::bot::unix_secs();
                 for (name, _, _) in &self.bots {
                     for (session, id) in self.bot_panes.open(name, |id| live.contains(&id)) {
@@ -3079,6 +3169,7 @@ impl Workspace {
         anchor: Option<EntityId>,
         wait: bool,
         forced: Option<openplan::SplitAxis>,
+        here: bool,
         reply: smol::channel::Sender<Reply>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -3107,7 +3198,7 @@ impl Workspace {
                 },
             }
         }
-        let job = OpenJob { plans, anchor, ids: Vec::new(), first: true, wait, reply, replacing: None, axis: None, forced };
+        let job = OpenJob { plans, anchor, ids: Vec::new(), first: true, wait, reply, replacing: None, axis: None, forced, here };
         self.run_open_job(job, window, cx);
     }
 
@@ -3170,6 +3261,12 @@ impl Workspace {
                     e
                 }
                 Plan::Large(..) => unreachable!("handled above"),
+                Plan::New(buf, path) if job.here && job.anchor.is_some_and(|a| self.has_term(a)) => {
+                    // `--here`: the editor replaces the calling terminal in its tab; the shell lives on.
+                    let Pane::Edit(e) = self.new_editor_pane(buf, Some(path), window, cx) else { unreachable!() };
+                    self.cover_term(job.anchor.unwrap(), &e, window, cx);
+                    e
+                }
                 Plan::New(buf, path) => {
                     // Only the first file may take over an editor (a decided reuse is kept).
                     let target = match job.replacing.take() {
@@ -3230,6 +3327,7 @@ impl Workspace {
                 }
             };
             job.first = false;
+            job.here = false;
             job.anchor = Some(ed.entity_id());
             if let Some(l) = line {
                 ed.update(cx, |e, cx| e.goto_line(l as usize, cx));
@@ -3644,7 +3742,7 @@ impl Workspace {
         let g = self.group();
         let anchor = g.tabs.get(g.active_tab).map(|t| t.active.id());
         let (tx, rx) = smol::channel::bounded(4);
-        self.open_files(vec![(file, None)], anchor, false, forced, tx, window, cx);
+        self.open_files(vec![(file, None)], anchor, false, forced, false, tx, window, cx);
         cx.spawn(async move |this, cx| {
             if let Ok(Reply { error: Some(e), .. }) = rx.recv().await {
                 if e.starts_with(CANCELLED_PREFIX) {
@@ -3876,6 +3974,7 @@ impl Workspace {
             t.root.shutdown(cx);
         }
         self.remove_group_entry(ix, cx);
+        self.drop_orphan_covered(cx);
         self.focus_active(window, cx);
         cx.notify();
     }
