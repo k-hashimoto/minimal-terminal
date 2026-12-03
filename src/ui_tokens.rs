@@ -62,6 +62,14 @@ pub const FOCUS_RING_ALPHA: f32 = 0.9;
 /// for bots that are not running.
 pub const DISABLED_OPACITY: f32 = 0.45;
 
+// --- top bar (title bar row: sidebar toggle, group tabs) ---
+/// Surface weight of the top band (same family as the sidebar so the chrome reads as one frame). 0 = plain background.
+pub const TOPBAR_SURFACE: f32 = SURFACE_1;
+/// Weight of the hairline along the bottom of the top band. 0 hides it.
+pub const TOPBAR_BORDER: f32 = BORDER_SUBTLE;
+/// Resting surface weight of the sidebar toggle button (0 = transparent until hovered).
+pub const TOPBAR_BTN_SURFACE: f32 = 0.0;
+
 // --- floating elements (menus, dialogs) ---
 /// Opacity of the soft drop shadow under floating panels. 0 disables it.
 pub const SHADOW_ALPHA: f32 = 0.35;
