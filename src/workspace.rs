@@ -2752,11 +2752,20 @@ impl Workspace {
                         let raw = a;
                         if a == Some(crate::bot::Activity::Waiting) {
                             // A No / Esc at the prompt leaves `waiting` behind: require the prompt on screen.
-                            let on_screen = panes.iter().any(|p| match p {
-                                Pane::Term(t) if p.id() == id => crate::agent_icons::claude_asks_permission(&t.read(cx).screen_tail(14)),
-                                _ => false,
-                            });
-                            a = crate::bot::confirm_waiting(a, on_screen);
+                            let tail: Vec<String> = panes
+                                .iter()
+                                .find_map(|p| match p {
+                                    Pane::Term(t) if p.id() == id => Some(t.read(cx).screen_tail(40)),
+                                    _ => None,
+                                })
+                                .unwrap_or_default();
+                            let on_screen = crate::agent_icons::claude_asks_permission(&tail[tail.len().saturating_sub(14)..]);
+                            let age = crate::bot::state_age(&root.join(name), &session, now);
+                            a = crate::bot::confirm_waiting_fresh(a, on_screen, age);
+                            if debug_waiting() {
+                                let last: Vec<&str> = tail.iter().rev().filter(|x| !x.trim().is_empty()).take(8).map(String::as_str).collect();
+                                eprintln!("[waiting] bot {name} session {session}: pane found = {}, prompt on screen = {on_screen}, hook age = {age:?}s; last lines (newest first): {last:?}", !tail.is_empty());
+                            }
                         }
                         if debug_waiting() && (raw.is_some() || debug_tick()) {
                             eprintln!("[waiting] bot {name} session {session}: hook state {raw:?}, after on-screen check {a:?}");
