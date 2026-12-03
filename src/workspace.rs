@@ -4207,8 +4207,14 @@ impl Workspace {
         let towards = if dark { 0xffffff } else { 0x000000 };
         let fg = hsla(th.foreground);
         let fg_dim = hsla(mix(th.foreground, th.background, ui_tokens::TEXT_DIM));
-        let btn_bg = hsla(mix(th.background, towards, ui_tokens::SURFACE_2));
+        let btn_bg = if ui_tokens::TOPBAR_BTN_SURFACE > 0.0 {
+            hsla(mix(th.background, towards, ui_tokens::TOPBAR_BTN_SURFACE))
+        } else {
+            gpui_kit::hsla(0., 0., 0., 0.)
+        };
         let btn_hover = hsla(mix(th.background, towards, ui_tokens::SURFACE_3));
+        let top_bg = bg_alpha(mix(th.background, towards, ui_tokens::TOPBAR_SURFACE));
+        let top_edge = hsla(mix(th.background, towards, ui_tokens::TOPBAR_BORDER));
         let this = cx.entity();
 
         let group_tabs_el = Self::group_tabs().then(|| self.render_group_tabs(cx));
@@ -4225,8 +4231,8 @@ impl Workspace {
             .h(px(11.))
             .rounded(px(3.5))
             .border(px(1.3))
-            .border_color(fg)
-            .child(div().absolute().top_0().left_0().w(px(5.)).h_full().bg(fg));
+            .border_color(fg_dim)
+            .child(div().absolute().top_0().left_0().w(px(5.)).h_full().bg(fg_dim));
         let button = div()
             .id("sidebar-toggle")
             .flex_none()
@@ -4250,11 +4256,13 @@ impl Workspace {
             .w_full()
             .h(px(TITLEBAR_INSET))
             .pl(px(TITLEBAR_LEFT))
+            .relative()
             .flex()
             .flex_row()
             .items_center()
-            .bg(bg_alpha(th.background))
+            .bg(top_bg)
             .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
+            .when(ui_tokens::TOPBAR_BORDER > 0.0, |d| d.child(div().absolute().left_0().right_0().bottom_0().h(px(1.)).bg(top_edge)))
             .child(button)
             .children(group_tabs_el)
             .children(mascot_el);
