@@ -37,6 +37,25 @@ fn mix(a: u32, b: u32, t: f32) -> u32 {
     (ch(16) << 16) | (ch(8) << 8) | ch(0)
 }
 
+/// Soft drop shadow for floating panels (menus, dialogs); strength from `ui_tokens::SHADOW_*`.
+fn float_shadow() -> Vec<gpui_kit::BoxShadow> {
+    if ui_tokens::SHADOW_ALPHA <= 0.0 {
+        return Vec::new();
+    }
+    vec![gpui_kit::BoxShadow {
+        color: gpui_kit::hsla(0., 0., 0., ui_tokens::SHADOW_ALPHA),
+        offset: gpui_kit::point(px(0.), px(ui_tokens::SHADOW_OFFSET_Y)),
+        blur_radius: px(ui_tokens::SHADOW_BLUR),
+        spread_radius: px(0.),
+        inset: false,
+    }]
+}
+
+/// Accent bar for a selected row / tab (absolute, so layout is unchanged).
+fn accent_bar_v() -> gpui_kit::Div {
+    div().absolute().left(px(2.)).top(px(5.)).bottom(px(5.)).w(px(ui_tokens::ACCENT_BAR)).rounded(px(1.)).bg(hsla(ui_tokens::ACCENT))
+}
+
 /// Approximate perceived luminance, 0.0..=1.0.
 fn luminance(c: u32) -> f32 {
     let (r, g, b) = ((c >> 16) & 0xff, (c >> 8) & 0xff, c & 0xff);
@@ -2584,6 +2603,7 @@ impl Workspace {
                 .gap(px(6.))
                 .p(px(12.))
                 .rounded(px(ui_tokens::RADIUS_LG))
+                .shadow(float_shadow())
                 .bg(panel)
                 .border_1()
                 .border_color(edge)
@@ -2625,6 +2645,7 @@ impl Workspace {
                 .gap(px(10.))
                 .p(px(16.))
                 .rounded(px(ui_tokens::RADIUS_LG))
+                .shadow(float_shadow())
                 .bg(panel)
                 .border_1()
                 .border_color(edge)
@@ -2673,6 +2694,7 @@ impl Workspace {
             .gap(px(10.))
             .p(px(16.))
             .rounded(px(ui_tokens::RADIUS_LG))
+            .shadow(float_shadow())
             .bg(panel)
             .border_1()
             .border_color(edge)
@@ -3792,6 +3814,7 @@ impl Workspace {
             .w(px(140.))
             .py(px(4.))
             .rounded(px(ui_tokens::RADIUS_MD))
+            .shadow(float_shadow())
             .bg(panel)
             .border_1()
             .border_color(edge)
@@ -4851,13 +4874,15 @@ impl Workspace {
                 .id(ElementId::Integer(2000 + i as u64))
                 .group("gtab")
                 .flex_none()
-                .h(px(22.))
-                .px(px(8.))
+                .relative()
+                .h(px(ui_tokens::ROW_H))
+                .px(px(ui_tokens::ROW_PAD_X))
                 .rounded(px(ui_tokens::RADIUS_MD))
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap(px(6.))
+                .when(selected && ui_tokens::ACCENT_BAR > 0.0, |d| d.child(accent_bar_v()))
                 .text_size(px(12.))
                 .whitespace_nowrap()
                 .text_color(if selected { fg } else { fg_dim })
@@ -5315,6 +5340,18 @@ impl Render for Workspace {
                                     select.update(cx, |this, cx| this.select_tab(i, window, cx));
                                 })
                                 .when(selected, |d| d.child(tab_foot(sel_bg, true)).child(tab_foot(sel_bg, false)))
+                                .when(selected && ui_tokens::ACCENT_BAR > 0.0, |d| {
+                                    d.child(
+                                        div()
+                                            .absolute()
+                                            .top_0()
+                                            .left(px(TAB_RADIUS))
+                                            .right(px(TAB_RADIUS))
+                                            .h(px(ui_tokens::ACCENT_BAR))
+                                            .rounded(px(1.))
+                                            .bg(hsla(ui_tokens::ACCENT)),
+                                    )
+                                })
                                 .child(div().flex_1().min_w(px(0.)).truncate().child(label))
                                 .child(
                                     div()
@@ -5575,11 +5612,12 @@ fn tree_row(
     c: &TreeColors,
     this: &Entity<Workspace>,
 ) -> AnyElement {
-    let indent = 6.0 + row.depth as f32 * 12.0;
+    let indent = 6.0 + row.depth as f32 * ui_tokens::TREE_INDENT;
     let base = div()
         .id(ElementId::NamedInteger("ft-row".into(), ix as u64))
         .w_full()
-        .h(px(22.))
+        .relative()
+        .h(px(ui_tokens::ROW_H))
         .flex_none()
         .pl(px(indent))
         .pr(px(6.))
@@ -5633,7 +5671,7 @@ fn tree_row(
             let badge = git.map(|(st, untracked)| {
                 div().flex_none().text_size(px(10.)).text_color(git_color(st, c)).child(st.badge(untracked))
             });
-            base.when(selected, |d| d.bg(c.sel))
+            base.when(selected, |d| d.bg(c.sel).when(ui_tokens::ACCENT_BAR > 0.0, |d| d.child(accent_bar_v())))
                 .when(!selected, |d| d.hover(|h| h.bg(c.hover)))
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, window, cx| {
