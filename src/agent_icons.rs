@@ -113,6 +113,9 @@ pub const BUILTIN_ICONS: &[(&str, &[u8])] = &[
     ("antigravity", include_bytes!("../assets/icons/antigravity.svg")),
 ];
 
+/// The title bar's Bot button mark (served as `icons/ui/robot.svg`; not an agent icon, so not selectable in `icons:`).
+pub const UI_ROBOT: &[u8] = include_bytes!("../assets/icons/ui/robot.svg");
+
 /// Built-in rule of this name (what `{ name: claude }` alone means, and what the themes list).
 pub fn builtin_rule(name: &str) -> Option<IconRule> {
     let (matches, icon): (&[&str], &str) = match name {
@@ -426,6 +429,9 @@ impl gpui_kit::AssetSource for IconAssets {
         if let Some(stem) = path.strip_prefix("icons/bots/").and_then(|p| p.strip_suffix(".svg")) {
             return Ok(crate::bot::BOT_ICONS.iter().find(|(n, _)| *n == stem).map(|(_, b)| std::borrow::Cow::Borrowed(*b)));
         }
+        if path == "icons/ui/robot.svg" {
+            return Ok(Some(std::borrow::Cow::Borrowed(UI_ROBOT)));
+        }
         if let Some(name) = path.strip_prefix("icons/").and_then(|p| p.strip_suffix(".svg")) {
             return Ok(BUILTIN_ICONS.iter().find(|(n, _)| *n == name).map(|(_, b)| std::borrow::Cow::Borrowed(*b)));
         }
@@ -614,6 +620,7 @@ mod tests {
         }
         assert!(IconAssets.load("icons/claude.svg").unwrap().is_some());
         assert!(IconAssets.load("icons/none.svg").unwrap().is_none());
+        assert!(IconAssets.load("icons/ui/robot.svg").unwrap().is_some());
         assert!(IconAssets.load("../etc").unwrap().is_none());
     }
 
