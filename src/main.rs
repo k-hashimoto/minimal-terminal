@@ -4,6 +4,7 @@ mod bot_cleanup;
 mod bot_cli;
 mod builtin_skills;
 mod team;
+mod ui_tokens;
 mod usage;
 mod bot_sessions;
 mod buffer;
