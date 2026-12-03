@@ -1930,7 +1930,8 @@
             "boolean",
             "null"
           ],
-          "x-apply": "immediate"
+          "x-apply": "immediate",
+          "default": false
         },
         "pane_border": {
           "description": "How the dividers between split panes are drawn. `normal`: the default thin divider. `highlight`: every\ndivider is always drawn as a solid grey line (a little lighter under the pointer).\nA tab with a single pane looks the same in both.",
@@ -2223,7 +2224,8 @@
           "type": [
             "boolean",
             "null"
-          ]
+          ],
+          "default": true
         },
         "save_interval_secs": {
           "description": "While the state changes it is written at most this often, in seconds (1-3600).",
@@ -2405,7 +2407,8 @@
             "stretch",
             "center",
             null
-          ]
+          ],
+          "default": "cover"
         },
         "opacity": {
           "description": "Image opacity, 0.0-1.0.",
@@ -2415,7 +2418,8 @@
           ],
           "format": "float",
           "minimum": 0,
-          "maximum": 1
+          "maximum": 1,
+          "default": 1.0
         }
       },
       "additionalProperties": false

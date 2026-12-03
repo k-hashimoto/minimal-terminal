@@ -630,3 +630,16 @@ mod tests {
         }
     }
 }
+
+/// The shortcut table of docs/generated/keybindings.md (generated; see the `generated_files_are_current` test):
+/// every action with its scope, menu label and default keys, from `ACTIONS` and the built-in defaults.
+pub fn markdown_table() -> String {
+    let defaults = crate::config::Config::default();
+    let mut out = String::from("| Action | Scope | Label | Default keys |\n|---|---|---|---|\n");
+    for d in ACTIONS {
+        let keys = defaults.keybindings.keys(d.name);
+        let keys = if keys.is_empty() { "(none)".to_string() } else { keys.iter().map(|k| format!("`{k}`")).collect::<Vec<_>>().join(", ") };
+        out += &format!("| `{}` | {} | {} | {} |\n", d.name, d.ctx.name(), d.label.replace('|', "\\|"), keys);
+    }
+    out
+}
