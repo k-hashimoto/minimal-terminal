@@ -291,7 +291,12 @@ pub fn claude_asks_permission(lines: &[String]) -> bool {
     let items: Vec<(u32, String)> = lines.iter().filter_map(|l| item(l)).collect();
     let yes = items.iter().position(|(n, t)| *n == 1 && t.starts_with("Yes"));
     let no = items.iter().rposition(|(n, t)| *n >= 2 && (t == "No" || t.starts_with("No,") || t.starts_with("No ")));
-    matches!((yes, no), (Some(y), Some(n)) if y < n)
+    if matches!((yes, no), (Some(y), Some(n)) if y < n) {
+        return true;
+    }
+    // The selection menu (AskUserQuestion etc., which also raises the permission_prompt notification):
+    // numbered choices under a `Enter to select · ↑/↓ to navigate · Esc to cancel` footer.
+    items.len() >= 2 && lines.iter().any(|l| l.contains("Enter to select") && l.contains("Esc to cancel"))
 }
 
 // --- process probing ------------------------------------------------------
@@ -447,6 +452,11 @@ mod tests {
         assert!(!super::claude_asks_permission(&v(&["1. Yes we can", "2. Maybe", "3. Later"])));
         assert!(!super::claude_asks_permission(&v(&["1. No", "2. Yes"])));
         assert!(!super::claude_asks_permission(&[]));
+        // selection menu (no Yes/No)
+        let menu = v(&["  3. 確認項目を変える", "     今は確認を始めない", "  4. Type something.", "────", "  5. Chat about this", "Enter to select · ↑/↓ to navigate · Esc to cancel"]);
+        assert!(super::claude_asks_permission(&menu));
+        assert!(!super::claude_asks_permission(&v(&["Enter to select · ↑/↓ to navigate · Esc to cancel"])), "footer alone is not enough");
+        assert!(!super::claude_asks_permission(&v(&["1. a", "2. b"])), "numbered list alone is not enough");
     }
 
     use super::*;
