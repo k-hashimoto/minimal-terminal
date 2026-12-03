@@ -53,6 +53,15 @@ pub const TREE_INDENT: f32 = 14.0;
 /// Horizontal padding (px) of sidebar group rows.
 pub const ROW_PAD_X: f32 = 10.0;
 
+// --- focus / disabled states ---
+/// Width (px) of the accent-colored inner ring marking the keyboard-focused row. 0 hides it.
+pub const FOCUS_RING_W: f32 = 1.5;
+/// Opacity of the focus ring's accent color (1.0 = solid accent).
+pub const FOCUS_RING_ALPHA: f32 = 0.9;
+/// Opacity of controls that currently do nothing (still clickable; they only explain why). Also used
+/// for bots that are not running.
+pub const DISABLED_OPACITY: f32 = 0.45;
+
 // --- floating elements (menus, dialogs) ---
 /// Opacity of the soft drop shadow under floating panels. 0 disables it.
 pub const SHADOW_ALPHA: f32 = 0.35;
