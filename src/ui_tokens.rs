@@ -6,19 +6,19 @@
 
 // --- surfaces (weight toward white/black) ---
 /// Sidebar, input fields, tab bar: barely lifted from the background.
-pub const SURFACE_1: f32 = 0.05;
+pub const SURFACE_1: f32 = 0.07;
 /// Hover state of rows, tabs and buttons; panels.
-pub const SURFACE_2: f32 = 0.09;
+pub const SURFACE_2: f32 = 0.12;
 /// Selected / active rows, resting buttons.
-pub const SURFACE_3: f32 = 0.15;
+pub const SURFACE_3: f32 = 0.20;
 /// Pressed / strongly hovered buttons.
-pub const SURFACE_4: f32 = 0.24;
+pub const SURFACE_4: f32 = 0.30;
 
 // --- borders ---
 /// Hairline between regions (sidebar edge).
-pub const BORDER_SUBTLE: f32 = 0.14;
+pub const BORDER_SUBTLE: f32 = 0.10;
 /// Outline of floating panels and control dividers.
-pub const BORDER: f32 = 0.24;
+pub const BORDER: f32 = 0.17;
 
 // --- text (weight of the background blended into the foreground) ---
 /// Secondary text. 0.3 keeps AA (>= 4.5:1) on the background for the built-in dark and light themes.
@@ -27,9 +27,9 @@ pub const TEXT_DIM: f32 = 0.3;
 pub const TEXT_FAINT: f32 = 0.4;
 
 // --- corner radii (px) ---
-pub const RADIUS_SM: f32 = 4.0;
-pub const RADIUS_MD: f32 = 6.0;
-pub const RADIUS_LG: f32 = 8.0;
+pub const RADIUS_SM: f32 = 5.0;
+pub const RADIUS_MD: f32 = 7.0;
+pub const RADIUS_LG: f32 = 10.0;
 
 // --- spacing scale (px, 4pt grid) ---
 pub const SPACE_1: f32 = 2.0;
@@ -42,6 +42,23 @@ pub const SPACE_5: f32 = 16.0;
 pub const TEXT_SM: f32 = 11.0;
 pub const TEXT_MD: f32 = 12.0;
 pub const TEXT_LG: f32 = 13.0;
+
+// --- state indicators / density ---
+/// Thickness (px) of the accent bar marking the selected tab (top) and selected rows (left). 0 hides it.
+pub const ACCENT_BAR: f32 = 2.0;
+/// Row height (px) of sidebar group rows and file-tree rows.
+pub const ROW_H: f32 = 24.0;
+/// Horizontal indent (px) per file-tree depth level.
+pub const TREE_INDENT: f32 = 14.0;
+/// Horizontal padding (px) of sidebar group rows.
+pub const ROW_PAD_X: f32 = 10.0;
+
+// --- floating elements (menus, dialogs) ---
+/// Opacity of the soft drop shadow under floating panels. 0 disables it.
+pub const SHADOW_ALPHA: f32 = 0.35;
+/// Blur radius (px) and vertical offset (px) of that shadow.
+pub const SHADOW_BLUR: f32 = 18.0;
+pub const SHADOW_OFFSET_Y: f32 = 6.0;
 
 // --- state colors (shared by dots, badges, errors) ---
 pub const STATE_OK: u32 = 0x3fb950;
