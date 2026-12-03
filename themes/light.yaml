@@ -182,7 +182,7 @@ theme:
     normal: ["#24292f", "#cf222e", "#116329", "#4d2d00", "#0969da", "#8250df", "#1b7c83", "#6e7781"]
     bright: ["#57606a", "#a40e26", "#1a7f37", "#633c01", "#218bff", "#a475f9", "#3192aa", "#8c959f"]
   editor:                 # built-in editor colors (unset => derived from foreground/background)
-    line_number: "#8c959f"
+    line_number: "#6e7681"
     current_line: "#f6f8fa"
     selection: "#add6ff"
     cursor: "#1f2328"

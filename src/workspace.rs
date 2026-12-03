@@ -23,6 +23,7 @@ use crate::openplan::{self, Dest, Waiters};
 use crate::largefile;
 use crate::prompt::{self, LineInput, SaveTarget};
 use crate::session;
+use crate::ui_tokens;
 use crate::startup::{Layout, SplitDir};
 use crate::terminal::{bg_alpha, hsla, PaneEvent, TerminalPane};
 
@@ -87,10 +88,10 @@ fn activity_dot(a: Option<crate::bot::Activity>, id: impl Into<ElementId>, reduc
     let dot = |rgb: u32| div().size(px(6.)).rounded(px(3.)).bg(gpui_kit::rgb(rgb));
     match a {
         None => slot.into_any_element(),
-        Some(Activity::Waiting) => slot.child(dot(0xe3b341)).into_any_element(),
-        Some(Activity::Working) if reduce_motion => slot.child(dot(0x3fb950)).into_any_element(),
+        Some(Activity::Waiting) => slot.child(dot(ui_tokens::STATE_WARN)).into_any_element(),
+        Some(Activity::Working) if reduce_motion => slot.child(dot(ui_tokens::STATE_OK)).into_any_element(),
         Some(Activity::Working) => slot
-            .child(dot(0x3fb950).with_animation(
+            .child(dot(ui_tokens::STATE_OK).with_animation(
                 id,
                 Animation::new(std::time::Duration::from_millis(1200)).repeat().with_max_fps(20.0).with_easing(gpui_kit::pulsating_between(0.3, 1.0)),
                 |d, v| d.opacity(v),
@@ -2512,13 +2513,13 @@ impl Workspace {
         let dark = luminance(th.background) < 0.5;
         let towards = if dark { 0xffffff } else { 0x000000 };
         let fg = hsla(th.foreground);
-        let fg_dim = hsla(mix(th.foreground, th.background, 0.4));
-        let panel = hsla(mix(th.background, towards, 0.10));
-        let edge = hsla(mix(th.background, towards, 0.28));
-        let input_bg = hsla(mix(th.background, towards, 0.04));
-        let btn_bg = hsla(mix(th.background, towards, 0.16));
-        let btn_hover = hsla(mix(th.background, towards, 0.26));
-        let accent = hsla(0x3b8eea);
+        let fg_dim = hsla(mix(th.foreground, th.background, ui_tokens::TEXT_DIM));
+        let panel = hsla(mix(th.background, towards, ui_tokens::SURFACE_2));
+        let edge = hsla(mix(th.background, towards, ui_tokens::BORDER));
+        let input_bg = hsla(mix(th.background, towards, ui_tokens::SURFACE_1));
+        let btn_bg = hsla(mix(th.background, towards, ui_tokens::SURFACE_3));
+        let btn_hover = hsla(mix(th.background, towards, ui_tokens::SURFACE_4));
+        let accent = hsla(ui_tokens::ACCENT);
         let this = cx.entity();
 
         let backdrop = div()
@@ -2563,7 +2564,7 @@ impl Workspace {
                 .items_center()
                 .h(px(28.))
                 .px(px(8.))
-                .rounded(px(5.))
+                .rounded(px(ui_tokens::RADIUS_MD))
                 .bg(input_bg)
                 .border_1()
                 .border_color(accent)
@@ -2582,14 +2583,14 @@ impl Workspace {
                 .flex_col()
                 .gap(px(6.))
                 .p(px(12.))
-                .rounded(px(8.))
+                .rounded(px(ui_tokens::RADIUS_LG))
                 .bg(panel)
                 .border_1()
                 .border_color(edge)
                 .text_color(fg)
                 .child(div().text_size(px(11.)).text_color(fg_dim).child(label))
                 .child(input)
-                .children(p.error.clone().map(|e| div().text_size(px(11.)).text_color(hsla(0xf14c4c)).child(e)))
+                .children(p.error.clone().map(|e| div().text_size(px(11.)).text_color(hsla(ui_tokens::STATE_DANGER)).child(e)))
                 .child(div().text_size(px(11.)).text_color(fg_dim).child(hint));
             return Some(
                 backdrop
@@ -2607,7 +2608,7 @@ impl Workspace {
                     .id(id)
                     .px(px(12.))
                     .py(px(5.))
-                    .rounded(px(6.))
+                    .rounded(px(ui_tokens::RADIUS_MD))
                     .text_size(px(12.))
                     .cursor_pointer()
                     .text_color(fg)
@@ -2623,7 +2624,7 @@ impl Workspace {
                 .flex_col()
                 .gap(px(10.))
                 .p(px(16.))
-                .rounded(px(10.))
+                .rounded(px(ui_tokens::RADIUS_LG))
                 .bg(panel)
                 .border_1()
                 .border_color(edge)
@@ -2653,7 +2654,7 @@ impl Workspace {
                 .id(id)
                 .px(px(12.))
                 .py(px(5.))
-                .rounded(px(6.))
+                .rounded(px(ui_tokens::RADIUS_MD))
                 .text_size(px(12.))
                 .cursor_pointer()
                 .text_color(fg)
@@ -2671,7 +2672,7 @@ impl Workspace {
             .flex_col()
             .gap(px(10.))
             .p(px(16.))
-            .rounded(px(10.))
+            .rounded(px(ui_tokens::RADIUS_LG))
             .bg(panel)
             .border_1()
             .border_color(edge)
@@ -3779,9 +3780,9 @@ impl Workspace {
         let th = &config::get().theme;
         let towards = if luminance(th.background) < 0.5 { 0xffffff } else { 0x000000 };
         let fg = hsla(th.foreground);
-        let panel = hsla(mix(th.background, towards, 0.10));
-        let edge = hsla(mix(th.background, towards, 0.28));
-        let hover = hsla(mix(th.background, towards, 0.20));
+        let panel = hsla(mix(th.background, towards, ui_tokens::SURFACE_2));
+        let edge = hsla(mix(th.background, towards, ui_tokens::BORDER));
+        let hover = hsla(mix(th.background, towards, ui_tokens::SURFACE_3));
         let this = cx.entity();
         let close = this.clone();
         let mut list = div()
@@ -3790,7 +3791,7 @@ impl Workspace {
             .top(m.pos.y)
             .w(px(140.))
             .py(px(4.))
-            .rounded(px(6.))
+            .rounded(px(ui_tokens::RADIUS_MD))
             .bg(panel)
             .border_1()
             .border_color(edge)
@@ -4175,15 +4176,15 @@ impl Workspace {
         let dark = luminance(th.background) < 0.5;
         let towards = if dark { 0xffffff } else { 0x000000 };
         let fg = hsla(th.foreground);
-        let fg_dim = hsla(mix(th.foreground, th.background, 0.4));
-        let btn_bg = hsla(mix(th.background, towards, 0.10));
-        let btn_hover = hsla(mix(th.background, towards, 0.17));
+        let fg_dim = hsla(mix(th.foreground, th.background, ui_tokens::TEXT_DIM));
+        let btn_bg = hsla(mix(th.background, towards, ui_tokens::SURFACE_2));
+        let btn_hover = hsla(mix(th.background, towards, ui_tokens::SURFACE_3));
         let this = cx.entity();
 
         let group_tabs_el = Self::group_tabs().then(|| self.render_group_tabs(cx));
         // The mascot yields to the tabs in a narrow window.
         let mascot_el = (Self::group_tabs() && config::get().ui.mascot && window_w >= crate::mascot::MIN_WINDOW_PX)
-            .then(|| mascot_element(self.mascot_frame, hsla(mix(th.foreground, th.background, 0.35)), hsla(th.background)));
+            .then(|| mascot_element(self.mascot_frame, hsla(mix(th.foreground, th.background, ui_tokens::TEXT_FAINT)), hsla(th.background)));
 
         // Sidebar toggle: rounded grey button with a "window with sidebar" icon.
         let toggle = this.clone();
@@ -4201,7 +4202,7 @@ impl Workspace {
             .flex_none()
             .w(px(30.))
             .h(px(22.))
-            .rounded(px(6.))
+            .rounded(px(ui_tokens::RADIUS_MD))
             .flex()
             .items_center()
             .justify_center()
@@ -4236,10 +4237,10 @@ impl Workspace {
             h.a = config::get().window.opacity;
             h
         };
-        let side_bg = with_alpha(mix(th.background, towards, 0.04));
-        let edge = hsla(mix(th.background, towards, 0.16));
-        let sel_bg = hsla(mix(th.background, towards, 0.14));
-        let hover = hsla(mix(th.background, towards, 0.09));
+        let side_bg = with_alpha(mix(th.background, towards, ui_tokens::SURFACE_1));
+        let edge = hsla(mix(th.background, towards, ui_tokens::BORDER_SUBTLE));
+        let sel_bg = hsla(mix(th.background, towards, ui_tokens::SURFACE_3));
+        let hover = hsla(mix(th.background, towards, ui_tokens::SURFACE_2));
         let tabs_on = Self::group_tabs();
         let groups_mode = tree_rows.is_none() && !tabs_on;
         let files_el = tree_rows.map(|rows| self.render_filetree(rows, cx));
@@ -4253,7 +4254,7 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(5.))
+                .rounded(px(ui_tokens::RADIUS_MD))
                 .text_size(px(11.))
                 .text_color(if on { fg } else { fg_dim })
                 .when(on, |d| d.bg(sel_bg))
@@ -4272,7 +4273,7 @@ impl Workspace {
             .h(px(24.))
             .p(px(2.))
             .gap(px(2.))
-            .rounded(px(7.))
+            .rounded(px(ui_tokens::RADIUS_LG))
             .bg(btn_bg)
             .child(seg_btn("Groups", session::SidebarMode::Groups))
             .child(seg_btn("Files", session::SidebarMode::Files));
@@ -4301,7 +4302,7 @@ impl Workspace {
                 .h(px(28.))
                 .flex_none()
                 .px(px(8.))
-                .rounded(px(6.))
+                .rounded(px(ui_tokens::RADIUS_MD))
                 .flex()
                 .flex_row()
                 .items_center()
@@ -4345,7 +4346,7 @@ impl Workspace {
                             .id(ElementId::Integer(3000 + i as u64))
                             .flex_none()
                             .size(px(16.))
-                            .rounded(px(8.))
+                            .rounded(px(ui_tokens::RADIUS_LG))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -4399,7 +4400,7 @@ impl Workspace {
                             div()
                                 .id("bots-new-team")
                                 .size(px(20.))
-                                .rounded(px(5.))
+                                .rounded(px(ui_tokens::RADIUS_MD))
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -4416,7 +4417,7 @@ impl Workspace {
                             div()
                                 .id("bots-config")
                                 .size(px(20.))
-                                .rounded(px(5.))
+                                .rounded(px(ui_tokens::RADIUS_MD))
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -4453,7 +4454,7 @@ impl Workspace {
                     let (ask, yes, no) = (this.clone(), this.clone(), this.clone());
                     let (n_ask, n_yes) = (team.clone(), team.clone());
                     let small_btn = |id: ElementId| {
-                        div().id(id).flex_none().size(px(16.)).rounded(px(8.)).flex().items_center().justify_center().hover(|h| h.bg(sel_bg))
+                        div().id(id).flex_none().size(px(16.)).rounded(px(ui_tokens::RADIUS_LG)).flex().items_center().justify_center().hover(|h| h.bg(sel_bg))
                     };
                     let head = div()
                         .id(ElementId::Name(format!("team-head-{team}").into()))
@@ -4469,7 +4470,7 @@ impl Workspace {
                         .gap(px(6.))
                         .text_size(px(11.))
                         .text_color(fg_dim)
-                        .rounded(px(6.))
+                        .rounded(px(ui_tokens::RADIUS_MD))
                         .hover(|h| h.bg(hover))
                         .cursor_pointer()
                         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
@@ -4533,7 +4534,7 @@ impl Workspace {
                 let (n_tog, n_ask, n_yes) = (name.clone(), name.clone(), name.clone());
                 let (cp, n_cp) = (this.clone(), name.clone());
                 let small_btn = |id: u64| {
-                    div().id(ElementId::Integer(id)).flex_none().size(px(16.)).rounded(px(8.)).flex().items_center().justify_center().hover(|h| h.bg(sel_bg))
+                    div().id(ElementId::Integer(id)).flex_none().size(px(16.)).rounded(px(ui_tokens::RADIUS_LG)).flex().items_center().justify_center().hover(|h| h.bg(sel_bg))
                 };
                 let row = div()
                     .id(ElementId::Integer(4000 + i as u64))
@@ -4543,7 +4544,7 @@ impl Workspace {
                     .flex_none()
                     .px(px(8.))
                     .when(indent, |d| d.pl(px(20.)))
-                    .rounded(px(6.))
+                    .rounded(px(ui_tokens::RADIUS_MD))
                     .flex()
                     .flex_row()
                     .items_center()
@@ -4611,7 +4612,7 @@ impl Workspace {
                             .flex_none()
                             .pl(px(24.))
                             .pr(px(8.))
-                            .rounded(px(5.))
+                            .rounded(px(ui_tokens::RADIUS_MD))
                             .flex()
                             .items_center()
                             .gap(px(5.))
@@ -4728,7 +4729,7 @@ impl Workspace {
                     .gap(px(6.))
                     .h(px(26.))
                     .px(px(8.))
-                    .rounded(px(5.))
+                    .rounded(px(ui_tokens::RADIUS_MD))
                     .text_size(px(12.))
                     .text_color(fg)
                     .hover(|h| h.bg(hover))
@@ -4772,7 +4773,7 @@ impl Workspace {
                             div()
                                 .id("new-group")
                                 .size(px(20.))
-                                .rounded(px(5.))
+                                .rounded(px(ui_tokens::RADIUS_MD))
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -4833,9 +4834,9 @@ impl Workspace {
         let th = &config::get().theme;
         let towards = if luminance(th.background) < 0.5 { 0xffffff } else { 0x000000 };
         let fg = hsla(th.foreground);
-        let fg_dim = hsla(mix(th.foreground, th.background, 0.4));
-        let sel_bg = hsla(mix(th.background, towards, 0.14));
-        let hover = hsla(mix(th.background, towards, 0.09));
+        let fg_dim = hsla(mix(th.foreground, th.background, ui_tokens::TEXT_DIM));
+        let sel_bg = hsla(mix(th.background, towards, ui_tokens::SURFACE_3));
+        let hover = hsla(mix(th.background, towards, ui_tokens::SURFACE_2));
         let attn = hsla(th.attention);
         let this = cx.entity();
         let icons_on = config::get().ui.show_group_icons;
@@ -4852,7 +4853,7 @@ impl Workspace {
                 .flex_none()
                 .h(px(22.))
                 .px(px(8.))
-                .rounded(px(6.))
+                .rounded(px(ui_tokens::RADIUS_MD))
                 .flex()
                 .flex_row()
                 .items_center()
@@ -4894,7 +4895,7 @@ impl Workspace {
                             .id(ElementId::Integer(3000 + i as u64))
                             .flex_none()
                             .size(px(16.))
-                            .rounded(px(8.))
+                            .rounded(px(ui_tokens::RADIUS_LG))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -4917,7 +4918,7 @@ impl Workspace {
                 .flex_none()
                 .h(px(22.))
                 .px(px(8.))
-                .rounded(px(6.))
+                .rounded(px(ui_tokens::RADIUS_MD))
                 .flex()
                 .items_center()
                 .gap(px(5.))
@@ -4936,7 +4937,7 @@ impl Workspace {
                 .child("Bot")
         });
         // A thin divider between the Bot button and the group tabs.
-        let bot_divider = bot_tab.is_some().then(|| div().flex_none().w(px(1.)).h(px(14.)).mx(px(6.)).bg(hsla(mix(th.background, towards, 0.28))));
+        let bot_divider = bot_tab.is_some().then(|| div().flex_none().w(px(1.)).h(px(14.)).mx(px(6.)).bg(hsla(mix(th.background, towards, ui_tokens::BORDER))));
         div()
             .id("group-tabs")
             .flex_1()
@@ -4958,7 +4959,7 @@ impl Workspace {
                     .id("new-group")
                     .flex_none()
                     .size(px(22.))
-                    .rounded(px(5.))
+                    .rounded(px(ui_tokens::RADIUS_MD))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -4980,7 +4981,7 @@ impl Workspace {
         let th = &config::get().theme;
         let ft = th.filetree;
         let towards = if luminance(th.background) < 0.5 { 0xffffff } else { 0x000000 };
-        let hover = hsla(mix(th.background, towards, 0.09));
+        let hover = hsla(mix(th.background, towards, ui_tokens::SURFACE_2));
         let colors = TreeColors {
             fg: hsla(ft.foreground),
             dir: hsla(ft.directory),
@@ -5011,7 +5012,7 @@ impl Workspace {
                 .id(id)
                 .flex_none()
                 .size(px(22.))
-                .rounded(px(5.))
+                .rounded(px(ui_tokens::RADIUS_MD))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -5051,7 +5052,7 @@ impl Workspace {
             .items_center()
             .justify_between()
             .text_size(px(11.))
-            .text_color(hsla(mix(th.foreground, th.background, 0.4)))
+            .text_color(hsla(mix(th.foreground, th.background, ui_tokens::TEXT_DIM)))
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                 fold.update(cx, |t, cx| {
@@ -5255,13 +5256,13 @@ impl Render for Workspace {
             let th = &config::get().theme;
             let dark = luminance(th.background) < 0.5;
             let towards = if dark { 0xffffff } else { 0x000000 };
-            let bar_bg = bg_alpha(mix(th.background, towards, 0.07));
+            let bar_bg = bg_alpha(mix(th.background, towards, ui_tokens::SURFACE_1));
             let sel_bg = bg_alpha(th.background);
-            let hover_bg = bg_alpha(mix(th.background, towards, 0.12));
+            let hover_bg = bg_alpha(mix(th.background, towards, ui_tokens::SURFACE_2));
             let divider = hsla(mix(th.background, th.foreground, 0.25));
             let fg = hsla(th.foreground);
-            let fg_dim = hsla(mix(th.foreground, th.background, 0.4));
-            let close_hover = hsla(mix(th.background, towards, 0.24));
+            let fg_dim = hsla(mix(th.foreground, th.background, ui_tokens::TEXT_DIM));
+            let close_hover = hsla(mix(th.background, towards, ui_tokens::SURFACE_4));
             let this = cx.entity();
             let new_tab = this.clone();
             let n = tab_labels.len();
@@ -5372,7 +5373,7 @@ impl Render for Workspace {
             .bg(bg_alpha(th.background))
             // No top border: it painted a second translucent layer (a lighter band).
             .border_t_0()
-            .text_color(hsla(mix(th.foreground, th.background, 0.35)))
+            .text_color(hsla(mix(th.foreground, th.background, ui_tokens::TEXT_FAINT)))
             // Only transient notices on the left; the permanent items are the Claude usage and the clock.
             .left(self.notice.as_ref().map(|(_, n)| n.clone()).unwrap_or_default())
             .when(!self.usage_shown.0.is_empty(), |b| b.right(self.usage_element(th)))
@@ -5586,7 +5587,7 @@ fn tree_row(
         .flex_row()
         .items_center()
         .gap(px(3.))
-        .rounded(px(4.))
+        .rounded(px(ui_tokens::RADIUS_SM))
         .text_size(px(12.))
         .whitespace_nowrap()
         .overflow_hidden();
