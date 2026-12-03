@@ -56,6 +56,13 @@ fn accent_bar_v() -> gpui_kit::Div {
     div().absolute().left(px(2.)).top(px(5.)).bottom(px(5.)).w(px(ui_tokens::ACCENT_BAR)).rounded(px(1.)).bg(hsla(ui_tokens::ACCENT))
 }
 
+/// Inner accent ring for the keyboard-focused row (absolute overlay: layout and hit area unchanged).
+fn focus_ring() -> gpui_kit::Div {
+    let mut c = hsla(ui_tokens::ACCENT);
+    c.a = ui_tokens::FOCUS_RING_ALPHA;
+    div().absolute().inset_0().rounded(px(ui_tokens::RADIUS_SM)).border(px(ui_tokens::FOCUS_RING_W)).border_color(c)
+}
+
 /// Approximate perceived luminance, 0.0..=1.0.
 fn luminance(c: u32) -> f32 {
     let (r, g, b) = ((c >> 16) & 0xff, (c >> 8) & 0xff, c & 0xff);
@@ -4583,7 +4590,7 @@ impl Workspace {
                     })
                     .child(match icon {
                         // Image icon replaces the running dot: full colour while the bot runs, dimmed otherwise.
-                        Some(p) => bot_icon_slot(p, if live { fg } else { fg_dim }).opacity(if live { 1.0 } else { 0.5 }),
+                        Some(p) => bot_icon_slot(p, if live { fg } else { fg_dim }).opacity(if live { 1.0 } else { ui_tokens::DISABLED_OPACITY }),
                         None => div().flex_none().size(px(GROUP_ICON_PX)).flex().items_center().justify_center().text_size(px(9.)).child(if live { "●" } else { "○" }),
                     })
                     .child(div().flex_1().min_w(px(0.)).truncate().when(show_activity && busy == Some(crate::bot::Activity::Waiting), |d| d.text_color(attn)).child(if asking {
@@ -5031,6 +5038,7 @@ impl Workspace {
         let n = label.chars().count();
         let label = if n > max { format!("…{}", label.chars().skip(n - (max - 1)).collect::<String>()) } else { label };
 
+        let has_active_file = self.active_editor_path(cx).is_some();
         let btn = |id: &'static str, glyph: &'static str, f: fn(&mut Workspace, &mut Window, &mut Context<Workspace>)| {
             let this = this.clone();
             div()
@@ -5061,7 +5069,7 @@ impl Workspace {
             .child(div().flex_1().min_w(px(0.)).whitespace_nowrap().overflow_hidden().text_size(px(11.)).text_color(colors.muted).child(label))
             .child(btn("ft-refresh", "↻", |t, _, cx| t.tree_refresh(cx)))
             .child(btn("ft-sync", "⌖", |t, _, cx| t.tree_sync_root(cx)))
-            .child(btn("ft-reveal", "◎", |t, w, cx| t.tree_reveal(w, cx)));
+            .child(btn("ft-reveal", "◎", |t, w, cx| t.tree_reveal(w, cx)).when(!has_active_file, |d| d.opacity(ui_tokens::DISABLED_OPACITY)));
 
         // Section heading, same look as BOTS: click folds / unfolds the root bar and the rows.
         let open = self.tree_open;
@@ -5091,9 +5099,11 @@ impl Workspace {
         let row_this = this.clone();
         let list = uniform_list("filetree-rows", rows.len(), {
             let rows = rows.clone();
-            move |range, _, _| {
+            let tree_focus = self.tree_focus.clone();
+            move |range, window, _| {
+                let focused = tree_focus.is_focused(window);
                 range
-                    .map(|i| tree_row(i, &rows[i], Some(i) == sel_ix, active.as_ref(), git.get(&rows[i].path).filter(|_| rows[i].kind == RowKind::File), &colors, &row_this))
+                    .map(|i| tree_row(i, &rows[i], Some(i) == sel_ix, focused, active.as_ref(), git.get(&rows[i].path).filter(|_| rows[i].kind == RowKind::File), &colors, &row_this))
                     .collect::<Vec<_>>()
             }
         })
@@ -5607,6 +5617,7 @@ fn tree_row(
     ix: usize,
     row: &Row,
     selected: bool,
+    focused: bool,
     active: Option<&(PathBuf, PathBuf)>,
     git: Option<(crate::gitstatus::GitState, bool)>,
     c: &TreeColors,
@@ -5671,7 +5682,7 @@ fn tree_row(
             let badge = git.map(|(st, untracked)| {
                 div().flex_none().text_size(px(10.)).text_color(git_color(st, c)).child(st.badge(untracked))
             });
-            base.when(selected, |d| d.bg(c.sel).when(ui_tokens::ACCENT_BAR > 0.0, |d| d.child(accent_bar_v())))
+            base.when(selected, |d| d.bg(c.sel).when(ui_tokens::ACCENT_BAR > 0.0, |d| d.child(accent_bar_v())).when(focused && ui_tokens::FOCUS_RING_W > 0.0, |d| d.child(focus_ring())))
                 .when(!selected, |d| d.hover(|h| h.bg(c.hover)))
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, window, cx| {
