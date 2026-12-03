@@ -473,6 +473,18 @@ impl Node {
     }
 }
 
+/// `MINIMAL_TERMINAL_DEBUG_WAITING=1`: log (stderr) what the waiting-for-permission detection sees.
+fn debug_waiting() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("MINIMAL_TERMINAL_DEBUG_WAITING").is_some_and(|v| !v.is_empty() && v != "0"))
+}
+
+/// True about every 10 s (the poll runs twice a second) so the debug log shows the steady state too.
+fn debug_tick() -> bool {
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 20 == 0
+}
+
 /// `order` := the members of `now`, keeping the existing order and appending new ones (sorted by id so the
 /// result does not depend on hash order). True when it changed.
 fn sync_order<T: Copy + Eq + std::hash::Hash + Ord>(order: &mut Vec<T>, now: &std::collections::HashSet<T>) -> bool {
@@ -2688,7 +2700,13 @@ impl Workspace {
                         let Pane::Term(p) = &l else { continue };
                         let p = p.read(cx);
                         let runs_claude = p.probe.as_ref().is_some_and(|pr| pr.procs().iter().any(|i| rule.matches(i)));
-                        if runs_claude && crate::agent_icons::claude_asks_permission(&p.screen_tail(14)) {
+                        let asks = runs_claude && crate::agent_icons::claude_asks_permission(&p.screen_tail(14));
+                        if debug_waiting() && runs_claude && (asks != self.attention_panes.contains(&l.id()) || debug_tick()) {
+                            let tail = p.screen_tail(14);
+                            let last: Vec<&str> = tail.iter().rev().filter(|x| !x.trim().is_empty()).take(3).map(String::as_str).collect();
+                            eprintln!("[waiting] pane {:?} group {:?}: runs claude, prompt detected = {asks}; last lines: {last:?}", l.id(), g.name);
+                        }
+                        if asks {
                             now.insert(l.id());
                         }
                     }
@@ -2731,6 +2749,7 @@ impl Workspace {
                 for (name, _, _) in &self.bots {
                     for (session, id) in self.bot_panes.open(name, |id| live.contains(&id)) {
                         let mut a = crate::bot::read_state(&root.join(name), &session, now);
+                        let raw = a;
                         if a == Some(crate::bot::Activity::Waiting) {
                             // A No / Esc at the prompt leaves `waiting` behind: require the prompt on screen.
                             let on_screen = panes.iter().any(|p| match p {
@@ -2738,6 +2757,9 @@ impl Workspace {
                                 _ => false,
                             });
                             a = crate::bot::confirm_waiting(a, on_screen);
+                        }
+                        if debug_waiting() && (raw.is_some() || debug_tick()) {
+                            eprintln!("[waiting] bot {name} session {session}: hook state {raw:?}, after on-screen check {a:?}");
                         }
                         if let Some(a) = a {
                             if a == crate::bot::Activity::Waiting {
@@ -2761,7 +2783,17 @@ impl Workspace {
     /// True when the list changed.
     fn sync_waiting_order(&mut self) -> bool {
         let now: std::collections::HashSet<EntityId> = self.attention_panes.union(&self.bot_waiting_panes).copied().collect();
-        sync_order(&mut self.waiting_order, &now)
+        let changed = sync_order(&mut self.waiting_order, &now);
+        if changed && debug_waiting() {
+            eprintln!(
+                "[waiting] list changed: {} pane(s) (normal screen-detected {}, bot hook-detected {}): {:?}",
+                self.waiting_order.len(),
+                self.attention_panes.len(),
+                self.bot_waiting_panes.len(),
+                self.waiting_order
+            );
+        }
+        changed
     }
 
     /// Label of a waiting pane for the sidebar list: `bot · session` for a bot pane, else `group · tab`.
@@ -4456,6 +4488,7 @@ impl Workspace {
                 let (id, t) = (*id, this.clone());
                 div()
                     .id(ElementId::Name(format!("waiting-{i}").into()))
+                    .flex_none()
                     .flex()
                     .flex_row()
                     .items_center()
@@ -4528,6 +4561,7 @@ impl Workspace {
                 d.child(
                     div()
                         .mt_auto()
+                        .flex_none()
                         .flex()
                         .flex_col()
                         .gap(px(2.))
