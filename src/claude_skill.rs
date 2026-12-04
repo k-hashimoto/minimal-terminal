@@ -19,6 +19,19 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 pub const SKILL_NAME: &str = "minimal-terminal-config";
+/// The second skill on this installer (issue #112): lets Claude Code in a plain pane message a bot.
+pub const BOT_SEND_SKILL_NAME: &str = "minimal-terminal-bot-send";
+/// Both skills follow `ai.claude_skill.install`; each has its own mark / answer in its own state file.
+pub const SKILLS: &[&str] = &[SKILL_NAME, BOT_SEND_SKILL_NAME];
+
+/// Embedded files of one of `SKILLS`.
+pub fn files_of(name: &str) -> Option<&'static [(&'static str, &'static str)]> {
+    match name {
+        SKILL_NAME => Some(SKILL_FILES),
+        BOT_SEND_SKILL_NAME => Some(BOT_SEND_SKILL_FILES),
+        _ => None,
+    }
+}
 /// How long answering "no" suppresses the installer.
 pub const SNOOZE_SECS: u64 = 7 * 24 * 3600;
 
@@ -102,19 +115,28 @@ pub struct Env {
     /// `$CLAUDE_CONFIG_DIR` or `$HOME/.claude`.
     pub claude_dir: PathBuf,
     pub state_file: PathBuf,
+    /// Which skill (one of `SKILLS`): the directory under `skills/`.
+    pub name: &'static str,
 }
 
 impl Env {
     pub fn from_process() -> Option<Env> {
+        Self::for_skill(SKILL_NAME)
+    }
+
+    /// `name` is one of `SKILLS`. `minimal-terminal-config` keeps its original state file.
+    pub fn for_skill(name: &'static str) -> Option<Env> {
         let home = crate::config::home()?;
+        let file = if name == SKILL_NAME { "claude-skill.json".to_string() } else { format!("claude-skill-{name}.json") };
         Some(Env {
             claude_dir: claude_dir_from(std::env::var_os("CLAUDE_CONFIG_DIR"), &home),
-            state_file: home.join(".config/minimal-terminal/state/claude-skill.json"),
+            state_file: home.join(".config/minimal-terminal/state").join(file),
+            name,
         })
     }
 
     pub fn skill_dir(&self) -> PathBuf {
-        self.claude_dir.join("skills").join(SKILL_NAME)
+        self.claude_dir.join("skills").join(self.name)
     }
 }
 
@@ -457,7 +479,7 @@ mod tests {
         if with_claude {
             std::fs::create_dir_all(root.join(".claude")).unwrap();
         }
-        Env { claude_dir: root.join(".claude"), state_file: root.join(".config/minimal-terminal/state/claude-skill.json") }
+        Env { claude_dir: root.join(".claude"), state_file: root.join(".config/minimal-terminal/state/claude-skill.json"), name: SKILL_NAME }
     }
 
     const V1: &[(&str, &str)] = &[("SKILL.md", "one"), ("reference.md", "ref one")];
@@ -650,7 +672,7 @@ mod tests {
         // CLAUDE_CONFIG_DIR now points elsewhere: the old mark does not apply there
         let other = e.claude_dir.with_file_name("other-claude");
         std::fs::create_dir_all(&other).unwrap();
-        let e2 = Env { claude_dir: other, state_file: e.state_file.clone() };
+        let e2 = Env { claude_dir: other, state_file: e.state_file.clone(), name: SKILL_NAME };
         assert_eq!(plan(InstallMode::Always, &e2, V1, 0), Plan::Install);
         // a same-named directory there is not ours
         std::fs::create_dir_all(e2.skill_dir()).unwrap();
@@ -756,6 +778,38 @@ mod tests {
         std::fs::write(&p, "old").unwrap();
         write_script(&e).unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), INSTALL_SCRIPT);
+    }
+
+    #[test]
+    fn bot_send_skill_is_embedded_valid_and_named_like_its_directory() {
+        let files = files_of(BOT_SEND_SKILL_NAME).expect("embedded");
+        let md = files.iter().find(|(p, _)| *p == "SKILL.md").expect("SKILL.md").1;
+        let (front, _) = md.strip_prefix("---\n").expect("frontmatter").split_once("\n---\n").expect("closed");
+        let v: serde_yaml_ng::Value = serde_yaml_ng::from_str(front).expect("YAML");
+        assert_eq!(v["name"].as_str(), Some(BOT_SEND_SKILL_NAME));
+        assert!(v["description"].as_str().is_some_and(|d| d.contains("bot")));
+        assert!(files_of("nope").is_none());
+        for n in SKILLS {
+            assert!(files_of(n).is_some(), "{n}");
+        }
+    }
+
+    #[test]
+    fn skills_keep_separate_marks_answers_and_directories() {
+        let cfg = env(true);
+        let send = Env { name: BOT_SEND_SKILL_NAME, state_file: cfg.state_file.with_file_name("claude-skill-minimal-terminal-bot-send.json"), ..cfg.clone() };
+        assert_ne!(cfg.skill_dir(), send.skill_dir());
+        // installing / declining one does not touch the other
+        assert_eq!(launch(InstallMode::Always, &send, V1, 0, Reply::Yes), Plan::Install);
+        assert_eq!(plan(InstallMode::Ask, &cfg, V1, 0), Plan::Installer);
+        decline(&cfg, Choice::Never, 0).unwrap();
+        assert_eq!(plan(InstallMode::Always, &send, V1, 0), Plan::Nothing, "installed copy is current");
+        assert_eq!(load_state(&send).answer, Some(Answer::Installed));
+        assert_eq!(load_state(&cfg).answer, Some(Answer::Never));
+        // the user deletes the send skill: it is not brought back, whatever the mode
+        std::fs::remove_dir_all(send.skill_dir()).unwrap();
+        assert_eq!(plan(InstallMode::Always, &send, V1, 0), Plan::Nothing);
+        assert_eq!(plan(InstallMode::Ask, &send, V1, 0), Plan::Nothing);
     }
 
     #[test]
