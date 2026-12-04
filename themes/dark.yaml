@@ -20,6 +20,7 @@ ui:
   show_bots: true
   # Mark bots that are working (pulsing dot) or waiting for a permission (steady dot) in the BOTS list.
   show_bot_activity: true
+  notify_on_done: true
   # Show Claude Code's 5-hour (5h) / weekly (週) plan usage in the status bar once `usage tee` has recorded it.
   show_claude_usage: true
   # Show the current time (HH:MM, local) at the right end of the status bar.
@@ -217,6 +218,7 @@ theme:
     git_modified: "#e2c08d"     # file with uncommitted changes (M)
     git_added: "#73c991"        # new / untracked file (U, A)
   attention: "#e3b341"       # sidebar name of a group / bot whose Claude Code waits for a permission
+  attention_done: "#58a6ff"      # sidebar name of a group / bot whose Claude Code finished and waits for input (ui.notify_on_done)
   usage: "#56b6c2"           # status bar: Claude Code 5h / weekly plan usage
   minimized:              # bar a minimized pane folds into (unset => derived from foreground/background)
     background: "#343434"

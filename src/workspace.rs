@@ -107,14 +107,16 @@ fn group_icon_slot(rule: Option<&crate::agent_icons::IconRule>, color: Hsla) -> 
 
 /// Icon slot of a bot row: the bot home's `icon.*` or a built-in `icons/bots/*.svg` (SVGs take the text colour, rasters are drawn as they are).
 /// Activity marker at the right of a bot / session row. The slot is always the same size so the row does not
-/// shift: working = pulsing green dot (steady under Reduce Motion), waiting for a permission = steady amber, idle = empty.
-fn activity_dot(a: Option<crate::bot::Activity>, id: impl Into<ElementId>, reduce_motion: bool) -> AnyElement {
+/// shift: working = pulsing green dot (steady under Reduce Motion), waiting for a permission = steady amber,
+/// finished and waiting for input = steady `theme.attention_done` dot, idle = empty.
+fn activity_dot(a: Option<crate::bot::Activity>, id: impl Into<ElementId>, reduce_motion: bool, done_rgb: u32) -> AnyElement {
     use crate::bot::Activity;
     let slot = div().flex_none().size(px(8.)).flex().items_center().justify_center();
     let dot = |rgb: u32| div().size(px(6.)).rounded(px(3.)).bg(gpui_kit::rgb(rgb));
     match a {
         None => slot.into_any_element(),
         Some(Activity::Waiting) => slot.child(dot(ui_tokens::STATE_WARN)).into_any_element(),
+        Some(Activity::Done) => slot.child(dot(done_rgb)).into_any_element(),
         Some(Activity::Working) if reduce_motion => slot.child(dot(ui_tokens::STATE_OK)).into_any_element(),
         Some(Activity::Working) => slot
             .child(dot(ui_tokens::STATE_OK).with_animation(
@@ -775,6 +777,10 @@ pub struct Workspace {
     bot_activity: std::collections::HashMap<(String, String), crate::bot::Activity>,
     /// Terminal panes (of normal groups) whose screen shows a Claude Code permission prompt; refreshed by the poller.
     attention_panes: std::collections::HashSet<EntityId>,
+    /// Terminal panes of normal groups whose claude finished a turn and was not looked at since (`ui.notify_on_done`).
+    done_panes: std::collections::HashSet<EntityId>,
+    /// Working -> stopped transitions of those panes, from the screen.
+    done_detector: crate::agent_icons::DoneDetector<EntityId>,
     /// Panes of bot sessions whose permission prompt is waiting (hook state, confirmed on screen).
     bot_waiting_panes: std::collections::HashSet<EntityId>,
     /// Every pane waiting for a permission (normal + bot), oldest first: the sidebar's bottom list (issue #51).
@@ -853,6 +859,8 @@ impl Workspace {
             team_delete_ask: None,
             bot_activity: Default::default(),
             attention_panes: Default::default(),
+            done_panes: Default::default(),
+            done_detector: Default::default(),
             bot_waiting_panes: Default::default(),
             waiting_order: Vec::new(),
             usage: None,
@@ -2852,6 +2860,10 @@ impl Workspace {
     /// True when the set changed.
     fn refresh_attention(&mut self, cx: &App) -> bool {
         let mut now = std::collections::HashSet::new();
+        let mut claude_ids = std::collections::HashSet::new();
+        let visible = self.visible_pane_ids();
+        let notify = config::get().ui.notify_on_done;
+        let mut done = self.done_panes.clone();
         if let Some(rule) = crate::agent_icons::builtin_rule("claude") {
             for g in self.groups.iter().filter(|g| g.bot.is_none()) {
                 for t in &g.tabs {
@@ -2861,9 +2873,19 @@ impl Workspace {
                         let Pane::Term(p) = &l else { continue };
                         let p = p.read(cx);
                         let runs_claude = p.probe.as_ref().is_some_and(|pr| pr.procs().iter().any(|i| rule.matches(i)));
-                        let asks = runs_claude && crate::agent_icons::claude_asks_permission(&p.screen_tail(14));
+                        let tail = if runs_claude { p.screen_tail(14) } else { Vec::new() };
+                        let asks = runs_claude && crate::agent_icons::claude_asks_permission(&tail);
+                        if runs_claude {
+                            claude_ids.insert(l.id());
+                            // working -> stopped, in a pane nobody is looking at: finished, tell the user.
+                            let finished = self.done_detector.step(l.id(), crate::agent_icons::claude_is_working(&tail), asks);
+                            if finished && notify && !visible.contains(&l.id()) {
+                                done.insert(l.id());
+                            }
+                        } else {
+                            self.done_detector.forget(l.id());
+                        }
                         if debug_waiting() && runs_claude && (asks != self.attention_panes.contains(&l.id()) || debug_tick()) {
-                            let tail = p.screen_tail(14);
                             let last: Vec<&str> = tail.iter().rev().filter(|x| !x.trim().is_empty()).take(3).map(String::as_str).collect();
                             eprintln!("[waiting] pane {:?} group {:?}: runs claude, prompt detected = {asks}; last lines: {last:?}", l.id(), g.name);
                         }
@@ -2874,7 +2896,11 @@ impl Workspace {
                 }
             }
         }
-        if now == self.attention_panes {
+        // Looking at a pane (its tab is on screen, which includes typing into it) or claude leaving clears it.
+        done.retain(|id| notify && claude_ids.contains(id) && !visible.contains(id));
+        let done_changed = done != self.done_panes;
+        self.done_panes = done;
+        if now == self.attention_panes && !done_changed {
             return false;
         }
         self.attention_panes = now;
@@ -2886,6 +2912,35 @@ impl Workspace {
         let (items, high) = &self.usage_shown;
         let text = items.iter().map(|(l, p)| format!("{l} {p}%")).collect::<Vec<_>>().join("  ·  ");
         div().flex_none().text_color(hsla(if *high { th.attention } else { th.usage })).child(text).into_any_element()
+    }
+
+    /// Ids of the panes on screen now: the leaves of the current group's active tab.
+    fn visible_pane_ids(&self) -> std::collections::HashSet<EntityId> {
+        let mut leaves = Vec::new();
+        if let Some(t) = self.groups.get(self.cur).and_then(|g| g.tabs.get(g.active_tab)) {
+            t.root.leaves(&mut leaves);
+        }
+        leaves.iter().map(|l| l.id()).collect()
+    }
+
+    /// Whether a terminal pane of `g` has a finished-and-unseen Claude Code turn.
+    fn group_is_done(&self, g: &Group) -> bool {
+        g.tabs.iter().any(|t| {
+            let mut leaves = Vec::new();
+            t.root.leaves(&mut leaves);
+            leaves.iter().any(|l| self.done_panes.contains(&l.id()))
+        })
+    }
+
+    /// Sidebar name colour of a normal group: the permission colour wins over the finished colour.
+    fn group_name_color(&self, g: &Group, th: &config::ThemeConfig) -> Option<Hsla> {
+        if self.group_needs_attention(g) {
+            Some(hsla(th.attention))
+        } else if self.group_is_done(g) {
+            Some(hsla(th.attention_done))
+        } else {
+            None
+        }
     }
 
     /// Whether a terminal pane of `g` shows a Claude Code permission prompt.
@@ -2907,6 +2962,7 @@ impl Workspace {
                 let panes = self.all_panes();
                 let live: std::collections::HashSet<EntityId> = panes.iter().map(|p| p.id()).chain(self.covered.values().map(Pane::id)).collect();
                 let now = crate::bot::unix_secs();
+                let visible = self.visible_pane_ids();
                 for (name, _, _) in &self.bots {
                     for (session, id) in self.bot_panes.open(name, |id| live.contains(&id)) {
                         let mut a = crate::bot::read_state(&root.join(name), &session, now);
@@ -2925,6 +2981,15 @@ impl Workspace {
                             if debug_waiting() {
                                 let last: Vec<&str> = tail.iter().rev().filter(|x| !x.trim().is_empty()).take(8).map(String::as_str).collect();
                                 eprintln!("[waiting] bot {name} session {session}: pane found = {}, prompt on screen = {on_screen}, last lines (newest first): {last:?}", !tail.is_empty());
+                            }
+                        }
+                        if a == Some(crate::bot::Activity::Done) {
+                            if !config::get().ui.notify_on_done {
+                                a = None;
+                            } else if visible.contains(&id) {
+                                // Looked at (the pane is on screen, typing included): the mark is spent.
+                                let _ = crate::bot::write_state(&root.join(name), &session, "idle", now);
+                                a = None;
                             }
                         }
                         if debug_waiting() && (raw.is_some() || debug_tick()) {
@@ -4323,7 +4388,8 @@ impl Workspace {
         // Reserve the icon slot in every row once any group shows one, so the names line up.
         let any_icon = agents.iter().any(|a| a.is_some());
         let attn = hsla(th.attention);
-        let attention: Vec<bool> = self.groups.iter().map(|g| g.bot.is_none() && self.group_needs_attention(g)).collect();
+        let done_c = hsla(th.attention_done);
+        let name_color: Vec<Option<Hsla>> = self.groups.iter().map(|g| if g.bot.is_none() { self.group_name_color(g, th) } else { None }).collect();
         let new_g = this.clone();
         let grab = this.clone();
         let items = self.groups.iter().enumerate().filter(|(_, g)| g.bot.is_none()).map(|(i, g)| {
@@ -4375,7 +4441,7 @@ impl Workspace {
                         .child(t)
                         .children(self.rename_marked.as_ref().map(|(m, _)| div().underline().child(m.clone())))
                         .child("▏"),
-                    None => div().flex_1().min_w(px(0.)).truncate().when(attention[i], |d| d.text_color(attn)).child(g.name.clone()),
+                    None => div().flex_1().min_w(px(0.)).truncate().when_some(name_color[i], |d, c| d.text_color(c)).child(g.name.clone()),
                 })
                 .child(div().flex_none().text_size(px(11.)).text_color(fg_dim).child(count.to_string()))
                 .when(can_delete, |d| {
@@ -4607,12 +4673,12 @@ impl Workspace {
                         Some(p) => bot_icon_slot(p, if live { fg } else { fg_dim }).opacity(if live { 1.0 } else { ui_tokens::DISABLED_OPACITY }),
                         None => div().flex_none().size(px(GROUP_ICON_PX)).flex().items_center().justify_center().text_size(px(9.)).child(if live { "●" } else { "○" }),
                     })
-                    .child(div().flex_1().min_w(px(0.)).truncate().when(show_activity && busy == Some(crate::bot::Activity::Waiting), |d| d.text_color(attn)).child(if asking {
+                    .child(div().flex_1().min_w(px(0.)).truncate().when(show_activity && busy == Some(crate::bot::Activity::Waiting), |d| d.text_color(attn)).when(show_activity && busy == Some(crate::bot::Activity::Done), |d| d.text_color(done_c)).child(if asking {
                         format!("削除? {name}{}", if live { " (実行中のペインは閉じない)" } else { "" })
                     } else {
                         name.clone()
                     }))
-                    .when(show_activity && !asking, |d| d.child(activity_dot(busy, format!("bot-dot-{i}"), reduce)))
+                    .when(show_activity && !asking, |d| d.child(activity_dot(busy, format!("bot-dot-{i}"), reduce, th.attention_done)))
                     .when(asking, |d| {
                         d.child(small_btn(8000 + i as u64).text_color(fg).on_mouse_down(MouseButton::Left, move |_, _, cx| {
                             cx.stop_propagation();
@@ -4670,7 +4736,7 @@ impl Workspace {
                             })
                             .child(div().flex_none().w(px(10.)).text_color(badge.1).child(badge.0))
                             .child(div().flex_1().min_w(px(0.)).truncate().child(text))
-                            .when(show_activity, |d| d.child(activity_dot(act, ElementId::from((id.clone(), "dot")), reduce)))
+                            .when(show_activity, |d| d.child(activity_dot(act, ElementId::from((id.clone(), "dot")), reduce, th.attention_done)))
                     };
                     {
                         let n = name.clone();
@@ -4719,6 +4785,7 @@ impl Workspace {
                         let badge = match (is_open, act) {
                             (true, Some(crate::bot::Activity::Working)) => ("▶", ok_c),
                             (true, Some(crate::bot::Activity::Waiting)) => ("!", hot_c),
+                            (true, Some(crate::bot::Activity::Done)) => ("✓", done_c),
                             (true, None) => ("●", fg),
                             (false, _) => ("○", fg_dim),
                         };
@@ -4887,14 +4954,13 @@ impl Workspace {
         let fg_dim = hsla(mix(th.foreground, th.background, ui_tokens::TEXT_DIM));
         let sel_bg = hsla(mix(th.background, towards, ui_tokens::SURFACE_3));
         let hover = hsla(mix(th.background, towards, ui_tokens::SURFACE_2));
-        let attn = hsla(th.attention);
         let this = cx.entity();
         let icons_on = config::get().ui.show_group_icons;
         let can_delete = self.groups.iter().filter(|g| g.bot.is_none()).count() > 1;
         let tabs = self.groups.iter().enumerate().filter(|(_, g)| g.bot.is_none()).map(|(i, g)| {
             let selected = i == self.cur;
             let agent = if icons_on { self.group_agent(g, cx) } else { None };
-            let attention = self.group_needs_attention(g);
+            let name_color = self.group_name_color(g, th);
             let editing = self.renaming.as_ref().filter(|(r, _)| *r == i).map(|(_, t)| t.clone());
             let (sel, ren, del) = (this.clone(), this.clone(), this.clone());
             div()
@@ -4939,7 +5005,7 @@ impl Workspace {
                         .child(t)
                         .children(self.rename_marked.as_ref().map(|(m, _)| div().underline().child(m.clone())))
                         .child("▏"),
-                    None => div().when(attention, |d| d.text_color(attn)).child(g.name.clone()),
+                    None => div().when_some(name_color, |d, c| d.text_color(c)).child(g.name.clone()),
                 })
                 .when(can_delete, |d| {
                     d.child(

@@ -59,7 +59,7 @@ minimal-terminal bot delete <name> [--yes]
   - AGENTS.md を注入する理由: bot の cwd は workdir で bot home はその祖先でも子でもないため、`CLAUDE.md` (`@AGENTS.md`) は claude に自動では読まれない。注入しないと journal や MEMORY.md の書式の規則が届かない (#54)。
   - `--settings` はユーザー/プロジェクトの settings・hooks を上書きせず、フックは併用される。
   - 「最初に読む」を導入文に置かない理由: 導入文 (システムプロンプト) は残るが、指示としての「最初のターンに読む」は `/clear`・`/compact` 後に実行されないため。
-- `state --home DIR --session NAME working|waiting|idle`: 作業状況 hook が呼ぶ内部用。状態ファイルを書く。常に exit 0。
+- `state --home DIR --session NAME working|waiting|done|idle`: 作業状況 hook が呼ぶ内部用。状態ファイルを書く。常に exit 0。
 - `context --home DIR`: 上記フックが呼ぶ内部用。bot home の AGENTS.md・ROLE.md・MEMORY.md を見出し付きで標準出力する (アプリ外でも可)。
 - `sessions <name>`: その bot の過去セッション (id・セッション名・経過時間・要約) を新しい順に最大10件表示 (アプリ外でも可)。`run --resume <id>` で再開する。
 - `delete <name> [--yes]`: bot home を削除する。確認 (y/N、`--yes` で省略)。詳細は「削除」節。
@@ -104,10 +104,12 @@ Groups 表示のグループ一覧の下に折りたたみ可能な `BOTS <件�
   | `UserPromptSubmit` (作業開始) | working |
   | `PostToolUse` (承認後の再開と、長い作業中の時刻更新) | working |
   | `Notification` (matcher `permission_prompt`) | waiting |
-  | `Stop` (作業終了)、`SessionEnd` | idle |
+  | `Stop` (作業終了) | done (完了して入力待ち。#85) |
+  | `SessionEnd` | idle |
 
   `idle_prompt` の通知は使わない: 作業が終わってしばらく入力が無いだけで、「承認待ち」ではなく待機中だから。
-- **状態ファイル**: `<bot home>/.run/<セッション名>.state`。1 行 `working|waiting|idle <unix 秒>`。一時ファイルへ書いて rename (原子的)。`bot state` は失敗しても常に exit 0 で、claude を止めない。
+- **状態ファイル**: `<bot home>/.run/<セッション名>.state`。1 行 `working|waiting|done|idle <unix 秒>`。一時ファイルへ書いて rename (原子的)。`bot state` は失敗しても常に exit 0 で、claude を止めない。
+- **完了通知 (#85)**: `done` はサイドバーの bot 名・点・セッション行 (`✓`) を `theme.attention_done` 色にする (許可待ちの `theme.attention` とは別色)。表示の優先は waiting > working > done。**解除**は、そのペインが画面に出ている (今のグループのアクティブタブにある。入力もこれに含まれる) と app が状態ファイルに `idle` を書くことで行う。UserPromptSubmit で working に戻る。`ui.notify_on_done: false` なら done は表示しない。通常グループには hook を入れず、画面判定 (`claude_is_working`: `esc to interrupt` 行が出ていたペインから 2 回連続で消えた) で同じ通知を出す (`agent_icons::DoneDetector`)。
 - **読み方**: 既存の 500ms ポーリングに相乗りし、**サイドバーから起動して今開いているペインのセッションだけ**の状態ファイル (数個の小さなファイル) を読む。bots の stamp (ディレクトリ/yaml/ROLE.md の mtime) には含めず、読んだ結果が変わったときだけ再描画する。アニメーションは作業中の点がある間だけ gpui が再描画する (無ければ常時再描画は走らない)。
 - **異常終了への備え**: ペインが閉じたセッションの状態は読まない (claude が Stop なしで落ちて `working` が残っても点かない)。`working` は 10 分、`waiting` は 60 分更新が無ければ無効 (待機扱い)。Esc での中断は Stop が来ないことがあり、その場合は最大 10 分 (または次の hook まで) 作業中のまま残る。1 回のツール実行が 10 分を超えると、その間は待機に見える。
 - **Reduce Motion**: gpui が起動時に macOS の「視差効果を減らす」を読む (`App::reduce_motion`)。有効なら脈動せず緑の静止点。設定側にアニメーションだけを止める項目は持たない (`ui.show_bot_activity: false` で表示ごと消せる)。
@@ -160,7 +162,7 @@ BOTS セクションのヘッダ右 (`▾` の左) の `⚙` から、bot の設
 - 負荷対策: 展開/`bot sessions` 実行時のみ読む。cwd ディレクトリの jsonl を更新が新しい順に最大 40 ファイル調べ、各ファイルは先頭 64KB と末尾 32KB だけ読み、最大 10 件返す。
 - **サイドバーの一覧**: 各 bot 行の `▸`/`▾` で開閉 (既定は閉。状態は保存しない)。展開時と、その bot の新規起動時に読み込む。先頭に「＋ 新規セッション」、続けて作成済みセッションを新しい順に「`●`/`○` 番号 経過時間 要約」で表示する。
   - **整理 (#20)**: 行は**セッション名ごとに 1 行** (`/clear` や resume は新しい .jsonl を作るが名前を引き継ぐので、同名の古いファイルは代表 (最新ファイル) の行に折りたたみ、行末に `(+N)` と出す。要約・経過時間は最新のもの。`bot_sessions::list` は名前単位で、`Session.earlier` に古い `(id, modified)` を持つ。resume は代表の id)。**開いているセッションを先頭**にまとめ (件数に含めず常に全部)、過去分は下に「過去」として既定 3 件 (`bot_sessions::PAST_DEFAULT`)、残りは「もっと見る (+N)」/「閉じる」で展開 (保存しない)。開いているものと過去の両方があるときだけ「開いている」「過去」の見出しを出す。
-  - **状態バッジ**: 行頭の記号と色で区別する (色だけに頼らず記号も変える): `▶` 緑 = working、`!` 注意色 = waiting、`●` 通常色 = 開いていて idle (state なし)、`○` 薄色 = 閉じている。右端の点 (`activity_dot`) は従来どおり。**フォーカス中**のセッション (今のタブのアクティブペイン) は行の背景と文字色を強調し、タブ切替に追従する。
+  - **状態バッジ**: 行頭の記号と色で区別する (色だけに頼らず記号も変える): `▶` 緑 = working、`!` 注意色 = waiting、`✓` 完了色 (`theme.attention_done`) = done (完了して未確認)、`●` 通常色 = 開いていて idle (state なし)、`○` 薄色 = 閉じている。右端の点 (`activity_dot`) は従来どおり。**フォーカス中**のセッション (今のタブのアクティブペイン) は行の背景と文字色を強調し、タブ切替に追従する。
   - 古いファイルの展開表示・自動アーカイブは範囲外。
   - `●` = 開いている (サイドバーから起動した生きているペインがある)。クリックでそのタブをアクティブにする。
   - `○` = 閉じている。クリックで新規タブに `claude --resume <id>` (導入文・フック・`--name` は通常の run と同じ)。

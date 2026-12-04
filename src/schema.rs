@@ -163,6 +163,16 @@ pub struct UiSection {
     /// The pulse is static when the OS "Reduce motion" setting is on.
     #[schemars(extend("x-apply" = "immediate"))]
     pub show_bot_activity: Option<bool>,
+    /// Mark a group (or BOTS row and its session row) in the sidebar when its Claude Code finishes and waits for
+    /// input: the name takes `theme.attention_done` (blue by default, distinct from the amber permission colour),
+    /// and a bot row also gets a steady dot of that colour. The mark clears when you look at that pane (its group
+    /// becomes the active one) or type into it, and is never shown for the group you are already looking at; a
+    /// permission prompt wins over it. Bots report the finish through the `Stop` hook that `bot run` passes (sessions
+    /// opened before this version show nothing until reopened and need `ui.show_bot_activity`); normal groups are
+    /// detected from the screen (a pane that showed Claude Code's `esc to interrupt` line stops showing it), so a
+    /// pane that was already idle when the app started is not marked. false: no finish marks.
+    #[schemars(extend("x-apply" = "immediate"))]
+    pub notify_on_done: Option<bool>,
     /// Show Claude Code's plan usage in the bottom status bar (the only other item besides the clock and transient notices), as `5h 23%  ·  週 41%` (the 5-hour window and the
     /// weekly one; each is read independently, there is no daily figure). The numbers come from the statusLine data Claude Code hands to
     /// `minimal-terminal usage tee`, which `bot run` sets up for bot sessions; for other claude sessions chain it
@@ -468,6 +478,8 @@ pub struct ThemeColors {
     pub filetree: Option<FiletreeColorsSection>,
     /// Sidebar name colour of a group (or BOTS row) whose Claude Code is waiting for a permission prompt (unset => amber derived from the background).
     pub attention: Option<Color>,
+    /// Sidebar name colour of a group (or BOTS row) whose Claude Code finished and waits for input (`ui.notify_on_done`; unset => blue derived from the background).
+    pub attention_done: Option<Color>,
     /// Status bar colour of the Claude Code plan usage (`ui.show_claude_usage`; unset => blue/teal derived from the background).
     pub usage: Option<Color>,
     /// Bar a minimized pane (`toggle_minimize_pane`) folds into.
@@ -1141,6 +1153,7 @@ ui:
   group_tabs: true
   show_bots: false
   show_bot_activity: false
+  notify_on_done: false
   show_claude_usage: false
   show_clock: false
   mascot: false

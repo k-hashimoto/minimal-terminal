@@ -86,6 +86,8 @@ pub struct ThemeConfig {
     pub filetree: FiletreeColors,
     /// Sidebar name colour of a group / bot whose Claude Code waits for a permission (`theme.attention`).
     pub attention: u32,
+    /// Sidebar name colour of a group / bot whose Claude Code finished and waits for input (`theme.attention_done`).
+    pub attention_done: u32,
     /// Status bar colour of the Claude Code plan usage (`theme.usage`).
     pub usage: u32,
     /// Bar a minimized pane folds into (`theme.minimized`).
@@ -224,6 +226,8 @@ pub struct UiConfig {
     pub show_bots: bool,
     /// Mark the BOTS rows whose claude is working / waiting for a permission (needs the hooks `bot run` passes).
     pub show_bot_activity: bool,
+    /// Mark a group / bot in the sidebar when its Claude Code finishes and waits for input (`theme.attention_done`).
+    pub notify_on_done: bool,
     /// Show Claude Code's 5-hour / weekly plan usage in the status bar (needs the data `usage tee` records).
     pub show_claude_usage: bool,
     /// Show the local time (HH:MM) in the status bar.
@@ -330,7 +334,7 @@ const DEFAULT_CONFIG_YAML: &str = DARK_THEME_YAML;
 /// Empty starting point that the embedded YAML is applied onto.
 fn blank() -> Config {
     Config {
-        ui: UiConfig { sidebar_width: 0.0, show_group_icons: false, group_tabs: false, show_bots: false, show_bot_activity: false, show_claude_usage: false, show_clock: false, mascot: false, pane_border: PaneBorder::Normal, group_icons: Vec::new() },
+        ui: UiConfig { sidebar_width: 0.0, show_group_icons: false, group_tabs: false, show_bots: false, show_bot_activity: false, notify_on_done: false, show_claude_usage: false, show_clock: false, mascot: false, pane_border: PaneBorder::Normal, group_icons: Vec::new() },
         session: SessionConfig { restore: true, restore_window: true, resume_claude: true, save_interval_secs: 2 },
         ai: AiConfig { claude_skill_install: crate::claude_skill::InstallMode::Ask },
         filetree: FiletreeConfig { root: None, show_hidden: false, respect_gitignore: true, max_entries: 5000 },
@@ -370,6 +374,7 @@ fn blank() -> Config {
             editor: derive_editor_colors(0, 0),
             filetree: derive_filetree_colors(0, 0),
             attention: derive_attention_color(0, 0),
+            attention_done: derive_attention_done_color(0, 0),
             usage: derive_usage_color(0, 0),
             minimized: derive_minimized_colors(0, 0),
         },
@@ -958,7 +963,7 @@ pub(crate) fn expand_tilde(v: &str) -> PathBuf {
 }
 
 fn read_ui(m: &Mapping, out: &mut UiConfig) {
-    check_keys(m, "ui.", &["sidebar_width", "show_group_icons", "group_tabs", "show_bots", "show_bot_activity", "show_claude_usage", "show_clock", "mascot", "pane_border", "group_icons"]);
+    check_keys(m, "ui.", &["sidebar_width", "show_group_icons", "group_tabs", "show_bots", "show_bot_activity", "notify_on_done", "show_claude_usage", "show_clock", "mascot", "pane_border", "group_icons"]);
     if let Some(v) = field::<bool>(m, "ui", "show_group_icons") {
         out.show_group_icons = v;
     }
@@ -970,6 +975,9 @@ fn read_ui(m: &Mapping, out: &mut UiConfig) {
     }
     if let Some(v) = field::<bool>(m, "ui", "show_bot_activity") {
         out.show_bot_activity = v;
+    }
+    if let Some(v) = field::<bool>(m, "ui", "notify_on_done") {
+        out.notify_on_done = v;
     }
     if let Some(v) = field::<bool>(m, "ui", "show_claude_usage") {
         out.show_claude_usage = v;
@@ -1358,7 +1366,7 @@ fn load_theme_layer(spec: &str, dir: Option<&std::path::Path>, theme_dirs: &[Pat
 }
 
 fn read_theme(m: &Mapping, sec: &str, out: &mut ThemeConfig) {
-    check_keys(m, &format!("{sec}."), &["mode", "foreground", "background", "ansi", "editor", "filetree", "attention", "usage", "minimized"]);
+    check_keys(m, &format!("{sec}."), &["mode", "foreground", "background", "ansi", "editor", "filetree", "attention", "attention_done", "usage", "minimized"]);
     if let Some(s) = field::<String>(m, sec, "mode") {
         match s.as_str() {
             "dark" => out.mode = ThemeModeSetting::Dark,
@@ -1382,6 +1390,13 @@ fn read_theme(m: &Mapping, sec: &str, out: &mut ThemeConfig) {
         Some(c) => out.attention = c,
         None if ["foreground", "background"].iter().any(|k| m.get(*k).is_some_and(|v| !v.is_null())) => {
             out.attention = derive_attention_color(out.foreground, out.background)
+        }
+        None => {}
+    }
+    match color_field(m, sec, "attention_done") {
+        Some(c) => out.attention_done = c,
+        None if ["foreground", "background"].iter().any(|k| m.get(*k).is_some_and(|v| !v.is_null())) => {
+            out.attention_done = derive_attention_done_color(out.foreground, out.background)
         }
         None => {}
     }
@@ -1548,6 +1563,12 @@ pub fn derive_minimized_colors(fg: u32, bg: u32) -> MinimizedColors {
 pub fn derive_attention_color(_fg: u32, bg: u32) -> u32 {
     let light = (((bg >> 16) & 0xff) * 299 + ((bg >> 8) & 0xff) * 587 + (bg & 0xff) * 114) > 128_000;
     if light { 0x9a6700 } else { 0xe3b341 }
+}
+
+/// "Finished, waiting for input" colour (blue), cooler and calmer than the amber attention colour.
+pub fn derive_attention_done_color(_fg: u32, bg: u32) -> u32 {
+    let light = (((bg >> 16) & 0xff) * 299 + ((bg >> 8) & 0xff) * 587 + (bg & 0xff) * 114) > 128_000;
+    if light { 0x0969da } else { 0x58a6ff }
 }
 
 /// Status bar usage colour (blue / teal) derived from the background's lightness.
@@ -1754,7 +1775,7 @@ mod tests {
             let v: Value = serde_yaml_ng::from_str(y).unwrap();
             let m = v.as_mapping().unwrap();
             for (sec, keys) in [
-                ("ui", &["sidebar_width", "show_group_icons", "group_tabs", "show_bots", "show_bot_activity", "show_claude_usage", "show_clock", "pane_border", "group_icons"][..]),
+                ("ui", &["sidebar_width", "show_group_icons", "group_tabs", "show_bots", "show_bot_activity", "notify_on_done", "show_claude_usage", "show_clock", "pane_border", "group_icons"][..]),
                 (
                     "editor",
                     &["tab_width", "insert_spaces", "line_numbers", "wrap", "open_split", "set_editor_env", "syntax_highlight", "syntax_max_bytes", "large_file_warn_bytes"],
@@ -1763,7 +1784,7 @@ mod tests {
                 ("font", &["family", "fallback", "size", "line_height"]),
                 ("window", &["columns", "rows", "opacity", "blur"]),
                 ("terminal", &["working_directory", "new_tab_cwd", "scrollback", "env"]),
-                ("theme", &["mode", "foreground", "background", "ansi", "attention", "usage", "minimized"]),
+                ("theme", &["mode", "foreground", "background", "ansi", "attention", "attention_done", "usage", "minimized"]),
             ] {
                 let s = m.get(sec).and_then(|s| s.as_mapping()).unwrap_or_else(|| panic!("{name}: {sec}"));
                 for k in keys {

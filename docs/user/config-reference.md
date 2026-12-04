@@ -30,6 +30,7 @@
 | `ui.show_group_icons` | 真偽値 | `true` | グループ一覧の名前の左に、そのグループで動いている AI エージェント CLI (Claude Code / Antigravity CLI など) のアイコンを出す。各ターミナルペインのフォアグラウンドプロセスを約 1 秒ごとにバックグラウンドで調べる (false またはグループ一覧が非表示の間は調べない) | 即時 |
 | `ui.group_tabs` | 真偽値 | `false` | 【実験的】グループの切替をサイドバーからタイトルバー行 (サイドバーボタンの右) のタブ列へ移す。通常グループごとに 1 タブ (エージェントアイコン・承認待ちの色・`+` で新規・ダブルクリック/右クリックでリネーム・× で閉じる。最後の 1 つは閉じられない)。幅を超えたら横スクロール。on の間、サイドバーは Groups 一覧と Groups/Files 切替をやめ、ファイルツリーと BOTS 一覧だけになる。Bot グループにはタブを出さない。`new_group` / `next_group` / `prev_group` はそのまま使える。`false` で従来のサイドバー一覧 | 即時 |
 | `ui.show_bot_activity` | 真偽値 | `true` | BOTS の行に作業状況を出す。作業中 = 緑の点が脈動、権限確認待ち = 琥珀色の静止点 (bot 名は `theme.attention` 色)、待機中 = 表示なし。複数セッションは一番忙しいものを行に、各セッション行にも個別に出す。OS の「視差効果を減らす」が有効なら静止。この版以前に開いたセッションには出ない (開き直すと有効)。詳細は [bots.md](bots.md) | 即時 |
+| `ui.notify_on_done` | 真偽値 | `true` | Claude Code が処理を終えて入力待ちになったとき、サイドバーのグループ名 / bot 名 (と bot の点・セッション行) を `theme.attention_done` 色にする。そのペインを見る・入力すると消え、今見ているグループには出ない。権限確認待ちが優先。bot は Stop hook、通常グループは画面判定。`false` で通知なし。詳細は [bots.md](bots.md) | 即時 |
 | `ui.show_claude_usage` | 真偽値 | `true` | 下バー右側に Claude Code のプラン使用率を `5h 23%  ·  週 41%` で出す (5 時間枠と週枠。日次の値は無い)。データが無い間・窓が期限切れ・`rate_limits` を返さないプランでは非表示。90% 以上は `theme.attention` の色。取得方法は [claude-usage.md](claude-usage.md) | 即時 |
 | `ui.show_clock` | 真偽値 | `true` | 下バー右端に現在時刻 (ローカル時刻の `HH:MM`) を出す。分が変わるたびに更新 | 即時 |
 | `ui.mascot` | 真偽値 | `false` | グループタブ列 (`ui.group_tabs` 有効時) の右端に小さなドット絵のねこを出す。2〜5 秒に一度まばたき・しっぽ振りをする (動くのは表示中でウィンドウがアクティブなときだけ。「視差効果を減らす」では静止)。ウィンドウが狭い (約 700px 未満) ときはタブを優先して隠れる | 即時 |
@@ -171,6 +172,7 @@ Claude Code に設定を変更させるスキルの自動インストール ([cl
 | `theme.editor.cursor` | `"#rrggbb"` | `"#aeafad"` | エディタのカーソル色 | 即時 |
 | `theme.editor.search_match` | `"#rrggbb"` | `"#613214"` | 検索の一致の背景色 | 即時 |
 | `theme.editor.search_current` | `"#rrggbb"` | `"#9e6a03"` | 現在の一致の背景色 | 即時 |
+| `theme.attention_done` | `"#rrggbb"` | dark `#58a6ff` / light `#0969da` (省略時は背景から導出した青) | Claude Code が処理を終えて入力待ちのグループ名 / BOTS の bot 名の色 ([theme.md](theme.md#完了の色)) | 即時 |
 | `theme.attention` | `"#rrggbb"` | dark `#e3b341` / light `#9a6700` (省略時は背景から導出した琥珀色) | Claude Code が権限確認 (許可プロンプト) を待っているグループ名 / BOTS の bot 名の色 ([theme.md](theme.md#承認待ちの色)) | 即時 |
 | `theme.editor.syntax.<カテゴリ>` | `"#rrggbb"` | カテゴリごと ([theme.md](theme.md)) | シンタックスハイライトの色。カテゴリ: `keyword` `string` `escape` `comment` `function` `type` `number` `constant` `variable` `property` `operator` `punctuation` `tag` `attribute` `heading` `link` `emphasis` `strong` `code` (計 19 種)。他のレイヤーにも色が無いカテゴリは前景色 | 即時 |
 
