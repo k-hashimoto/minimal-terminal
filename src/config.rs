@@ -2323,6 +2323,26 @@ mod tests {
         }
     }
 
+    /// `modern-roomy` also states tab_layout / show_tab_meta / wrap; a config.yaml still wins layer by layer, so an
+    /// existing `group_tabs: true` keeps the title bar tabs, and the other built-in themes are unchanged.
+    #[test]
+    fn modern_roomy_theme_defaults_and_overrides() {
+        let c = parse("theme: modern-roomy\n", "t");
+        assert_eq!((c.ui.tab_layout, c.ui.show_tab_meta, c.editor.wrap), (TabLayout::Sidebar, true, true));
+        assert_eq!((c.window.titlebar_style, c.ui.show_bot_activity), (TitlebarStyle::Hidden, true));
+        assert_eq!(parse("theme: modern-roomy\nwindow:\n  titlebar_style: transparent\n", "t").window.titlebar_style, TitlebarStyle::Transparent);
+        // The owner's config.yaml (group_tabs: true, mascot: true) is not overridden by the theme's tab_layout.
+        let c = parse("theme: modern-roomy\nui:\n  group_tabs: true\n  mascot: true\n", "t");
+        assert_eq!((c.ui.tab_layout, c.ui.group_tabs, c.ui.mascot), (TabLayout::Titlebar, true, true));
+        let c = parse("theme: modern-roomy\nui:\n  tab_layout: titlebar\n  show_tab_meta: false\neditor:\n  wrap: false\n", "t");
+        assert_eq!((c.ui.tab_layout, c.ui.show_tab_meta, c.editor.wrap), (TabLayout::Titlebar, false, false));
+        // Every other built-in theme keeps the old defaults.
+        for name in crate::themes::embedded_names().into_iter().filter(|n| n != "modern-roomy") {
+            let c = parse(&format!("theme: {name}\n"), "t");
+            assert_eq!((c.ui.tab_layout, c.ui.show_tab_meta, c.editor.wrap), (TabLayout::Sidebar, false, false), "{name}");
+        }
+    }
+
     #[test]
     fn titlebar_style_defaults_to_the_current_look_and_rejects_bad_values() {
         assert_eq!(Config::default().window.titlebar_style, TitlebarStyle::Transparent);
@@ -2334,9 +2354,10 @@ mod tests {
             assert_eq!(c.window.titlebar_style, TitlebarStyle::Transparent, "{bad}");
             assert!(w.iter().any(|m| m.contains("titlebar_style")), "{bad}: {w:?}");
         }
-        // Every built-in theme keeps the default look, and config.yaml can still switch it.
+        // Every built-in theme but `modern-roomy` keeps the default look, and config.yaml can still switch it.
         for name in crate::themes::embedded_names() {
-            assert_eq!(parse(&format!("theme: {name}\n"), "t").window.titlebar_style, TitlebarStyle::Transparent, "{name}");
+            let want = if name == "modern-roomy" { TitlebarStyle::Hidden } else { TitlebarStyle::Transparent };
+            assert_eq!(parse(&format!("theme: {name}\n"), "t").window.titlebar_style, want, "{name}");
             assert_eq!(parse(&format!("theme: {name}\nwindow:\n  titlebar_style: hidden\n"), "t").window.titlebar_style, TitlebarStyle::Hidden, "{name}");
         }
     }

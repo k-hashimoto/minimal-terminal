@@ -1,6 +1,7 @@
 # yaml-language-server: $schema=../config.schema.json
 # minimal-terminal theme: modern-roomy  (dark colors with a roomier, rounder look; all other settings equal dark's)
-# Based on dark.yaml: only ui.corner_radius / pane_padding / sidebar_padding / tab_bar_height differ.
+# Based on dark.yaml: only ui.corner_radius / pane_padding / sidebar_padding / tab_bar_height, ui.tab_layout (sidebar),
+# ui.show_tab_meta (true), editor.wrap (true) and window.titlebar_style (hidden) differ.
 # Set them back to 7 / 1 / 8 / 38 (or 0 / 1 / 8 / 38 for square corners) to get dark's density.
 # This file accepts every setting that config.yaml accepts (ui / font / window / terminal / theme).
 # Precedence: built-in defaults < this theme file < keys explicitly written in config.yaml.
@@ -17,13 +18,16 @@ ui:
   show_group_icons: true
   # EXPERIMENTAL: move group switching from the sidebar to tabs in the title bar row (the sidebar then shows files + bots only).
   group_tabs: false
+  # Where the groups are switched: sidebar | titlebar. This theme states it (sidebar); a config.yaml that writes
+  # `tab_layout` or the deprecated `group_tabs` wins over it (layer by layer).
+  tab_layout: sidebar
   # List the bots (experimental, ~/.minimal-terminal/bots; see docs/bot-spec.md) under the groups in the
   # sidebar; click one to run it. Hidden while there are no bots. Applied immediately on reload.
   show_bots: true
   # Mark bots that are working (pulsing dot) or waiting for a permission (steady dot) in the BOTS list.
   show_bot_activity: true
   notify_on_done: true
-  show_tab_meta: false
+  show_tab_meta: true
   # Look and density (px). corner_radius: rounding of rows, buttons, menus and tabs (0 = square; 0-16).
   # pane_padding: space around each pane's content (0-24). sidebar_padding: inner padding of the sidebar (0-24).
   # tab_bar_height: height of the tab bar (30-56). All apply immediately on reload.
@@ -59,7 +63,7 @@ editor:
   tab_width: 2            # 1-16; tab stop width, and the number of spaces the Tab key inserts
   insert_spaces: true     # true: Tab key inserts spaces / false: inserts a tab character
   line_numbers: true      # show the line number gutter
-  wrap: false             # true: soft-wrap long lines / false: horizontal scrolling
+  wrap: true              # true: soft-wrap long lines / false: horizontal scrolling
   open_split: auto        # auto | right | down; where `mt-edit` (and $EDITOR) opens a NEW editor split. auto: right, but below the calling pane when it already sits in a side-by-side split (keeps widths); right/down: always that direction
   set_editor_env: false   # true: shells in terminal panes get EDITOR/VISUAL="mt-edit --wait" (terminal.env wins)
   syntax_highlight: true  # tree-sitter syntax highlighting (by file extension; see docs/user/editor.md for languages)
@@ -94,6 +98,7 @@ window:
   rows: 31                # restart required
   opacity: 1.0            # 0.0-1.0; alpha of the background (text stays opaque). Changes are immediate, except crossing 1.0 (restart required)
   blur: false             # blur behind the window (macOS; only when opacity < 1.0). Restart required
+  titlebar_style: hidden  # transparent | hidden. hidden: no traffic-light buttons; the top row still moves the window. Immediate (macOS)
   # background_image:     # drawn behind everything; only visible when opacity < 1.0 (immediate)
   #   path: ./bg.png      # relative paths are resolved from THIS file's directory; ~ and absolute paths work too
   #   fit: cover          # cover | contain | stretch | center
