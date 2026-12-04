@@ -637,6 +637,7 @@ pub fn effective_json(cfg: &Config, raw_startup: Option<&Value>) -> Value {
             "rows": cfg.window.rows,
             "opacity": num(cfg.window.opacity),
             "blur": cfg.window.blur,
+            "titlebar_style": cfg.window.titlebar_style.name(),
             "background_image": match &cfg.window.background_image {
                 Some(b) => json!({
                     "path": b.path.display().to_string(),

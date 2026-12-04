@@ -53,6 +53,7 @@ minimal-terminal は `config` サブコマンドで、設定の場所・項目�
 - テーマを替えても色が変わらないなら、config.yaml 側に `theme.*` / `font.*` が残っている。`config show --resolved` で `origin: config` の項目を探し、不要なら config.yaml から消す。
 - 組み込みテーマ名: `dark` / `light` / `solarized-dark` / `solarized-light` / `gruvbox-dark` / `gruvbox-light` / `dracula` / `nord` / `tokyo-night` / `lagoon-dark` / `lagoon-light` / `dark-glass` (dark の配色に `window.opacity: 0.6` と `blur: true` を足した透過版)。`theme: nord` のように名前で選ぶ(`config themes` で一覧)。
 - グループタブの置き場所は `ui.tab_layout: sidebar | titlebar`(従来の `ui.group_tabs` は非推奨だが読む)。この 2 キーだけは、キー単位ではなく**層単位**で解決する: テーマと config.yaml のうち、どちらかのキーを書いている一番上の層が勝つ(組み込みテーマが書く `group_tabs: false` は config.yaml を上書きしない)。同じ層に両方あれば `tab_layout` 優先。自作テーマに `tab_layout` を書かない。`ui.mascot` は `titlebar` が前提。
+- タイトルバーは `window.titlebar_style: transparent | hidden`(macOS。`hidden` は信号機ボタンを隠すだけで、上端の行は残りドラッグで移動できる。OS 標準タイトルバー(`native`)は選べない)。再起動不要。
 - 「ダーク時だけ/ライト時だけ」の設定は config.yaml ではなく自作テーマファイル(`config theme-export light > <config dir>/themes/mylight.yaml` で作り、`theme: mylight.yaml`)に書く。
 - **`themes/builtin/` 配下と `config.schema.json`、`docs/` は編集しない**(アプリが起動のたびに書き戻す)。リポジトリの `themes/*.yaml` も個人設定として書き換えない。
 

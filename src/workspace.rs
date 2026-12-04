@@ -146,6 +146,13 @@ pub const PANE_BORDER: f32 = 1.0;
 pub const TITLEBAR_INSET: f32 = 28.0;
 /// Left padding of that row so the toggle sits right of the traffic lights.
 const TITLEBAR_LEFT: f32 = 78.0;
+/// Left padding of that row while `window.titlebar_style: hidden` (no traffic lights).
+const TITLEBAR_LEFT_HIDDEN: f32 = 10.0;
+
+/// Left padding of the top row in effect (`window.titlebar_style`).
+fn titlebar_left() -> f32 {
+    if config::get().window.titlebar_style == config::TitlebarStyle::Hidden { TITLEBAR_LEFT_HIDDEN } else { TITLEBAR_LEFT }
+}
 /// Width of the invisible drag handle on the sidebar's right edge.
 const SIDEBAR_GRAB: f32 = 6.0;
 const TAB_BAR_HEIGHT: f32 = 38.0;
@@ -255,7 +262,16 @@ pub fn apply_theme_mode(cx: &mut App) {
 /// Root's own style (refined after the plugin's) overrides it: clear when translucent,
 /// the theme background otherwise. Called at startup and after every config reload, so
 /// crossing opacity 1.0 or toggling blur needs no restart.
+/// Show or hide the traffic-light buttons (`window.titlebar_style`); a no-op off macOS.
+pub fn apply_titlebar_style(window: &mut Window) {
+    #[cfg(target_os = "macos")]
+    window.set_native_titlebar_visibility(config::get().window.titlebar_style != config::TitlebarStyle::Hidden);
+    #[cfg(not(target_os = "macos"))]
+    let _ = window;
+}
+
 pub fn apply_window_background(window: &mut Window, cx: &mut App) {
+    apply_titlebar_style(window);
     use gpui_kit::{base::Root, Styled as _, WindowBackgroundAppearance};
     let w = config::get().window.clone();
     let translucent = w.opacity < 1.0;
@@ -4742,7 +4758,7 @@ impl Workspace {
             .flex_none()
             .w_full()
             .h(px(TITLEBAR_INSET))
-            .pl(px(TITLEBAR_LEFT))
+            .pl(px(titlebar_left()))
             .relative()
             .flex()
             .flex_row()
@@ -5547,7 +5563,7 @@ impl Workspace {
             .min_w(px(0.))
             .h_full()
             // Start at the left edge of the tab bar below (after the sidebar), but not under the toggle button.
-            .ml(px(((if self.sidebar { self.sidebar_px() } else { 0.0 }) + TAB_BAR_PAD_X).max(TITLEBAR_LEFT + 30.0 + 8.0) - TITLEBAR_LEFT - 30.0))
+            .ml(px(((if self.sidebar { self.sidebar_px() } else { 0.0 }) + TAB_BAR_PAD_X).max(titlebar_left() + 30.0 + 8.0) - titlebar_left() - 30.0))
             .pr(px(8.))
             .flex()
             .flex_row()
@@ -6517,7 +6533,7 @@ impl EntityInputHandler for Workspace {
                     gpui_kit::size(px(7.0), b.size.height),
                 ));
             }
-            (((if self.sidebar { self.sidebar_px() } else { 0.0 }) + TAB_BAR_PAD_X).max(TITLEBAR_LEFT + 38.0) + 8.0 + cols as f32 * 7.0, 3.0)
+            (((if self.sidebar { self.sidebar_px() } else { 0.0 }) + TAB_BAR_PAD_X).max(titlebar_left() + 38.0) + 8.0 + cols as f32 * 7.0, 3.0)
         } else {
             ((16.0 + cols as f32 * 7.0).min(self.sidebar_px() - 24.0), TITLEBAR_INSET + 8.0 + 24.0 + 2.0 + *ix as f32 * 30.0)
         };

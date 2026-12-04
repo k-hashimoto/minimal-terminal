@@ -48,7 +48,27 @@ pub struct WindowConfig {
     pub opacity: f32,
     /// Blur what is behind the window (only effective when `opacity` < 1).
     pub blur: bool,
+    /// `window.titlebar_style`.
+    pub titlebar_style: TitlebarStyle,
     pub background_image: Option<BackgroundImage>,
+}
+
+/// `window.titlebar_style`: how the (always transparent, content-under-it) title bar looks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TitlebarStyle {
+    /// The traffic-light buttons are drawn over the top row (the look since the first version).
+    Transparent,
+    /// The traffic-light buttons are hidden; the top row stays and still moves the window.
+    Hidden,
+}
+
+impl TitlebarStyle {
+    pub fn name(self) -> &'static str {
+        match self {
+            TitlebarStyle::Transparent => "transparent",
+            TitlebarStyle::Hidden => "hidden",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -394,6 +414,7 @@ fn blank() -> Config {
             rows: 0,
             opacity: 1.0,
             blur: false,
+            titlebar_style: TitlebarStyle::Transparent,
             background_image: None,
         },
         terminal: TerminalConfig {
@@ -1176,7 +1197,7 @@ impl EditorConfig {
 }
 
 fn read_window(m: &Mapping, out: &mut WindowConfig) {
-    check_keys(m, "window.", &["columns", "rows", "opacity", "blur", "background_image"]);
+    check_keys(m, "window.", &["columns", "rows", "opacity", "blur", "titlebar_style", "background_image"]);
     if let Some(v) = positive_usize(m, "window", "columns", 1000) {
         out.columns = v;
     }
@@ -1185,6 +1206,13 @@ fn read_window(m: &Mapping, out: &mut WindowConfig) {
     }
     if let Some(v) = unit_f32(m, "window", "opacity") {
         out.opacity = v;
+    }
+    if let Some(v) = field::<String>(m, "window", "titlebar_style") {
+        match v.as_str() {
+            "transparent" => out.titlebar_style = TitlebarStyle::Transparent,
+            "hidden" => out.titlebar_style = TitlebarStyle::Hidden,
+            other => warn(format!("invalid `window.titlebar_style`: `{other}` (expected transparent|hidden); using default")),
+        }
     }
     if let Some(v) = field::<bool>(m, "window", "blur") {
         out.blur = v;
@@ -2246,6 +2274,24 @@ mod tests {
         let c = parse_in("theme: t.yaml\neditor:\n  open_split: right\n", &d);
         assert_eq!((c.editor.open_split, c.editor.set_editor_env), (OpenSplit::Right, true));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn titlebar_style_defaults_to_the_current_look_and_rejects_bad_values() {
+        assert_eq!(Config::default().window.titlebar_style, TitlebarStyle::Transparent);
+        assert_eq!(parse("window:\n  titlebar_style: hidden\n", "t").window.titlebar_style, TitlebarStyle::Hidden);
+        assert_eq!(parse("window:\n  titlebar_style: transparent\n", "t").window.titlebar_style, TitlebarStyle::Transparent);
+        // `native` is not offered (it would need a restart): warned about, default kept.
+        for bad in ["native", "tabs", "1", "true"] {
+            let (c, w) = capture_warnings(|| parse(&format!("window:\n  titlebar_style: {bad}\n"), "t"));
+            assert_eq!(c.window.titlebar_style, TitlebarStyle::Transparent, "{bad}");
+            assert!(w.iter().any(|m| m.contains("titlebar_style")), "{bad}: {w:?}");
+        }
+        // Every built-in theme keeps the default look, and config.yaml can still switch it.
+        for name in crate::themes::embedded_names() {
+            assert_eq!(parse(&format!("theme: {name}\n"), "t").window.titlebar_style, TitlebarStyle::Transparent, "{name}");
+            assert_eq!(parse(&format!("theme: {name}\nwindow:\n  titlebar_style: hidden\n"), "t").window.titlebar_style, TitlebarStyle::Hidden, "{name}");
+        }
     }
 
     #[test]

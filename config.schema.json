@@ -2413,6 +2413,20 @@
           "x-apply": "immediate",
           "default": false
         },
+        "titlebar_style": {
+          "description": "Title bar look (macOS). `transparent`: the window content runs under a transparent title bar and the\ntraffic-light buttons (close / minimise / zoom) sit at the top left of the top row (the look so far).\n`hidden`: the buttons are hidden and the row's left padding shrinks; the top row (sidebar button, and\nthe group tabs with `ui.tab_layout: titlebar`) stays where it is and dragging its empty space still\nmoves the window. Without the buttons use the `minimize_window` / `toggle_fullscreen` / `quit` actions\n(menu or keybindings). A native, non-transparent title bar is not offered: it needs the window to be\ncreated that way, so it could not apply without a restart. Other platforms ignore this.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "transparent",
+            "hidden",
+            null
+          ],
+          "x-apply": "immediate",
+          "default": "transparent"
+        },
         "background_image": {
           "description": "Image drawn behind everything; only visible when opacity < 1.",
           "anyOf": [
