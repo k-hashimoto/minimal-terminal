@@ -4409,15 +4409,18 @@ impl Workspace {
             let head = div()
                 .id("bots-head")
                 .flex_none()
-                .h(px(24.))
-                .px(px(8.))
+                .h(px(ui_tokens::ROW_H))
+                .px(px(ui_tokens::ROW_PAD_X))
                 .mt(px(6.))
                 .flex()
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .text_size(px(11.))
+                .text_size(px(ui_tokens::TEXT_SM))
+                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                 .text_color(fg_dim)
+                .rounded(px(ui_tokens::RADIUS_MD))
+                .hover(|h| h.bg(hover))
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     tg.update(cx, |t, cx| {
@@ -4443,8 +4446,9 @@ impl Workspace {
                                 .items_center()
                                 .justify_center()
                                 .text_size(px(15.))
-                                .text_color(fg)
-                                .hover(|h| h.bg(hover))
+                                .text_color(fg_dim)
+                                .hover(|h| h.bg(sel_bg).text_color(fg))
+                                .tooltip(|_, cx| cx.new(|_| crate::editor::PathTip("チーム / Bot を作成".into())).into())
                                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                                     cx.stop_propagation();
                                     new_team_btn.update(cx, |t, cx| t.open_prompt(PromptKind::NewTeam, window, cx));
@@ -4459,7 +4463,9 @@ impl Workspace {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .hover(|h| h.bg(hover).text_color(fg))
+                                .text_color(fg_dim)
+                                .hover(|h| h.bg(sel_bg).text_color(fg))
+                                .tooltip(|_, cx| cx.new(|_| crate::editor::PathTip("Bot の設定を開く".into())).into())
                                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                                     cx.stop_propagation();
                                     cfg_btn.update(cx, |t, cx| t.open_bot_config(window, cx));
@@ -4765,12 +4771,16 @@ impl Workspace {
                     .flex_row()
                     .items_center()
                     .gap(px(6.))
-                    .h(px(26.))
-                    .px(px(8.))
+                    .h(px(ui_tokens::ROW_H))
+                    .px(px(ui_tokens::ROW_PAD_X))
                     .rounded(px(ui_tokens::RADIUS_MD))
-                    .text_size(px(12.))
+                    .text_size(px(ui_tokens::TEXT_MD))
                     .text_color(fg)
                     .hover(|h| h.bg(hover))
+                    .tooltip({
+                        let full = self.waiting_label(id, cx);
+                        move |_, cx| cx.new(|_| crate::editor::PathTip(full.clone().into())).into()
+                    })
                     .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                         t.update(cx, |t, cx| t.activate_pane(id, window, cx));
@@ -4802,9 +4812,10 @@ impl Workspace {
                         .flex_row()
                         .items_center()
                         .justify_between()
-                        .h(px(24.))
-                        .px(px(8.))
-                        .text_size(px(11.))
+                        .h(px(ui_tokens::ROW_H))
+                        .px(px(ui_tokens::ROW_PAD_X))
+                        .text_size(px(ui_tokens::TEXT_SM))
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                         .text_color(fg_dim)
                         .child("GROUPS")
                         .child(
@@ -4816,8 +4827,9 @@ impl Workspace {
                                 .items_center()
                                 .justify_center()
                                 .text_size(px(15.))
-                                .text_color(fg)
-                                .hover(|h| h.bg(hover))
+                                .text_color(fg_dim)
+                                .hover(|h| h.bg(hover).text_color(fg))
+                                .tooltip(|_, cx| cx.new(|_| crate::editor::PathTip("新しいグループ".into())).into())
                                 .cursor_pointer()
                                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                                     new_g.update(cx, |this, cx| this.new_group(window, cx));
@@ -4840,7 +4852,7 @@ impl Workspace {
                         .pt(px(6.))
                         .border_t_1()
                         .border_color(edge)
-                        .child(div().h(px(20.)).px(px(8.)).text_size(px(11.)).text_color(attn).child("承認待ち"))
+                        .child(div().h(px(ui_tokens::ROW_H)).px(px(ui_tokens::ROW_PAD_X)).flex().items_center().text_size(px(ui_tokens::TEXT_SM)).font_weight(gpui_kit::FontWeight::SEMIBOLD).text_color(attn).child("承認待ち"))
                         .children(waiting_rows),
                 )
             })
