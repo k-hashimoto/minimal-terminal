@@ -587,6 +587,7 @@ pub fn effective_json(cfg: &Config, raw_startup: Option<&Value>) -> Value {
         "ui": {
             "sidebar_width": num(cfg.ui.sidebar_width),
             "show_group_icons": cfg.ui.show_group_icons,
+            "tab_layout": cfg.ui.tab_layout.name(),
             "group_tabs": cfg.ui.group_tabs,
             "show_bots": cfg.ui.show_bots,
             "show_bot_activity": cfg.ui.show_bot_activity,
@@ -671,7 +672,25 @@ fn lookup_yaml<'a>(m: &'a serde_yaml_ng::Mapping, path: &str) -> Option<&'a Valu
     cur.filter(|v| !v.is_null())
 }
 
+/// Whether `layer` writes a usable `ui.tab_layout` / `ui.group_tabs` (the pair is resolved together, see
+/// `config::layer_tab_layout`; no warnings here).
+fn writes_tab_layout(layer: &serde_yaml_ng::Mapping) -> bool {
+    let ui = lookup_yaml(layer, "ui").and_then(|v| v.as_mapping());
+    ui.is_some_and(|ui| {
+        ui.get("tab_layout").and_then(|v| v.as_str()).is_some_and(|s| s == "sidebar" || s == "titlebar") || ui.get("group_tabs").is_some_and(|v| v.is_bool())
+    })
+}
+
 fn origin_of(path: &str, layers: &Layers) -> &'static str {
+    if path == "ui.tab_layout" || path == "ui.group_tabs" {
+        return if writes_tab_layout(&layers.config) {
+            "config"
+        } else if writes_tab_layout(&layers.theme) {
+            "theme"
+        } else {
+            "default"
+        };
+    }
     if lookup_yaml(&layers.config, path).is_some() {
         "config"
     } else if lookup_yaml(&layers.theme, path).is_some() {
