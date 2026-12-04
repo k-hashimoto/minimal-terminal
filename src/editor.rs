@@ -392,13 +392,19 @@ impl EditorPane {
         cx.notify();
     }
 
-    /// Dragging in the preview extends the selection; past the top or bottom edge it also scrolls.
+    /// Dragging in the preview extends the selection; near the top or bottom edge it also scrolls.
     fn preview_move(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
         if !self.preview_drag {
             return;
         }
-        let (top, bottom) = (self.origin.y + px(TOOLBAR_H), self.origin.y + self.view.height);
-        let dy = if e.position.y < top { 24.0 } else if e.position.y > bottom { -24.0 } else { 0.0 };
+        // The button was released outside the pane (no mouse-up reaches us there): the drag is over.
+        if e.pressed_button.is_none() {
+            self.preview_drag = false;
+            return;
+        }
+        // Moves stop arriving once the pointer leaves the pane, so scroll when it is near the edge, not past it.
+        let (top, bottom, edge) = (self.origin.y + px(TOOLBAR_H), self.origin.y + self.view.height, px(24.0));
+        let dy = if e.position.y < top + edge { 24.0 } else if e.position.y > bottom - edge { -24.0 } else { 0.0 };
         if dy != 0.0 {
             let (off, max) = (self.preview_scroll.offset(), f32::from(self.preview_scroll.max_offset().y));
             self.preview_scroll.set_offset(point(off.x, px((f32::from(off.y) + dy).clamp(-max, 0.0))));
