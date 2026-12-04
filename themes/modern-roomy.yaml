@@ -1,5 +1,5 @@
 # yaml-language-server: $schema=../config.schema.json
-# minimal-terminal theme: modern  (dark colors with a roomier, rounder look; all other settings equal dark's)
+# minimal-terminal theme: modern-roomy  (dark colors with a roomier, rounder look; all other settings equal dark's)
 # Based on dark.yaml: only ui.corner_radius / pane_padding / sidebar_padding / tab_bar_height differ.
 # Set them back to 7 / 1 / 8 / 38 (or 0 / 1 / 8 / 38 for square corners) to get dark's density.
 # This file accepts every setting that config.yaml accepts (ui / font / window / terminal / theme).

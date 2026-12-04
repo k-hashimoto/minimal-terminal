@@ -1917,7 +1917,7 @@ mod tests {
             let n = file.trim_end_matches(".yaml");
             let c = parse(&format!("theme: {n}\n"), "t");
             assert_eq!((c.font.size, c.window.columns, c.terminal.scrollback), (11.0, 129, 10_000), "{n}");
-            if n != "dark" && n != "dark-glass" && n != "modern" {
+            if n != "dark" && n != "dark-glass" && n != "modern-roomy" {
                 assert_ne!((c.theme.foreground, c.theme.background), (0xd4d4d4, 0x1e1e1e), "{n}");
             }
         }
@@ -2314,11 +2314,11 @@ mod tests {
             assert_eq!((c.ui.corner_radius, c.ui.pane_padding, c.ui.sidebar_padding, c.ui.tab_bar_height), (7.0, 1.0, 8.0, 38.0), "{key}: {bad}");
             assert!(w.iter().any(|m| m.contains(key)), "{key}: {bad}: {w:?}");
         }
-        // Only `modern` is rounder / roomier; every other built-in theme keeps the current density.
+        // Only `modern-roomy` is rounder / roomier; every other built-in theme keeps the current density.
         for name in crate::themes::embedded_names() {
             let u = parse(&format!("theme: {name}\n"), "t").ui;
             let got = (u.corner_radius, u.pane_padding, u.sidebar_padding, u.tab_bar_height);
-            let want = if name == "modern" { (12.0, 6.0, 12.0, 42.0) } else { (7.0, 1.0, 8.0, 38.0) };
+            let want = if name == "modern-roomy" { (12.0, 6.0, 12.0, 42.0) } else { (7.0, 1.0, 8.0, 38.0) };
             assert_eq!(got, want, "{name}");
         }
     }
