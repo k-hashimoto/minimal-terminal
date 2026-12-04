@@ -561,6 +561,47 @@ pub fn list(root: &Path) -> Vec<(BotConfig, String)> {
     v
 }
 
+/// `~/.config/minimal-terminal/state/bot_order.json`: the sidebar order the user dragged the bots into
+/// (a JSON array of bot names). Kept apart from session.json so it survives with `session.restore` off.
+pub fn order_path() -> Option<PathBuf> {
+    crate::session::state_dir().map(|d| d.join("bot_order.json"))
+}
+
+pub fn load_order_from(path: &Path) -> Vec<String> {
+    std::fs::read(path).ok().and_then(|b| serde_json::from_slice::<Vec<String>>(&b).ok()).unwrap_or_default()
+}
+
+pub fn save_order_to(path: &Path, order: &[String]) -> std::io::Result<()> {
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, serde_json::to_vec(order).unwrap_or_default())?;
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+/// Sort `items` by the saved `order`. Names the order does not list (new bots) go last in their current
+/// order; names it lists that no longer exist are ignored.
+pub fn sort_by_saved_order<T>(items: &mut [T], name: impl Fn(&T) -> &str, order: &[String]) {
+    items.sort_by_key(|t| order.iter().position(|n| n == name(t)).unwrap_or(usize::MAX));
+}
+
+/// Move `from` to where `to` is in `names` (dropping onto a row below puts it after that row, onto a row
+/// above puts it before). None when either name is missing or they are the same.
+pub fn reorder(names: &[String], from: &str, to: &str) -> Option<Vec<String>> {
+    let fi = names.iter().position(|n| n == from)?;
+    let ti = names.iter().position(|n| n == to)?;
+    if fi == ti {
+        return None;
+    }
+    let mut v = names.to_vec();
+    let x = v.remove(fi);
+    v.insert(ti, x);
+    Some(v)
+}
+
 /// Where `delete` put the bot home.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Deleted {
@@ -1632,6 +1673,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn bot_order_reorder_and_apply() {
+        let s = |a: &[&str]| a.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let names = s(&["a", "b", "c", "d"]);
+        // down: after the target; up: before it
+        assert_eq!(reorder(&names, "a", "c"), Some(s(&["b", "c", "a", "d"])));
+        assert_eq!(reorder(&names, "d", "b"), Some(s(&["a", "d", "b", "c"])));
+        assert_eq!(reorder(&names, "a", "a"), None);
+        assert_eq!(reorder(&names, "a", "zz"), None);
+        // saved order: unlisted (new) bots last, deleted ones ignored
+        let mut v = s(&["a", "b", "c", "new"]);
+        sort_by_saved_order(&mut v, |x| x.as_str(), &s(&["c", "gone", "a"]));
+        assert_eq!(v, s(&["c", "a", "b", "new"]));
+        let mut v = s(&["a", "b"]);
+        sort_by_saved_order(&mut v, |x| x.as_str(), &[]);
+        assert_eq!(v, s(&["a", "b"]));
+    }
+
+    #[test]
+    fn bot_order_file_roundtrip_and_garbage() {
+        let d = tmp("order");
+        let p = d.join("state/bot_order.json");
+        assert!(load_order_from(&p).is_empty());
+        save_order_to(&p, &["b".into(), "a".into()]).unwrap();
+        assert_eq!(load_order_from(&p), vec!["b".to_string(), "a".to_string()]);
+        let names: Vec<String> = std::fs::read_dir(p.parent().unwrap()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, vec!["bot_order.json".to_string()]);
+        std::fs::write(&p, "not json").unwrap();
+        assert!(load_order_from(&p).is_empty());
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

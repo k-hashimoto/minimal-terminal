@@ -109,6 +109,7 @@ Groups 表示のグループ一覧の下に折りたたみ可能な `BOTS <件�
 
   `idle_prompt` の通知は使わない: 作業が終わってしばらく入力が無いだけで、「承認待ち」ではなく待機中だから。
 - **状態ファイル**: `<bot home>/.run/<セッション名>.state`。1 行 `working|waiting|done|idle <unix 秒>`。一時ファイルへ書いて rename (原子的)。`bot state` は失敗しても常に exit 0 で、claude を止めない。
+- **並べ替え (#87)**: 単体 bot の行 (チーム所属は除く) をドラッグ&ドロップで並べ替える。下の行へ落とすとその行の後ろ、上の行へ落とすと前に入り、その側に線 (`theme.attention_done` 色) を出す。順序は bot 名の JSON 配列として `~/.config/minimal-terminal/state/bot_order.json` に保存 (session.restore に依存しない)。一覧は保存順→未登録 (新規) は末尾 (名前順)、存在しない名前は無視 (`bot::sort_by_saved_order` / `bot::reorder`)。行のクリック (Shift で新規セッション) は mouse-up の click で処理し、ドラッグ開始では bot を切り替えない。
 - **完了通知 (#85)**: `done` はサイドバーの bot 名・点・セッション行 (`✓`) を `theme.attention_done` 色にする (許可待ちの `theme.attention` とは別色)。表示の優先は waiting > working > done。**解除**は、そのペインが画面に出ている (今のグループのアクティブタブにある。入力もこれに含まれる) と app が状態ファイルに `idle` を書くことで行う。UserPromptSubmit で working に戻る。`ui.notify_on_done: false` なら done は表示しない。通常グループには hook を入れず、画面判定 (`claude_is_working`: `esc to interrupt` 行が出ていたペインから 2 回連続で消えた) で同じ通知を出す (`agent_icons::DoneDetector`)。
 - **読み方**: 既存の 500ms ポーリングに相乗りし、**サイドバーから起動して今開いているペインのセッションだけ**の状態ファイル (数個の小さなファイル) を読む。bots の stamp (ディレクトリ/yaml/ROLE.md の mtime) には含めず、読んだ結果が変わったときだけ再描画する。アニメーションは作業中の点がある間だけ gpui が再描画する (無ければ常時再描画は走らない)。
 - **異常終了への備え**: ペインが閉じたセッションの状態は読まない (claude が Stop なしで落ちて `working` が残っても点かない)。`working` は 10 分、`waiting` は 60 分更新が無ければ無効 (待機扱い)。Esc での中断は Stop が来ないことがあり、その場合は最大 10 分 (または次の hook まで) 作業中のまま残る。1 回のツール実行が 10 分を超えると、その間は待機に見える。
