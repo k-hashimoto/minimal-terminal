@@ -303,6 +303,58 @@ pub fn claude_asks_permission(lines: &[String]) -> bool {
     items.len() >= 2 && lines.iter().any(|l| l.contains("Enter to select") && l.contains("Esc to cancel"))
 }
 
+/// Whether the bottom of a Claude Code screen shows the "working" status line, e.g.
+/// `✻ Thinking… (12s · ↑ 1.2k tokens · esc to interrupt)`. It depends on that wording (like the permission menu
+/// check), so a Claude Code release that rewords it silently disables the done notification of normal groups;
+/// the unit tests pin the wording we know.
+pub fn claude_is_working(lines: &[String]) -> bool {
+    lines.iter().any(|l| l.to_ascii_lowercase().contains("esc to interrupt"))
+}
+
+/// Turns the per-poll "is claude working in this pane" observations into "just finished" events: a pane that was
+/// seen working and then shows no working line for two polls in a row (so the gap between two tool calls is not
+/// mistaken for a finish) is done. A pane never seen working (a fresh empty prompt) never is. A permission
+/// prompt on screen is not a finish: the turn is only paused.
+pub struct DoneDetector<T> {
+    working: std::collections::HashSet<T>,
+    quiet: std::collections::HashMap<T, u8>,
+}
+
+impl<T: Copy + Eq + std::hash::Hash> Default for DoneDetector<T> {
+    fn default() -> Self {
+        Self { working: Default::default(), quiet: Default::default() }
+    }
+}
+
+impl<T: Copy + Eq + std::hash::Hash> DoneDetector<T> {
+    /// Feed one poll of pane `id`; true exactly when it just finished.
+    pub fn step(&mut self, id: T, working: bool, asks_permission: bool) -> bool {
+        if working {
+            self.working.insert(id);
+            self.quiet.remove(&id);
+            return false;
+        }
+        if asks_permission || !self.working.contains(&id) {
+            self.quiet.remove(&id);
+            return false;
+        }
+        let n = self.quiet.entry(id).or_insert(0);
+        *n += 1;
+        if *n < 2 {
+            return false;
+        }
+        self.working.remove(&id);
+        self.quiet.remove(&id);
+        true
+    }
+
+    /// Forget a pane that no longer runs claude (or was closed).
+    pub fn forget(&mut self, id: T) {
+        self.working.remove(&id);
+        self.quiet.remove(&id);
+    }
+}
+
 // --- process probing ------------------------------------------------------
 
 /// A terminal pane's PTY, probed for its foreground process group. Shared with the
@@ -467,6 +519,44 @@ mod tests {
         assert!(super::claude_asks_permission(&menu));
         assert!(!super::claude_asks_permission(&v(&["Enter to select · ↑/↓ to navigate · Esc to cancel"])), "footer alone is not enough");
         assert!(!super::claude_asks_permission(&v(&["1. a", "2. b"])), "numbered list alone is not enough");
+    }
+
+    #[test]
+    fn claude_working_line() {
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(super::claude_is_working(&v(&["", "✻ Thinking… (12s · ↑ 1.2k tokens · esc to interrupt)", "❯ "])));
+        assert!(super::claude_is_working(&v(&["* Running… (esc to interrupt)"])));
+        assert!(super::claude_is_working(&v(&["✽ Pondering… (3s · Esc to interrupt)"])));
+        assert!(!super::claude_is_working(&v(&["❯ ", "  ? for shortcuts"])));
+        assert!(!super::claude_is_working(&[]));
+    }
+
+    #[test]
+    fn done_detector_transitions() {
+        let mut d: super::DoneDetector<u32> = Default::default();
+        // fresh empty prompt: never seen working, never done
+        for _ in 0..5 {
+            assert!(!d.step(1, false, false));
+        }
+        // working, a one-poll gap (between tool calls), working again: not done
+        assert!(!d.step(1, true, false));
+        assert!(!d.step(1, false, false));
+        assert!(!d.step(1, true, false));
+        // working then stopped for two polls: done exactly once
+        assert!(!d.step(1, false, false));
+        assert!(d.step(1, false, false));
+        assert!(!d.step(1, false, false));
+        assert!(!d.step(1, false, false));
+        // a permission prompt pauses the turn without finishing it
+        assert!(!d.step(2, true, false));
+        for _ in 0..4 {
+            assert!(!d.step(2, false, true));
+        }
+        // panes are independent; forget drops the history
+        assert!(!d.step(3, true, false));
+        d.forget(3);
+        assert!(!d.step(3, false, false));
+        assert!(!d.step(3, false, false));
     }
 
     use super::*;

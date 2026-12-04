@@ -101,6 +101,18 @@
                   ],
                   "default": "#e3b341"
                 },
+                "attention_done": {
+                  "description": "Sidebar name colour of a group (or BOTS row) whose Claude Code finished and waits for input (`ui.notify_on_done`; unset => blue derived from the background).",
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^#[0-9a-fA-F]{6}$",
+                  "examples": [
+                    "#1e1e1e"
+                  ],
+                  "default": "#58a6ff"
+                },
                 "usage": {
                   "description": "Status bar colour of the Claude Code plan usage (`ui.show_claude_usage`; unset => blue/teal derived from the background).",
                   "type": [
@@ -1899,6 +1911,15 @@
         },
         "show_bot_activity": {
           "description": "Show which bots are busy in the BOTS section: a pulsing green dot while a bot's claude is working, a\nsteady amber dot (and the bot's name in `theme.attention`) while it waits for a permission prompt, nothing while idle. A bot with several open\nsessions shows the busiest one, and each session row shows its own. Needs the activity hooks that `bot run`\npasses to claude, so sessions that were already open before this version show nothing until reopened.\nThe pulse is static when the OS \"Reduce motion\" setting is on.",
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "x-apply": "immediate",
+          "default": true
+        },
+        "notify_on_done": {
+          "description": "Mark a group (or BOTS row and its session row) in the sidebar when its Claude Code finishes and waits for\ninput: the name takes `theme.attention_done` (blue by default, distinct from the amber permission colour),\nand a bot row also gets a steady dot of that colour. The mark clears when you look at that pane (its group\nbecomes the active one) or type into it, and is never shown for the group you are already looking at; a\npermission prompt wins over it. Bots report the finish through the `Stop` hook that `bot run` passes (sessions\nopened before this version show nothing until reopened and need `ui.show_bot_activity`); normal groups are\ndetected from the screen (a pane that showed Claude Code's `esc to interrupt` line stops showing it), so a\npane that was already idle when the app started is not marked. false: no finish marks.",
           "type": [
             "boolean",
             "null"

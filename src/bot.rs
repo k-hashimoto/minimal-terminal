@@ -1206,6 +1206,8 @@ pub enum Activity {
     Working,
     /// claude is blocked on a permission prompt.
     Waiting,
+    /// claude finished its turn and waits for the next input (Stop hook); cleared once the user looks at the pane.
+    Done,
 }
 
 /// A `working` state older than this is ignored (claude may have died or been interrupted without a Stop hook).
@@ -1213,8 +1215,10 @@ pub enum Activity {
 pub const WORKING_STALE_SECS: u64 = 600;
 /// A permission prompt can sit for a long time while the user is away.
 pub const WAITING_STALE_SECS: u64 = 3600;
+/// A finished turn stays marked until the user looks (or types), so it may sit for a day.
+pub const DONE_STALE_SECS: u64 = 86400;
 
-/// `<home>/.run/<session>.state`: one line `working|waiting|idle <unix seconds>`.
+/// `<home>/.run/<session>.state`: one line `working|waiting|done|idle <unix seconds>`.
 pub fn state_file(home: &Path, session: &str) -> PathBuf {
     home.join(".run").join(format!("{session}.state"))
 }
@@ -1223,11 +1227,11 @@ pub fn unix_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-/// Record `state` (`working`, `waiting` or `idle`) for a session. Atomic (temp file + rename) so the sidebar
+/// Record `state` (`working`, `waiting`, `done` or `idle`) for a session. Atomic (temp file + rename) so the sidebar
 /// never reads a half-written file.
 pub fn write_state(home: &Path, session: &str, state: &str, now: u64) -> Result<(), String> {
-    if !matches!(state, "working" | "waiting" | "idle") {
-        return Err(format!("unknown state `{state}` (working, waiting or idle)"));
+    if !matches!(state, "working" | "waiting" | "done" | "idle") {
+        return Err(format!("unknown state `{state}` (working, waiting, done or idle)"));
     }
     if session.is_empty() || session.contains(['/', '\\', '\0']) || session.starts_with('.') {
         return Err(format!("invalid session name `{session}`"));
@@ -1257,6 +1261,7 @@ fn parse_state(text: &str, now: u64) -> Option<Activity> {
     match kind {
         "working" if age <= WORKING_STALE_SECS => Some(Activity::Working),
         "waiting" if age <= WAITING_STALE_SECS => Some(Activity::Waiting),
+        "done" if age <= DONE_STALE_SECS => Some(Activity::Done),
         _ => None,
     }
 }
@@ -1272,17 +1277,16 @@ pub fn confirm_waiting(state: Option<Activity>, prompt_on_screen: bool) -> Optio
     }
 }
 
-/// One bot's row state from its sessions: any waiting beats any working (it needs the user), else working, else none.
+/// One bot's row state from its sessions: any waiting beats any working (it needs the user), working beats done
+/// (something is still running), else done, else none.
 /// Pass only sessions whose pane is still open: the state of a closed pane (claude killed without a Stop) is ignored.
 pub fn aggregate(sessions: impl IntoIterator<Item = Option<Activity>>) -> Option<Activity> {
-    let mut out = None;
-    for a in sessions.into_iter().flatten() {
-        if a == Activity::Waiting {
-            return Some(a);
-        }
-        out = Some(a);
-    }
-    out
+    let rank = |a: Activity| match a {
+        Activity::Waiting => 3,
+        Activity::Working => 2,
+        Activity::Done => 1,
+    };
+    sessions.into_iter().flatten().max_by_key(|a| rank(*a))
 }
 
 /// Expand a leading `~` / `~/` with `$HOME`.
@@ -1369,7 +1373,7 @@ pub fn settings_json(exe: &Path, home: &Path, session: &str, cfg: &BotConfig) ->
             "UserPromptSubmit": hook(state("working")),
             "PostToolUse": hook(state("working")),
             "Notification": [ { "matcher": "permission_prompt", "hooks": [ { "type": "command", "command": state("waiting") } ] } ],
-            "Stop": hook(state("idle")),
+            "Stop": hook(state("done")),
             "SessionEnd": hook(state("idle")),
         }
     })
@@ -2222,6 +2226,9 @@ mod tests {
         write_state(&home, "s-01", "waiting", t).unwrap();
         assert_eq!(read_state(&home, "s-01", t + WORKING_STALE_SECS + 1), Some(Activity::Waiting));
         assert_eq!(read_state(&home, "s-01", t + WAITING_STALE_SECS + 1), None);
+        write_state(&home, "s-01", "done", t).unwrap();
+        assert_eq!(read_state(&home, "s-01", t + WAITING_STALE_SECS + 1), Some(Activity::Done));
+        assert_eq!(read_state(&home, "s-01", t + DONE_STALE_SECS + 1), None);
         write_state(&home, "s-01", "idle", t).unwrap();
         assert_eq!(read_state(&home, "s-01", t), None);
         // a clock that went backwards does not underflow
@@ -2254,6 +2261,10 @@ mod tests {
         assert_eq!(aggregate([Some(Working), Some(Working)]), Some(Working));
         // waiting needs the user, so it wins over working
         assert_eq!(aggregate([Some(Working), Some(Waiting), None]), Some(Waiting));
+        // something still running outranks a finished session; done shows when nothing else does
+        assert_eq!(aggregate([Some(Done), Some(Working)]), Some(Working));
+        assert_eq!(aggregate([None, Some(Done)]), Some(Done));
+        assert_eq!(aggregate([Some(Done), Some(Waiting)]), Some(Waiting));
     }
 
     #[test]
@@ -2286,7 +2297,8 @@ mod tests {
         assert_eq!(cmd("PostToolUse"), format!("{base} working"));
         assert_eq!(cmd("Notification"), format!("{base} waiting"));
         assert_eq!(v["hooks"]["Notification"][0]["matcher"], "permission_prompt");
-        assert_eq!(cmd("Stop"), format!("{base} idle"));
+        // a finished turn is `done` (notified until looked at); the session ending is plain idle
+        assert_eq!(cmd("Stop"), format!("{base} done"));
         assert_eq!(cmd("SessionEnd"), format!("{base} idle"));
         assert!(v["hooks"]["SessionStart"][0]["hooks"][0]["command"].as_str().unwrap().starts_with(r"'/app/it'\''s/minimal-terminal' bot context --home '/h/my bot' --session 'mt-bot-b-01' --part "));
     }

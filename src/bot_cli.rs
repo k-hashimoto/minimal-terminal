@@ -382,7 +382,7 @@ fn context_cmd(args: &[String]) -> i32 {
     }
 }
 
-/// Activity hook target: `bot state --home DIR --session NAME working|waiting|idle`. Never fails loudly and always
+/// Activity hook target: `bot state --home DIR --session NAME working|waiting|done|idle`. Never fails loudly and always
 /// exits 0: a hook error must not disturb claude.
 fn state_cmd(args: &[String]) -> i32 {
     if let [h, home, s, session, state] = args {
@@ -393,7 +393,7 @@ fn state_cmd(args: &[String]) -> i32 {
             return 0;
         }
     }
-    eprintln!("usage: minimal-terminal bot state --home DIR --session NAME working|waiting|idle");
+    eprintln!("usage: minimal-terminal bot state --home DIR --session NAME working|waiting|done|idle");
     0
 }
 
