@@ -537,6 +537,32 @@ fn sync_order<T: Copy + Eq + std::hash::Hash + Ord>(order: &mut Vec<T>, now: &st
     *order != before
 }
 
+/// Payload of a bot row being dragged in the BOTS list (`index` = its place in `Workspace::bots`).
+#[derive(Clone)]
+struct BotDrag {
+    name: String,
+    index: usize,
+}
+
+/// What follows the pointer while a bot row is dragged.
+struct BotDragView(String);
+
+impl Render for BotDragView {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let th = &config::get().theme;
+        div()
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(ui_tokens::RADIUS_MD))
+            .border_1()
+            .border_color(hsla(mix(th.background, th.foreground, 0.25)))
+            .bg(hsla(mix(th.background, th.foreground, 0.12)))
+            .text_color(hsla(th.foreground))
+            .text_size(px(12.))
+            .child(self.0.clone())
+    }
+}
+
 struct TabState {
     /// Fixed title from `startup` (never replaced by the shell's OSC title).
     title: Option<String>,
@@ -3091,10 +3117,26 @@ impl Workspace {
         } else {
             Vec::new()
         };
+        if let Some(p) = crate::bot::order_path() {
+            crate::bot::sort_by_saved_order(&mut self.bots, |b| b.0.as_str(), &crate::bot::load_order_from(&p));
+        }
         let names: Vec<String> = self.bots.iter().map(|b| b.0.clone()).collect();
         for w in crate::team::group(&names, &self.teams).2 {
             eprintln!("minimal-terminal: warning: {w}");
         }
+    }
+
+    /// Drag & drop in the BOTS list: move `from` to the place of `to` and remember the order.
+    fn move_bot(&mut self, from: &str, to: &str, cx: &mut Context<Self>) {
+        let names: Vec<String> = self.bots.iter().map(|b| b.0.clone()).collect();
+        let Some(order) = crate::bot::reorder(&names, from, to) else { return };
+        if let Some(p) = crate::bot::order_path() {
+            if let Err(e) = crate::bot::save_order_to(&p, &order) {
+                eprintln!("minimal-terminal: warning: {}: {e}", p.display());
+            }
+        }
+        crate::bot::sort_by_saved_order(&mut self.bots, |b| b.0.as_str(), &order);
+        cx.notify();
     }
 
     /// Sidebar click on a bot row: activate its most recently used open session, else start a new one.
@@ -4663,10 +4705,26 @@ impl Workspace {
                     .text_color(if live { fg } else { fg_dim })
                     .hover(|h| h.bg(hover))
                     .cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, move |e, window, cx| {
+                    .on_click(move |e, window, cx| {
                         // Shift+click: always a new session; plain click: switch to an open pane, else launch.
-                        let shift = e.modifiers.shift;
+                        // (A click, not a press: a press that turns into a drag must not switch bots.)
+                        let shift = e.modifiers().shift;
                         run.update(cx, |t, cx| if shift { t.new_bot_session(&n, window, cx) } else { t.run_bot(&n, window, cx) });
+                    })
+                    .when(!indent, |d| {
+                        // Standalone bots can be dragged into another order; the line shows where it lands.
+                        let (drop_t, from_i) = (this.clone(), i);
+                        let drop_to = name.clone();
+                        let line = hsla(th.attention_done);
+                        d.on_drag(BotDrag { name: name.clone(), index: i }, |drag, _, _, cx| cx.new(|_| BotDragView(drag.name.clone())))
+                            .drag_over::<BotDrag>(move |s, drag, _, _| {
+                                let s = s.border_color(line);
+                                if drag.index < from_i { s.border_b_2() } else { s.border_t_2() }
+                            })
+                            .on_drop::<BotDrag>(move |drag, _, cx| {
+                                let from = drag.name.clone();
+                                drop_t.update(cx, |t, cx| t.move_bot(&from, &drop_to, cx));
+                            })
                     })
                     .child(match icon {
                         // Image icon replaces the running dot: full colour while the bot runs, dimmed otherwise.
