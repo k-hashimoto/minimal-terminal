@@ -1951,7 +1951,7 @@
           "minimum": 0,
           "maximum": 16,
           "x-apply": "immediate",
-          "default": 7
+          "default": 12
         },
         "pane_padding": {
           "description": "Space in px around the content of every pane (the gap between the text and the pane edge / divider).\nLarger values give a roomier look; panes keep working at their minimum size because the space is inside\nthe pane. Relates to `ui.pane_border`, which only chooses how the dividers between panes are drawn.",
@@ -1963,7 +1963,7 @@
           "minimum": 0,
           "maximum": 24,
           "x-apply": "immediate",
-          "default": 1
+          "default": 6
         },
         "sidebar_padding": {
           "description": "Inner padding in px of the sidebar (around the group list / file tree).",
@@ -1975,7 +1975,7 @@
           "minimum": 0,
           "maximum": 24,
           "x-apply": "immediate",
-          "default": 8
+          "default": 12
         },
         "tab_bar_height": {
           "description": "Height in px of the tab bar (shown with two or more tabs).",
@@ -1987,7 +1987,7 @@
           "minimum": 30,
           "maximum": 56,
           "x-apply": "immediate",
-          "default": 38
+          "default": 42
         },
         "show_tab_meta": {
           "description": "Show a one-line summary on each group row (sidebar list and `group_tabs`): the git branch of the group's\nactive terminal (read from `.git/HEAD`, no `git` process is run), the foreground command when something\nother than the shell runs, and a dot for a pending permission prompt (`theme.attention` amber) or an\nunseen finish (`theme.attention_done`, needs `ui.notify_on_done`). The text is shortened with `…` when the\nrow is narrow and the dots do not animate, so Reduce Motion needs no special case. The foreground command\nrides on the same once-a-second poll as `show_group_icons`; the branch is read in the background too.\nfalse: group rows are shown as before.",

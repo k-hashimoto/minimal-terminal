@@ -234,10 +234,10 @@ pub const LARGE_FILE_WARN_LIMIT: usize = 1 << 40;
 pub const SIDEBAR_WIDTH_MIN: f32 = 140.0;
 pub const SIDEBAR_WIDTH_MAX: f32 = 400.0;
 /// (min, max, default) in px of the density settings under `ui`.
-pub const UI_CORNER_RADIUS: (f32, f32, f32) = (0.0, 16.0, 7.0);
-pub const UI_PANE_PADDING: (f32, f32, f32) = (0.0, 24.0, 1.0);
-pub const UI_SIDEBAR_PADDING: (f32, f32, f32) = (0.0, 24.0, 8.0);
-pub const UI_TAB_BAR_HEIGHT: (f32, f32, f32) = (30.0, 56.0, 38.0);
+pub const UI_CORNER_RADIUS: (f32, f32, f32) = (0.0, 16.0, 12.0);
+pub const UI_PANE_PADDING: (f32, f32, f32) = (0.0, 24.0, 6.0);
+pub const UI_SIDEBAR_PADDING: (f32, f32, f32) = (0.0, 24.0, 12.0);
+pub const UI_TAB_BAR_HEIGHT: (f32, f32, f32) = (30.0, 56.0, 42.0);
 
 #[derive(Clone, Debug)]
 pub struct UiConfig {
@@ -2306,19 +2306,28 @@ mod tests {
     #[test]
     fn density_settings_default_to_the_current_look_and_are_range_checked() {
         let c = Config::default();
-        assert_eq!((c.ui.corner_radius, c.ui.pane_padding, c.ui.sidebar_padding, c.ui.tab_bar_height), (7.0, 1.0, 8.0, 38.0));
+        assert_eq!((c.ui.corner_radius, c.ui.pane_padding, c.ui.sidebar_padding, c.ui.tab_bar_height), (12.0, 6.0, 12.0, 42.0));
         let c = parse("ui:\n  corner_radius: 0\n  pane_padding: 6\n  sidebar_padding: 12\n  tab_bar_height: 42\n", "t");
         assert_eq!((c.ui.corner_radius, c.ui.pane_padding, c.ui.sidebar_padding, c.ui.tab_bar_height), (0.0, 6.0, 12.0, 42.0));
         for (key, bad) in [("corner_radius", "17"), ("corner_radius", "-1"), ("pane_padding", "25"), ("sidebar_padding", "-3"), ("tab_bar_height", "29"), ("tab_bar_height", "57"), ("tab_bar_height", "tall")] {
             let (c, w) = capture_warnings(|| parse(&format!("ui:\n  {key}: {bad}\n"), "t"));
-            assert_eq!((c.ui.corner_radius, c.ui.pane_padding, c.ui.sidebar_padding, c.ui.tab_bar_height), (7.0, 1.0, 8.0, 38.0), "{key}: {bad}");
+            assert_eq!((c.ui.corner_radius, c.ui.pane_padding, c.ui.sidebar_padding, c.ui.tab_bar_height), (12.0, 6.0, 12.0, 42.0), "{key}: {bad}");
             assert!(w.iter().any(|m| m.contains(key)), "{key}: {bad}: {w:?}");
         }
-        // Only `modern-roomy` is rounder / roomier; every other built-in theme keeps the current density.
+        // config.yaml still wins: writing the old values brings the old look back, under any theme.
+        for name in ["dark", "solarized-dark", "solarized-light"] {
+            let u = parse(&format!("theme: {name}\nui:\n  corner_radius: 7\n  pane_padding: 1\n  sidebar_padding: 8\n  tab_bar_height: 38\n"), "t").ui;
+            assert_eq!((u.corner_radius, u.pane_padding, u.sidebar_padding, u.tab_bar_height), (7.0, 1.0, 8.0, 38.0), "{name}");
+        }
+        let u = parse("ui:\n  corner_radius: 7\n", "t").ui; // no theme = dark
+        assert_eq!((u.corner_radius, u.pane_padding), (7.0, 6.0));
+        // The roomy density (12 / 6 / 12 / 42) is the default of dark, solarized-dark, solarized-light and
+        // modern-roomy; the other nine themes keep the previous one (7 / 1 / 8 / 38).
         for name in crate::themes::embedded_names() {
             let u = parse(&format!("theme: {name}\n"), "t").ui;
             let got = (u.corner_radius, u.pane_padding, u.sidebar_padding, u.tab_bar_height);
-            let want = if name == "modern-roomy" { (12.0, 6.0, 12.0, 42.0) } else { (7.0, 1.0, 8.0, 38.0) };
+            let roomy = ["dark", "solarized-dark", "solarized-light", "modern-roomy"].contains(&name.as_str());
+            let want = if roomy { (12.0, 6.0, 12.0, 42.0) } else { (7.0, 1.0, 8.0, 38.0) };
             assert_eq!(got, want, "{name}");
         }
     }
