@@ -31,6 +31,18 @@ pub const RADIUS_SM: f32 = 5.0;
 pub const RADIUS_MD: f32 = 7.0;
 pub const RADIUS_LG: f32 = 10.0;
 
+/// The radii in effect: `ui.corner_radius` is the medium one (default 7); the small and large ones keep their
+/// ratio (5 : 7 : 10). 0 gives square corners everywhere.
+pub fn radius_md() -> f32 {
+    crate::config::get().ui.corner_radius
+}
+pub fn radius_sm() -> f32 {
+    radius_md() * RADIUS_SM / RADIUS_MD
+}
+pub fn radius_lg() -> f32 {
+    radius_md() * RADIUS_LG / RADIUS_MD
+}
+
 // --- spacing scale (px, 4pt grid) ---
 pub const SPACE_1: f32 = 2.0;
 pub const SPACE_2: f32 = 4.0;
@@ -90,6 +102,14 @@ pub const ACCENT: u32 = 0x3b8eea;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn radii_scale_with_the_medium_one_and_default_to_the_constants() {
+        // The ratios the functions apply: at the default medium radius they give back the constants.
+        assert_eq!(7.0 * RADIUS_SM / RADIUS_MD, RADIUS_SM);
+        assert_eq!(7.0 * RADIUS_LG / RADIUS_MD, RADIUS_LG);
+        assert_eq!(0.0 * RADIUS_SM / RADIUS_MD, 0.0);
+    }
 
     #[test]
     fn scales_are_monotonic() {

@@ -22,6 +22,13 @@ ui:
   show_bot_activity: true
   notify_on_done: true
   show_tab_meta: false
+  # Look and density (px). corner_radius: rounding of rows, buttons, menus and tabs (0 = square; 0-16).
+  # pane_padding: space around each pane's content (0-24). sidebar_padding: inner padding of the sidebar (0-24).
+  # tab_bar_height: height of the tab bar (30-56). All apply immediately on reload.
+  corner_radius: 7
+  pane_padding: 1
+  sidebar_padding: 8
+  tab_bar_height: 38
   # Show Claude Code's 5-hour (5h) / weekly (週) plan usage in the status bar once `usage tee` has recorded it.
   show_claude_usage: true
   # Show the current time (HH:MM, local) at the right end of the status bar.
