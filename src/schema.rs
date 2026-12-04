@@ -180,6 +180,22 @@ pub struct UiSection {
     /// pane that was already idle when the app started is not marked. false: no finish marks.
     #[schemars(extend("x-apply" = "immediate"))]
     pub notify_on_done: Option<bool>,
+    /// Corner radius in px of rows, buttons, menus and the tabs' top corners (the small and large radii scale with it;
+    /// the tab bar's rounded tab shape too). 0 = square corners everywhere. Pane contents are not clipped (they
+    /// share the window background), so this does not round the terminal area itself.
+    #[schemars(extend("minimum" = 0, "maximum" = 16, "x-apply" = "immediate"))]
+    pub corner_radius: Option<f32>,
+    /// Space in px around the content of every pane (the gap between the text and the pane edge / divider).
+    /// Larger values give a roomier look; panes keep working at their minimum size because the space is inside
+    /// the pane. Relates to `ui.pane_border`, which only chooses how the dividers between panes are drawn.
+    #[schemars(extend("minimum" = 0, "maximum" = 24, "x-apply" = "immediate"))]
+    pub pane_padding: Option<f32>,
+    /// Inner padding in px of the sidebar (around the group list / file tree).
+    #[schemars(extend("minimum" = 0, "maximum" = 24, "x-apply" = "immediate"))]
+    pub sidebar_padding: Option<f32>,
+    /// Height in px of the tab bar (shown with two or more tabs).
+    #[schemars(extend("minimum" = 30, "maximum" = 56, "x-apply" = "immediate"))]
+    pub tab_bar_height: Option<f32>,
     /// Show a one-line summary on each group row (sidebar list and `group_tabs`): the git branch of the group's
     /// active terminal (read from `.git/HEAD`, no `git` process is run), the foreground command when something
     /// other than the shell runs, and a dot for a pending permission prompt (`theme.attention` amber) or an
@@ -1276,6 +1292,10 @@ startup:
         // (yaml, the key path the loader must complain about)
         let cases = [
             ("ui: { sidebar_width: 50 }", "ui.sidebar_width"),
+            ("ui: { corner_radius: 40 }", "ui.corner_radius"),
+            ("ui: { pane_padding: -1 }", "ui.pane_padding"),
+            ("ui: { sidebar_padding: 99 }", "ui.sidebar_padding"),
+            ("ui: { tab_bar_height: 10 }", "ui.tab_bar_height"),
             ("ui: { show_group_icons: 1 }", "ui.show_group_icons"),
             ("ui: { group_tabs: 1 }", "ui.group_tabs"),
             ("ui: { tab_layout: tall }", "ui.tab_layout"),

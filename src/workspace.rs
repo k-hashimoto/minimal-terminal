@@ -61,7 +61,7 @@ fn accent_bar_v() -> gpui_kit::Div {
 fn focus_ring() -> gpui_kit::Div {
     let mut c = hsla(ui_tokens::ACCENT);
     c.a = ui_tokens::FOCUS_RING_ALPHA;
-    div().absolute().inset_0().rounded(px(ui_tokens::RADIUS_SM)).border(px(ui_tokens::FOCUS_RING_W)).border_color(c)
+    div().absolute().inset_0().rounded(px(ui_tokens::radius_sm())).border(px(ui_tokens::FOCUS_RING_W)).border_color(c)
 }
 
 /// Approximate perceived luminance, 0.0..=1.0.
@@ -141,7 +141,10 @@ fn bot_icon_slot(path: &str, color: Hsla) -> gpui_kit::Div {
 /// Fixed status bar height (py_1 + text_xs line, no border).
 pub const STATUS_BAR_HEIGHT: f32 = 24.0;
 /// Border width around each pane (per side).
-pub const PANE_BORDER: f32 = 1.0;
+/// Space around a pane's content (`ui.pane_padding`).
+pub fn pane_padding() -> f32 {
+    config::get().ui.pane_padding
+}
 /// Top row under the transparent native title bar (traffic lights + sidebar toggle).
 pub const TITLEBAR_INSET: f32 = 28.0;
 /// Left padding of that row so the toggle sits right of the traffic lights.
@@ -155,13 +158,19 @@ fn titlebar_left() -> f32 {
 }
 /// Width of the invisible drag handle on the sidebar's right edge.
 const SIDEBAR_GRAB: f32 = 6.0;
-const TAB_BAR_HEIGHT: f32 = 38.0;
+fn tab_bar_height() -> f32 {
+    config::get().ui.tab_bar_height
+}
 /// Chrome-style tab strip: padding left/right of the strip and above the tabs (tabs touch the bottom edge).
 const TAB_BAR_PAD_X: f32 = 8.0;
 const TAB_BAR_PAD_TOP: f32 = 6.0;
-/// Height of one tab (= bar - top padding); its top corners are rounded by `TAB_RADIUS`.
-const TAB_HEIGHT: f32 = TAB_BAR_HEIGHT - TAB_BAR_PAD_TOP;
-const TAB_RADIUS: f32 = 8.0;
+/// Height of one tab (= bar - top padding); its top corners are rounded by `tab_radius()`.
+fn tab_height() -> f32 {
+    tab_bar_height() - TAB_BAR_PAD_TOP
+}
+fn tab_radius() -> f32 {
+    ui_tokens::radius_md() * 8.0 / ui_tokens::RADIUS_MD
+}
 /// Preferred / minimum tab width (tabs shrink evenly when the strip is full, like Chrome).
 const TAB_MAX_WIDTH: f32 = 240.0;
 const TAB_MIN_WIDTH: f32 = 56.0;
@@ -200,7 +209,7 @@ fn mascot_element(frame: usize, body: Hsla, eye: Hsla) -> impl IntoElement {
     .h(px(HEIGHT as f32 * SCALE))
 }
 
-/// The concave "foot" of the selected tab (Chrome's inverted corner): a `TAB_RADIUS` square whose
+/// The concave "foot" of the selected tab (Chrome's inverted corner): a `tab_radius()` square whose
 /// quarter-circle cut-out faces away from the tab. `left`: the foot on the tab's left side.
 fn tab_foot(color: Hsla, left: bool) -> impl IntoElement {
     gpui_kit::canvas(
@@ -230,9 +239,9 @@ fn tab_foot(color: Hsla, left: bool) -> impl IntoElement {
     )
     .absolute()
     .bottom_0()
-    .size(px(TAB_RADIUS))
-    .when(left, |d| d.left(px(-TAB_RADIUS)))
-    .when(!left, |d| d.right(px(-TAB_RADIUS)))
+    .size(px(tab_radius()))
+    .when(left, |d| d.left(px(-tab_radius())))
+    .when(!left, |d| d.right(px(-tab_radius())))
 }
 
 actions!(
@@ -609,7 +618,7 @@ impl Render for BotDragView {
         div()
             .px(px(8.))
             .py(px(4.))
-            .rounded(px(ui_tokens::RADIUS_MD))
+            .rounded(px(ui_tokens::radius_md()))
             .border_1()
             .border_color(hsla(mix(th.background, th.foreground, 0.25)))
             .bg(hsla(mix(th.background, th.foreground, 0.12)))
@@ -640,7 +649,7 @@ impl Render for PaneDragView {
         div()
             .px(px(8.))
             .py(px(4.))
-            .rounded(px(ui_tokens::RADIUS_MD))
+            .rounded(px(ui_tokens::radius_md()))
             .border_1()
             .border_color(hsla(mix(th.background, th.foreground, 0.25)))
             .bg(hsla(mix(th.background, th.foreground, 0.12)))
@@ -1390,8 +1399,8 @@ impl Workspace {
             let (w, h) = (f32::from(b.width), f32::from(b.height));
             if w > 0.0 && h > 0.0 {
                 return (
-                    (w - PANE_BORDER * 2.0).max(1.0),
-                    (h - TITLEBAR_INSET - STATUS_BAR_HEIGHT - PANE_BORDER * 2.0).max(1.0),
+                    (w - pane_padding() * 2.0).max(1.0),
+                    (h - TITLEBAR_INSET - STATUS_BAR_HEIGHT - pane_padding() * 2.0).max(1.0),
                 );
             }
         }
@@ -2995,7 +3004,7 @@ impl Workspace {
                 .items_center()
                 .h(px(28.))
                 .px(px(8.))
-                .rounded(px(ui_tokens::RADIUS_MD))
+                .rounded(px(ui_tokens::radius_md()))
                 .bg(input_bg)
                 .border_1()
                 .border_color(accent)
@@ -3014,7 +3023,7 @@ impl Workspace {
                 .flex_col()
                 .gap(px(6.))
                 .p(px(12.))
-                .rounded(px(ui_tokens::RADIUS_LG))
+                .rounded(px(ui_tokens::radius_lg()))
                 .shadow(float_shadow())
                 .bg(panel)
                 .border_1()
@@ -3040,7 +3049,7 @@ impl Workspace {
                     .id(id)
                     .px(px(12.))
                     .py(px(5.))
-                    .rounded(px(ui_tokens::RADIUS_MD))
+                    .rounded(px(ui_tokens::radius_md()))
                     .text_size(px(12.))
                     .cursor_pointer()
                     .text_color(fg)
@@ -3056,7 +3065,7 @@ impl Workspace {
                 .flex_col()
                 .gap(px(10.))
                 .p(px(16.))
-                .rounded(px(ui_tokens::RADIUS_LG))
+                .rounded(px(ui_tokens::radius_lg()))
                 .shadow(float_shadow())
                 .bg(panel)
                 .border_1()
@@ -3087,7 +3096,7 @@ impl Workspace {
                 .id(id)
                 .px(px(12.))
                 .py(px(5.))
-                .rounded(px(ui_tokens::RADIUS_MD))
+                .rounded(px(ui_tokens::radius_md()))
                 .text_size(px(12.))
                 .cursor_pointer()
                 .text_color(fg)
@@ -3105,7 +3114,7 @@ impl Workspace {
             .flex_col()
             .gap(px(10.))
             .p(px(16.))
-            .rounded(px(ui_tokens::RADIUS_LG))
+            .rounded(px(ui_tokens::radius_lg()))
             .shadow(float_shadow())
             .bg(panel)
             .border_1()
@@ -4314,7 +4323,7 @@ impl Workspace {
             .top(m.pos.y)
             .w(px(140.))
             .py(px(4.))
-            .rounded(px(ui_tokens::RADIUS_MD))
+            .rounded(px(ui_tokens::radius_md()))
             .shadow(float_shadow())
             .bg(panel)
             .border_1()
@@ -4741,7 +4750,7 @@ impl Workspace {
             .flex_none()
             .w(px(30.))
             .h(px(22.))
-            .rounded(px(ui_tokens::RADIUS_MD))
+            .rounded(px(ui_tokens::radius_md()))
             .flex()
             .items_center()
             .justify_center()
@@ -4795,7 +4804,7 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(ui_tokens::RADIUS_MD))
+                .rounded(px(ui_tokens::radius_md()))
                 .text_size(px(11.))
                 .text_color(if on { fg } else { fg_dim })
                 .when(on, |d| d.bg(sel_bg))
@@ -4814,7 +4823,7 @@ impl Workspace {
             .h(px(24.))
             .p(px(2.))
             .gap(px(2.))
-            .rounded(px(ui_tokens::RADIUS_LG))
+            .rounded(px(ui_tokens::radius_lg()))
             .bg(btn_bg)
             .child(seg_btn("Groups", session::SidebarMode::Groups))
             .child(seg_btn("Files", session::SidebarMode::Files));
@@ -4848,7 +4857,7 @@ impl Workspace {
                 .h(px(if meta_on { 38. } else { 28. }))
                 .flex_none()
                 .px(px(8.))
-                .rounded(px(ui_tokens::RADIUS_MD))
+                .rounded(px(ui_tokens::radius_md()))
                 .flex()
                 .flex_row()
                 .items_center()
@@ -4908,7 +4917,7 @@ impl Workspace {
                             .id(ElementId::Integer(3000 + i as u64))
                             .flex_none()
                             .size(px(16.))
-                            .rounded(px(ui_tokens::RADIUS_LG))
+                            .rounded(px(ui_tokens::radius_lg()))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -4943,7 +4952,7 @@ impl Workspace {
                 .text_size(px(ui_tokens::TEXT_SM))
                 .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                 .text_color(fg_dim)
-                .rounded(px(ui_tokens::RADIUS_MD))
+                .rounded(px(ui_tokens::radius_md()))
                 .hover(|h| h.bg(hover))
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
@@ -4965,7 +4974,7 @@ impl Workspace {
                             div()
                                 .id("bots-new-team")
                                 .size(px(20.))
-                                .rounded(px(ui_tokens::RADIUS_MD))
+                                .rounded(px(ui_tokens::radius_md()))
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -4983,7 +4992,7 @@ impl Workspace {
                             div()
                                 .id("bots-config")
                                 .size(px(20.))
-                                .rounded(px(ui_tokens::RADIUS_MD))
+                                .rounded(px(ui_tokens::radius_md()))
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -5022,7 +5031,7 @@ impl Workspace {
                     let (ask, yes, no) = (this.clone(), this.clone(), this.clone());
                     let (n_ask, n_yes) = (team.clone(), team.clone());
                     let small_btn = |id: ElementId| {
-                        div().id(id).flex_none().size(px(16.)).rounded(px(ui_tokens::RADIUS_LG)).flex().items_center().justify_center().hover(|h| h.bg(sel_bg))
+                        div().id(id).flex_none().size(px(16.)).rounded(px(ui_tokens::radius_lg())).flex().items_center().justify_center().hover(|h| h.bg(sel_bg))
                     };
                     let head = div()
                         .id(ElementId::Name(format!("team-head-{team}").into()))
@@ -5038,7 +5047,7 @@ impl Workspace {
                         .gap(px(6.))
                         .text_size(px(11.))
                         .text_color(fg_dim)
-                        .rounded(px(ui_tokens::RADIUS_MD))
+                        .rounded(px(ui_tokens::radius_md()))
                         .hover(|h| h.bg(hover))
                         .cursor_pointer()
                         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
@@ -5102,7 +5111,7 @@ impl Workspace {
                 let (n_tog, n_ask, n_yes) = (name.clone(), name.clone(), name.clone());
                 let (cp, n_cp) = (this.clone(), name.clone());
                 let small_btn = |id: u64| {
-                    div().id(ElementId::Integer(id)).flex_none().size(px(16.)).rounded(px(ui_tokens::RADIUS_LG)).flex().items_center().justify_center().hover(|h| h.bg(sel_bg))
+                    div().id(ElementId::Integer(id)).flex_none().size(px(16.)).rounded(px(ui_tokens::radius_lg())).flex().items_center().justify_center().hover(|h| h.bg(sel_bg))
                 };
                 let row = div()
                     .id(ElementId::Integer(4000 + i as u64))
@@ -5112,7 +5121,7 @@ impl Workspace {
                     .flex_none()
                     .px(px(8.))
                     .when(indent, |d| d.pl(px(20.)))
-                    .rounded(px(ui_tokens::RADIUS_MD))
+                    .rounded(px(ui_tokens::radius_md()))
                     .flex()
                     .flex_row()
                     .items_center()
@@ -5196,7 +5205,7 @@ impl Workspace {
                             .flex_none()
                             .pl(px(24.))
                             .pr(px(8.))
-                            .rounded(px(ui_tokens::RADIUS_MD))
+                            .rounded(px(ui_tokens::radius_md()))
                             .flex()
                             .items_center()
                             .gap(px(5.))
@@ -5314,7 +5323,7 @@ impl Workspace {
                     .gap(px(6.))
                     .h(px(ui_tokens::ROW_H))
                     .px(px(ui_tokens::ROW_PAD_X))
-                    .rounded(px(ui_tokens::RADIUS_MD))
+                    .rounded(px(ui_tokens::radius_md()))
                     .text_size(px(ui_tokens::TEXT_MD))
                     .text_color(fg)
                     .hover(|h| h.bg(hover))
@@ -5340,7 +5349,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap(px(2.))
-            .p(px(8.))
+            .p(px(config::get().ui.sidebar_padding))
             .bg(side_bg)
             .border_r_1()
             .border_color(edge)
@@ -5363,7 +5372,7 @@ impl Workspace {
                             div()
                                 .id("new-group")
                                 .size(px(20.))
-                                .rounded(px(ui_tokens::RADIUS_MD))
+                                .rounded(px(ui_tokens::radius_md()))
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -5456,7 +5465,7 @@ impl Workspace {
                 .relative()
                 .h(px(ui_tokens::ROW_H))
                 .px(px(ui_tokens::ROW_PAD_X))
-                .rounded(px(ui_tokens::RADIUS_MD))
+                .rounded(px(ui_tokens::radius_md()))
                 .flex()
                 .flex_row()
                 .items_center()
@@ -5501,7 +5510,7 @@ impl Workspace {
                             .id(ElementId::Integer(3000 + i as u64))
                             .flex_none()
                             .size(px(16.))
-                            .rounded(px(ui_tokens::RADIUS_LG))
+                            .rounded(px(ui_tokens::radius_lg()))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -5536,7 +5545,7 @@ impl Workspace {
                 .flex_none()
                 .h(px(22.))
                 .px(px(8.))
-                .rounded(px(ui_tokens::RADIUS_MD))
+                .rounded(px(ui_tokens::radius_md()))
                 .flex()
                 .items_center()
                 .gap(px(5.))
@@ -5578,7 +5587,7 @@ impl Workspace {
                     .id("new-group")
                     .flex_none()
                     .size(px(22.))
-                    .rounded(px(ui_tokens::RADIUS_MD))
+                    .rounded(px(ui_tokens::radius_md()))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -5633,7 +5642,7 @@ impl Workspace {
                 .id(id)
                 .flex_none()
                 .size(px(22.))
-                .rounded(px(ui_tokens::RADIUS_MD))
+                .rounded(px(ui_tokens::radius_md()))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -5693,7 +5702,7 @@ impl Workspace {
             .text_size(px(11.))
             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
             .text_color(hsla(mix(th.foreground, th.background, ui_tokens::TEXT_DIM)))
-            .rounded(px(ui_tokens::RADIUS_MD))
+            .rounded(px(ui_tokens::radius_md()))
             .hover(|h| h.bg(hover))
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
@@ -5750,7 +5759,7 @@ impl Workspace {
                     .group(grp.clone())
                     .relative()
                     .size_full()
-                    .border(px(PANE_BORDER))
+                    .border(px(pane_padding()))
                     // Invisible: it only keeps the content inset the same as before.
                     .border_color(bg_alpha(config::get().theme.background))
                     .child(pane.element())
@@ -6014,7 +6023,7 @@ impl Render for Workspace {
                 .flex_row()
                 .items_end()
                 .w_full()
-                .h(px(TAB_BAR_HEIGHT))
+                .h(px(tab_bar_height()))
                 .flex_none()
                 .px(px(TAB_BAR_PAD_X))
                 .pt(px(TAB_BAR_PAD_TOP))
@@ -6037,7 +6046,7 @@ impl Render for Workspace {
                         .flex_row()
                         .flex_shrink(1.)
                         .min_w(px(0.))
-                        .h(px(TAB_HEIGHT))
+                        .h(px(tab_height()))
                         .children(tab_labels.into_iter().enumerate().map(|(i, label)| {
                             let selected = i == active;
                             let select = this.clone();
@@ -6062,8 +6071,8 @@ impl Render for Workspace {
                                 .gap(px(4.))
                                 .pl(px(TAB_PAD_X))
                                 .pr(px(8.))
-                                .rounded_tl(px(TAB_RADIUS))
-                                .rounded_tr(px(TAB_RADIUS))
+                                .rounded_tl(px(tab_radius()))
+                                .rounded_tr(px(tab_radius()))
                                 .text_size(px(TAB_FONT_SIZE))
                                 .text_color(if selected { fg } else { fg_dim })
                                 .when(selected, |d| d.bg(sel_bg))
@@ -6090,14 +6099,14 @@ impl Render for Workspace {
                                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                                     select.update(cx, |this, cx| this.select_tab(i, window, cx));
                                 })
-                                .when(selected, |d| d.child(tab_foot(sel_bg, true)).child(tab_foot(sel_bg, false)))
+                                .when(selected && tab_radius() > 0.0, |d| d.child(tab_foot(sel_bg, true)).child(tab_foot(sel_bg, false)))
                                 .when(selected && ui_tokens::ACCENT_BAR > 0.0, |d| {
                                     d.child(
                                         div()
                                             .absolute()
                                             .top_0()
-                                            .left(px(TAB_RADIUS))
-                                            .right(px(TAB_RADIUS))
+                                            .left(px(tab_radius()))
+                                            .right(px(tab_radius()))
                                             .h(px(ui_tokens::ACCENT_BAR))
                                             .rounded(px(1.))
                                             .bg(hsla(ui_tokens::ACCENT)),
@@ -6126,7 +6135,7 @@ impl Render for Workspace {
                                         div()
                                             .absolute()
                                             .right_0()
-                                            .top(px((TAB_HEIGHT - TAB_DIVIDER_HEIGHT) / 2.))
+                                            .top(px((tab_height() - TAB_DIVIDER_HEIGHT) / 2.))
                                             .w(px(1.))
                                             .h(px(TAB_DIVIDER_HEIGHT))
                                             .bg(divider),
@@ -6139,7 +6148,7 @@ impl Render for Workspace {
                         .id("new-tab")
                         .flex_none()
                         .ml(px(TAB_PLUS_GAP))
-                        .mb(px((TAB_HEIGHT - TAB_PLUS_SIZE) / 2.))
+                        .mb(px((tab_height() - TAB_PLUS_SIZE) / 2.))
                         .size(px(TAB_PLUS_SIZE))
                         .rounded(px(TAB_PLUS_SIZE / 2.))
                         .flex()
@@ -6377,7 +6386,7 @@ fn tree_row(
         .flex_row()
         .items_center()
         .gap(px(3.))
-        .rounded(px(ui_tokens::RADIUS_SM))
+        .rounded(px(ui_tokens::radius_sm()))
         .text_size(px(12.))
         .whitespace_nowrap()
         .overflow_hidden();

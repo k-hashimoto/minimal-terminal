@@ -48,7 +48,9 @@ use workspace::Workspace;
 
 /// Height of the status bar around the terminal grid (estimate). The tab bar is
 /// hidden with a single tab, so it is not counted; it shrinks the grid when shown.
-const CHROME_HEIGHT: f32 = workspace::STATUS_BAR_HEIGHT + workspace::PANE_BORDER * 2.0;
+fn chrome_height() -> f32 {
+    workspace::STATUS_BAR_HEIGHT + workspace::pane_padding() * 2.0
+}
 
 /// JetBrains Mono (what Ghostty ships) + Nerd Font symbols, embedded in the binary.
 const FONTS: &[&[u8]] = &[
@@ -105,8 +107,8 @@ fn main() {
         // ceil so float error never loses a column; the pane border eats 2px per axis.
         let top = workspace::TITLEBAR_INSET;
         let window_size = size(
-            px((cfg.window.columns as f32 * cell_w).ceil() + workspace::PANE_BORDER * 2.0),
-            px(cfg.window.rows as f32 * line_h + CHROME_HEIGHT + top),
+            px((cfg.window.columns as f32 * cell_w).ceil() + workspace::pane_padding() * 2.0),
+            px(cfg.window.rows as f32 * line_h + chrome_height() + top),
         );
         let window_bounds = match session::saved_window() {
             Some(saved) => {

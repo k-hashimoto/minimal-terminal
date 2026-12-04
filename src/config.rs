@@ -233,6 +233,11 @@ pub const LARGE_FILE_WARN_LIMIT: usize = 1 << 40;
 /// Allowed sidebar width range (px); also used to clamp dragging.
 pub const SIDEBAR_WIDTH_MIN: f32 = 140.0;
 pub const SIDEBAR_WIDTH_MAX: f32 = 400.0;
+/// (min, max, default) in px of the density settings under `ui`.
+pub const UI_CORNER_RADIUS: (f32, f32, f32) = (0.0, 16.0, 7.0);
+pub const UI_PANE_PADDING: (f32, f32, f32) = (0.0, 24.0, 1.0);
+pub const UI_SIDEBAR_PADDING: (f32, f32, f32) = (0.0, 24.0, 8.0);
+pub const UI_TAB_BAR_HEIGHT: (f32, f32, f32) = (30.0, 56.0, 38.0);
 
 #[derive(Clone, Debug)]
 pub struct UiConfig {
@@ -252,6 +257,14 @@ pub struct UiConfig {
     pub notify_on_done: bool,
     /// Show git branch, foreground command and attention / done badge on the group rows.
     pub show_tab_meta: bool,
+    /// Corner radius (px) of rows, buttons, menus and tabs; the other radii scale with it (0 = square).
+    pub corner_radius: f32,
+    /// Space (px) around the content of every pane.
+    pub pane_padding: f32,
+    /// Inner padding (px) of the sidebar.
+    pub sidebar_padding: f32,
+    /// Height (px) of the tab bar.
+    pub tab_bar_height: f32,
     /// Show Claude Code's 5-hour / weekly plan usage in the status bar (needs the data `usage tee` records).
     pub show_claude_usage: bool,
     /// Show the local time (HH:MM) in the status bar.
@@ -392,7 +405,7 @@ const DEFAULT_CONFIG_YAML: &str = DARK_THEME_YAML;
 /// Empty starting point that the embedded YAML is applied onto.
 fn blank() -> Config {
     Config {
-        ui: UiConfig { sidebar_width: 0.0, show_group_icons: false, tab_layout: TabLayout::Sidebar, group_tabs: false, show_bots: false, show_bot_activity: false, notify_on_done: false, show_tab_meta: false, show_claude_usage: false, show_clock: false, mascot: false, pane_border: PaneBorder::Normal, group_icons: Vec::new() },
+        ui: UiConfig { sidebar_width: 0.0, show_group_icons: false, tab_layout: TabLayout::Sidebar, group_tabs: false, show_bots: false, show_bot_activity: false, notify_on_done: false, show_tab_meta: false, corner_radius: UI_CORNER_RADIUS.2, pane_padding: UI_PANE_PADDING.2, sidebar_padding: UI_SIDEBAR_PADDING.2, tab_bar_height: UI_TAB_BAR_HEIGHT.2, show_claude_usage: false, show_clock: false, mascot: false, pane_border: PaneBorder::Normal, group_icons: Vec::new() },
         session: SessionConfig { restore: true, restore_window: true, resume_claude: true, save_interval_secs: 2 },
         ai: AiConfig { claude_skill_install: crate::claude_skill::InstallMode::Ask },
         filetree: FiletreeConfig { root: None, show_hidden: false, respect_gitignore: true, max_entries: 5000 },
@@ -1027,7 +1040,7 @@ pub(crate) fn expand_tilde(v: &str) -> PathBuf {
 }
 
 fn read_ui(m: &Mapping, out: &mut UiConfig) {
-    check_keys(m, "ui.", &["sidebar_width", "show_group_icons", "tab_layout", "group_tabs", "show_bots", "show_bot_activity", "notify_on_done", "show_tab_meta", "show_claude_usage", "show_clock", "mascot", "pane_border", "group_icons"]);
+    check_keys(m, "ui.", &["sidebar_width", "show_group_icons", "tab_layout", "group_tabs", "show_bots", "show_bot_activity", "notify_on_done", "show_tab_meta", "corner_radius", "pane_padding", "sidebar_padding", "tab_bar_height", "show_claude_usage", "show_clock", "mascot", "pane_border", "group_icons"]);
     if let Some(v) = field::<bool>(m, "ui", "show_group_icons") {
         out.show_group_icons = v;
     }
@@ -1044,6 +1057,20 @@ fn read_ui(m: &Mapping, out: &mut UiConfig) {
     }
     if let Some(v) = field::<bool>(m, "ui", "show_tab_meta") {
         out.show_tab_meta = v;
+    }
+    for (key, (min, max, _), slot) in [
+        ("corner_radius", UI_CORNER_RADIUS, &mut out.corner_radius),
+        ("pane_padding", UI_PANE_PADDING, &mut out.pane_padding),
+        ("sidebar_padding", UI_SIDEBAR_PADDING, &mut out.sidebar_padding),
+        ("tab_bar_height", UI_TAB_BAR_HEIGHT, &mut out.tab_bar_height),
+    ] {
+        if let Some(v) = field::<f32>(m, "ui", key) {
+            if v.is_finite() && (min..=max).contains(&v) {
+                *slot = v;
+            } else {
+                warn(format!("invalid `ui.{key}`: must be within {min}..={max}; using default"));
+            }
+        }
     }
     if let Some(v) = field::<bool>(m, "ui", "show_claude_usage") {
         out.show_claude_usage = v;
@@ -1856,7 +1883,7 @@ mod tests {
             let m = v.as_mapping().unwrap();
             for (sec, keys) in [
                 // `tab_layout` is deliberately not in the themes (see `layer_tab_layout`).
-                ("ui", &["sidebar_width", "show_group_icons", "group_tabs", "show_bots", "show_bot_activity", "notify_on_done", "show_tab_meta", "show_claude_usage", "show_clock", "pane_border", "group_icons"][..]),
+                ("ui", &["sidebar_width", "show_group_icons", "group_tabs", "show_bots", "show_bot_activity", "notify_on_done", "show_tab_meta", "corner_radius", "pane_padding", "sidebar_padding", "tab_bar_height", "show_claude_usage", "show_clock", "pane_border", "group_icons"][..]),
                 (
                     "editor",
                     &["tab_width", "insert_spaces", "line_numbers", "wrap", "open_split", "set_editor_env", "syntax_highlight", "syntax_max_bytes", "large_file_warn_bytes"],
@@ -1890,7 +1917,7 @@ mod tests {
             let n = file.trim_end_matches(".yaml");
             let c = parse(&format!("theme: {n}\n"), "t");
             assert_eq!((c.font.size, c.window.columns, c.terminal.scrollback), (11.0, 129, 10_000), "{n}");
-            if n != "dark" && n != "dark-glass" {
+            if n != "dark" && n != "dark-glass" && n != "modern-roomy" {
                 assert_ne!((c.theme.foreground, c.theme.background), (0xd4d4d4, 0x1e1e1e), "{n}");
             }
         }
@@ -2277,6 +2304,46 @@ mod tests {
     }
 
     #[test]
+    fn density_settings_default_to_the_current_look_and_are_range_checked() {
+        let c = Config::default();
+        assert_eq!((c.ui.corner_radius, c.ui.pane_padding, c.ui.sidebar_padding, c.ui.tab_bar_height), (7.0, 1.0, 8.0, 38.0));
+        let c = parse("ui:\n  corner_radius: 0\n  pane_padding: 6\n  sidebar_padding: 12\n  tab_bar_height: 42\n", "t");
+        assert_eq!((c.ui.corner_radius, c.ui.pane_padding, c.ui.sidebar_padding, c.ui.tab_bar_height), (0.0, 6.0, 12.0, 42.0));
+        for (key, bad) in [("corner_radius", "17"), ("corner_radius", "-1"), ("pane_padding", "25"), ("sidebar_padding", "-3"), ("tab_bar_height", "29"), ("tab_bar_height", "57"), ("tab_bar_height", "tall")] {
+            let (c, w) = capture_warnings(|| parse(&format!("ui:\n  {key}: {bad}\n"), "t"));
+            assert_eq!((c.ui.corner_radius, c.ui.pane_padding, c.ui.sidebar_padding, c.ui.tab_bar_height), (7.0, 1.0, 8.0, 38.0), "{key}: {bad}");
+            assert!(w.iter().any(|m| m.contains(key)), "{key}: {bad}: {w:?}");
+        }
+        // Only `modern-roomy` is rounder / roomier; every other built-in theme keeps the current density.
+        for name in crate::themes::embedded_names() {
+            let u = parse(&format!("theme: {name}\n"), "t").ui;
+            let got = (u.corner_radius, u.pane_padding, u.sidebar_padding, u.tab_bar_height);
+            let want = if name == "modern-roomy" { (12.0, 6.0, 12.0, 42.0) } else { (7.0, 1.0, 8.0, 38.0) };
+            assert_eq!(got, want, "{name}");
+        }
+    }
+
+    /// `modern-roomy` also states tab_layout / show_tab_meta / wrap; a config.yaml still wins layer by layer, so an
+    /// existing `group_tabs: true` keeps the title bar tabs, and the other built-in themes are unchanged.
+    #[test]
+    fn modern_roomy_theme_defaults_and_overrides() {
+        let c = parse("theme: modern-roomy\n", "t");
+        assert_eq!((c.ui.tab_layout, c.ui.show_tab_meta, c.editor.wrap), (TabLayout::Sidebar, true, true));
+        assert_eq!((c.window.titlebar_style, c.ui.show_bot_activity), (TitlebarStyle::Hidden, true));
+        assert_eq!(parse("theme: modern-roomy\nwindow:\n  titlebar_style: transparent\n", "t").window.titlebar_style, TitlebarStyle::Transparent);
+        // The owner's config.yaml (group_tabs: true, mascot: true) is not overridden by the theme's tab_layout.
+        let c = parse("theme: modern-roomy\nui:\n  group_tabs: true\n  mascot: true\n", "t");
+        assert_eq!((c.ui.tab_layout, c.ui.group_tabs, c.ui.mascot), (TabLayout::Titlebar, true, true));
+        let c = parse("theme: modern-roomy\nui:\n  tab_layout: titlebar\n  show_tab_meta: false\neditor:\n  wrap: false\n", "t");
+        assert_eq!((c.ui.tab_layout, c.ui.show_tab_meta, c.editor.wrap), (TabLayout::Titlebar, false, false));
+        // Every other built-in theme keeps the old defaults.
+        for name in crate::themes::embedded_names().into_iter().filter(|n| n != "modern-roomy") {
+            let c = parse(&format!("theme: {name}\n"), "t");
+            assert_eq!((c.ui.tab_layout, c.ui.show_tab_meta, c.editor.wrap), (TabLayout::Sidebar, false, false), "{name}");
+        }
+    }
+
+    #[test]
     fn titlebar_style_defaults_to_the_current_look_and_rejects_bad_values() {
         assert_eq!(Config::default().window.titlebar_style, TitlebarStyle::Transparent);
         assert_eq!(parse("window:\n  titlebar_style: hidden\n", "t").window.titlebar_style, TitlebarStyle::Hidden);
@@ -2287,9 +2354,10 @@ mod tests {
             assert_eq!(c.window.titlebar_style, TitlebarStyle::Transparent, "{bad}");
             assert!(w.iter().any(|m| m.contains("titlebar_style")), "{bad}: {w:?}");
         }
-        // Every built-in theme keeps the default look, and config.yaml can still switch it.
+        // Every built-in theme but `modern-roomy` keeps the default look, and config.yaml can still switch it.
         for name in crate::themes::embedded_names() {
-            assert_eq!(parse(&format!("theme: {name}\n"), "t").window.titlebar_style, TitlebarStyle::Transparent, "{name}");
+            let want = if name == "modern-roomy" { TitlebarStyle::Hidden } else { TitlebarStyle::Transparent };
+            assert_eq!(parse(&format!("theme: {name}\n"), "t").window.titlebar_style, want, "{name}");
             assert_eq!(parse(&format!("theme: {name}\nwindow:\n  titlebar_style: hidden\n"), "t").window.titlebar_style, TitlebarStyle::Hidden, "{name}");
         }
     }
