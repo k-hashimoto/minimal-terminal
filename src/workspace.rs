@@ -70,19 +70,40 @@ fn luminance(c: u32) -> f32 {
     (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32) / 255.0
 }
 
-/// The divider between two panes with `ui.pane_border: highlight`: a solid grey line, a little lighter
-/// while the pointer is on it.
-fn highlight_divider() -> ResizeHandleRenderer {
-    Rc::new(|handle, _, _| {
+/// The divider between two panes. `highlight`: a solid grey line, a little lighter while the pointer is on it.
+/// `normal`: a hairline from the border tokens (theme hue, barely lifted from the background), brighter under the pointer.
+fn pane_divider(highlight: bool) -> ResizeHandleRenderer {
+    Rc::new(move |handle, _, _| {
         let th = &config::get().theme;
-        let t = if handle.state() == ResizeHandleState::Idle { 0.5 } else { 0.7 };
-        let line = div().flex_none().bg(hsla(mix(th.background, th.foreground, t)));
+        let idle = handle.state() == ResizeHandleState::Idle;
+        let color = if highlight {
+            mix(th.background, th.foreground, if idle { 0.5 } else { 0.7 })
+        } else {
+            let towards = if luminance(th.background) < 0.5 { 0xffffff } else { 0x000000 };
+            mix(th.background, towards, if idle { ui_tokens::BORDER } else { ui_tokens::SURFACE_4 })
+        };
+        let line = div().flex_none().bg(hsla(color));
         let line = match handle.axis() {
             Axis::Horizontal => line.w(px(1.)).h_full(),
             Axis::Vertical => line.h(px(1.)).w_full(),
         };
         Some(line.into_any_element())
     })
+}
+
+/// Shorten the file tree's root path to at most `max` chars, keeping the folder name: `~/dev/work/app` -> `…/app`.
+/// Only a folder name longer than that is cut from the left.
+fn shorten_root(label: &str, max: usize) -> String {
+    let n = label.chars().count();
+    if n <= max {
+        return label.to_string();
+    }
+    let last = label.rsplit('/').next().unwrap_or(label);
+    let short = format!("…/{last}");
+    if short.chars().count() <= max {
+        return short;
+    }
+    format!("…{}", label.chars().skip(n - (max - 1)).collect::<String>())
 }
 
 /// Side of the square agent icon in a group row: the 12px label's line (4/3 * 12).
@@ -172,7 +193,7 @@ fn tab_radius() -> f32 {
     ui_tokens::radius_md() * 8.0 / ui_tokens::RADIUS_MD
 }
 /// Preferred / minimum tab width (tabs shrink evenly when the strip is full, like Chrome).
-const TAB_MAX_WIDTH: f32 = 240.0;
+const TAB_MAX_WIDTH: f32 = 200.0;
 const TAB_MIN_WIDTH: f32 = 56.0;
 /// Tab label font size and the padding around label and close button.
 const TAB_FONT_SIZE: f32 = 12.0;
@@ -4794,6 +4815,8 @@ impl Workspace {
         let tabs_on = Self::group_tabs();
         let groups_mode = tree_rows.is_none() && !tabs_on;
         let files_el = tree_rows.map(|rows| self.render_filetree(rows, cx));
+        // The unselected label sits on the lifted track (SURFACE_3), so it needs more weight than TEXT_DIM.
+        let seg_off = hsla(mix(th.foreground, th.background, ui_tokens::TEXT_DIM / 2.0));
         let seg_btn = |label: &'static str, mode: session::SidebarMode| {
             let this = this.clone();
             let on = self.side_mode() == mode;
@@ -4806,9 +4829,9 @@ impl Workspace {
                 .justify_center()
                 .rounded(px(ui_tokens::radius_md()))
                 .text_size(px(11.))
-                .text_color(if on { fg } else { fg_dim })
-                .when(on, |d| d.bg(sel_bg))
-                .when(!on, |d| d.hover(|h| h.bg(hover)))
+                .text_color(if on { fg } else { seg_off })
+                .when(on, |d| d.bg(sel_bg).font_weight(gpui_kit::FontWeight::MEDIUM))
+                .when(!on, |d| d.hover(|h| h.bg(hover).text_color(fg)))
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                     this.update(cx, |t, cx| t.set_sidebar_mode(mode, window, cx));
@@ -5631,8 +5654,7 @@ impl Workspace {
         // Root path, shortened from the left to fit the width.
         let label = filetree::tilde(self.tree.root(), config::home().as_deref());
         let max = (((self.sidebar_px() - 16.0 - 3.0 * 22.0 - 12.0) / 6.4) as usize).max(8);
-        let n = label.chars().count();
-        let label = if n > max { format!("…{}", label.chars().skip(n - (max - 1)).collect::<String>()) } else { label };
+        let label = shorten_root(&label, max);
 
         let has_active_file = self.active_editor_path(cx).is_some();
         let fg_dim_t = hsla(mix(th.foreground, th.background, ui_tokens::TEXT_DIM));
@@ -5781,7 +5803,7 @@ impl Workspace {
                     Axis::Horizontal => h_resizable(id),
                     Axis::Vertical => v_resizable(id),
                 };
-                let group = if highlight { group.with_handle_appearance(highlight_divider()) } else { group };
+                let group = group.with_handle_appearance(pane_divider(highlight));
                 let group = group.with_state(state).children(children.iter().enumerate().map(|(i, c)| {
                     let child = self.render_node(c, active, multi, Some(*axis), cx);
                     let panel = resizable_panel().child(child);
@@ -5816,18 +5838,23 @@ impl Workspace {
         let th = &config::get().theme;
         let id = pane.id();
         let (this, pane) = (cx.entity(), pane.clone());
+        // Hit area 48x10; the visible pill is slimmer (36x4) and brightens while the pointer is on the handle.
+        let pill = hsla(mix(th.background, th.foreground, 0.3));
+        let pill_hover = hsla(mix(th.background, th.foreground, 0.55));
         div()
             .id(("pane-handle", id.as_u64()))
             .absolute()
-            .top(px(2.))
+            .top(px(1.))
             .left_1_2()
             .ml(px(-24.))
             .w(px(48.))
-            .h(px(8.))
-            .rounded(px(4.))
-            .bg(hsla(mix(th.background, th.foreground, 0.35)))
+            .h(px(10.))
+            .flex()
+            .items_center()
+            .justify_center()
             .opacity(0.)
             .group_hover(grp, |s| s.opacity(1.))
+            .child(div().w(px(36.)).h(px(4.)).rounded(px(2.)).bg(pill).hover(move |h| h.bg(pill_hover)))
             .cursor_grab()
             .occlude()
             .on_drag(PaneDrag { id }, move |_, _, _, cx| {
@@ -5901,7 +5928,7 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(3.))
+                .rounded(px(ui_tokens::radius_sm() * 0.6))
                 .bg(bg)
                 .text_color(fg)
                 .text_size(px(12.))
@@ -6606,6 +6633,13 @@ mod side_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn root_label_keeps_the_folder_name() {
+        assert_eq!(super::shorten_root("~/a", 10), "~/a");
+        assert_eq!(super::shorten_root("~/development/minimal-terminal", 22), "…/minimal-terminal");
+        assert_eq!(super::shorten_root("~/x/a_very_long_folder_name", 12), "…folder_name");
+    }
+
     use super::shrink_sizes;
 
     fn close(old: &[f32], fixed: &[bool], gone: usize) -> Vec<f32> {

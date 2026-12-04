@@ -2030,7 +2030,7 @@ impl Render for EditorPane {
                 .text_size(px(11.0))
                 .text_color(fg)
                 .bg(hsla(crate::config::mix_rgb(th_bg, th_fg, if on { 0.2 } else { 0.1 })))
-                .when(!on, |d| d.opacity(0.7))
+                .when(!on, |d| d.opacity(0.85))
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     cx.stop_propagation();
@@ -2046,7 +2046,7 @@ impl Render for EditorPane {
         let full: SharedString = self.path.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "Untitled".into()).into();
         let dirty = self.is_dirty();
         let mut name_fg = fg;
-        name_fg.a = 0.75;
+        name_fg.a = 0.85;
         let name_el = div()
             .id("editor-file-name")
             .absolute()
