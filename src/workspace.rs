@@ -9,9 +9,10 @@ use gpui_kit::{
     div, prelude::*, px, AnyElement, ElementId, MouseButton, App, Axis, Context, Entity, EntityId, FocusHandle, Focusable,
     KeyDownEvent, Window, uniform_list, ScrollStrategy, UniformListScrollHandle,
     DragMoveEvent, Bounds, WindowBounds, ElementInputHandler, EntityInputHandler, Hsla, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    UTF16Selection, Point,
+    UTF16Selection, Point, ScrollHandle,
     base::{ResizeHandleRenderer, ResizeHandleState},
 };
+use gpui_kit::base::ElementExt as _;
 use std::{ops::Range, path::PathBuf, rc::Rc};
 
 use crate::config::{self, PaneBorder};
@@ -956,6 +957,11 @@ pub struct Workspace {
     git_watch: crate::gitstatus::GitWatcher,
     tree_focus: FocusHandle,
     tree_scroll: UniformListScrollHandle,
+    /// `ui.group_tabs`: scroll of the tab strip, the group it was last scrolled to show, and where the tab being
+    /// renamed was painted (window coordinates; places the IME window).
+    gtab_scroll: ScrollHandle,
+    gtab_seen: std::cell::Cell<Option<usize>>,
+    gtab_rename_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
 }
 
 impl Workspace {
@@ -1032,6 +1038,9 @@ impl Workspace {
             git_watch: Default::default(),
             tree_focus: cx.focus_handle(),
             tree_scroll: UniformListScrollHandle::default(),
+            gtab_scroll: ScrollHandle::new(),
+            gtab_seen: Default::default(),
+            gtab_rename_bounds: Default::default(),
         };
         match startup {
             // An explicit `startup:` wins over the saved session.
@@ -5413,10 +5422,20 @@ impl Workspace {
             let (badge, meta_line) = self.group_meta(g);
             let meta_on = config::get().ui.show_tab_meta;
             let editing = self.renaming.as_ref().filter(|(r, _)| *r == i).map(|(_, t)| t.clone());
-            let (sel, ren, del) = (this.clone(), this.clone(), this.clone());
+            let (sel, ren, del, drop_to) = (this.clone(), this.clone(), this.clone(), this.clone());
+            let uid = g.uid;
+            let rename_cell = editing.is_some().then(|| self.gtab_rename_bounds.clone());
             div()
                 .id(ElementId::Integer(2000 + i as u64))
                 .group("gtab")
+                // A pane dropped on a group's tab moves into that group (same as the sidebar row).
+                .drag_over::<PaneDrag>(move |s, _, _, _| s.bg(sel_bg))
+                .on_drop::<PaneDrag>(move |d, window, cx| {
+                    let id = d.id;
+                    drop_to.update(cx, |this, cx| this.move_pane_to(id, MoveTo::Group(uid), window, cx));
+                })
+                // Remember where the tab being renamed is, for the IME window.
+                .when_some(rename_cell, |d, cell| d.on_prepaint(move |b, _, _| cell.set(Some(b))))
                 .flex_none()
                 .relative()
                 .h(px(ui_tokens::ROW_H))
@@ -5482,6 +5501,18 @@ impl Workspace {
         });
         let new_g = this.clone();
         let bot_selected = self.groups.get(self.cur).is_some_and(|g| g.bot.is_some());
+        // Keep the selected group's tab in view: scroll to it once whenever the selection changes. Children of the
+        // strip: [Bot tab, divider,] group tabs..., `+`.
+        if self.gtab_seen.get() != Some(self.cur) {
+            self.gtab_seen.set(Some(self.cur));
+            let lead = if config::get().ui.show_bots { 2 } else { 0 };
+            let ix = if bot_selected {
+                0
+            } else {
+                lead + self.groups.iter().take(self.cur).filter(|g| g.bot.is_none()).count()
+            };
+            self.gtab_scroll.scroll_to_item(ix);
+        }
         let bot_tab = config::get().ui.show_bots.then(|| {
             let go = this.clone();
             div()
@@ -5511,6 +5542,7 @@ impl Workspace {
         let bot_divider = bot_tab.is_some().then(|| div().flex_none().w(px(1.)).h(px(14.)).mx(px(6.)).bg(hsla(mix(th.background, towards, ui_tokens::BORDER))));
         div()
             .id("group-tabs")
+            .track_scroll(&self.gtab_scroll)
             .flex_1()
             .min_w(px(0.))
             .h_full()
@@ -6478,7 +6510,13 @@ impl EntityInputHandler for Workspace {
         let (ix, text) = self.renaming.as_ref()?;
         let cols: usize = text.chars().map(crate::terminal::char_cols).sum();
         let (x, y) = if Self::group_tabs() {
-            // Tab strip in the title bar row (the tab's exact x is not tracked: approximate).
+            // Tab strip in the title bar row: at the tab as painted (scroll and its index included) when known.
+            if let Some(b) = self.gtab_rename_bounds.get() {
+                return Some(Bounds::new(
+                    gpui_kit::point(b.origin.x + px(ui_tokens::ROW_PAD_X + cols as f32 * 7.0), b.origin.y),
+                    gpui_kit::size(px(7.0), b.size.height),
+                ));
+            }
             (((if self.sidebar { self.sidebar_px() } else { 0.0 }) + TAB_BAR_PAD_X).max(TITLEBAR_LEFT + 38.0) + 8.0 + cols as f32 * 7.0, 3.0)
         } else {
             ((16.0 + cols as f32 * 7.0).min(self.sidebar_px() - 24.0), TITLEBAR_INSET + 8.0 + 24.0 + 2.0 + *ix as f32 * 30.0)

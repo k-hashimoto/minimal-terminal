@@ -48,7 +48,7 @@ macOS 前提です (`Cmd` = ⌘、`Ctrl` = ⌃、`Opt` = ⌥)。表のキーは�
 | キー | 動作 | アクション名 |
 |---|---|---|
 | `Ctrl+Cmd+S` | サイドバーの開閉 (ウィンドウ左上のボタンでも可) | `toggle_sidebar` |
-| `Cmd+Shift+B` | ファイルツリーの表示切り替え (閉じていれば開いてファイルツリーに。表示中はグループ一覧に戻る) | `toggle_file_tree` |
+| `Cmd+Shift+B` | ファイルツリーの表示切り替え (閉じていれば開いてファイルツリーに。表示中はグループ一覧に戻る。`ui.group_tabs` 有効時はサイドバーの開閉のみ) | `toggle_file_tree` |
 | (なし。メニューのみ) | アクティブなファイルをツリーで表示 | `reveal_in_tree` |
 | `Cmd+Shift+N` | 新しいグループ | `new_group` |
 | `Cmd+Opt+↓` / `Cmd+Opt+↑` | 次 / 前のグループ | `next_group` / `prev_group` |
