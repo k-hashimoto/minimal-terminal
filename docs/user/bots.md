@@ -34,6 +34,15 @@ bot は「役割 (ROLE.md) と記憶 (MEMORY.md) を持たせた Claude Code セ
 | `bot peers add FROM TO [--alias A]... [--description D]` / `peers remove FROM TO` / `peers <name>` | 送信先の登録・削除・一覧 |
 | `bot migrate` | 旧 `/tmp/minimal-terminal/bots/` 配下の workdir を `~/.minimal-terminal/workdirs/` へ移す |
 
+### 通常のペインの Claude Code から bot に送る
+
+bot ではない普通のペインで動かしている Claude Code からも、スキル `minimal-terminal-bot-send` を入れておけば「mt-dev にこれをやらせて」と頼むだけで bot にメッセージを送れます (送信専用。返信はそのペインには戻りません)。
+
+- 入れ方は `minimal-terminal-config` と同じです。`ai.claude_skill.install` が `ask` (既定) なら起動時にインストーラのタブで 1 回聞かれ、`always` なら黙って入り、`never` なら入りません。後から入れるには `minimal-terminal config skill install --skill minimal-terminal-bot-send`、外すには `uninstall`。自分で消したスキルは勝手には戻りません。
+- 送り元は `pane` という名前の bot です。初めて使うとき、スキルが確認の上で `bot create pane` を実行し、宛先は `bot peers add pane <宛先>` で登録します (どちらも手でやっても同じです)。
+- 宛先の bot は、サイドバーの BOTS から起動して開いておく必要があります。
+- 返信は `pane` bot のセッション側に届きます (ペインには戻りません)。
+
 `bot context` と `bot state` は `bot run` が claude の hook から呼ぶ内部用です。
 
 ## チーム (`minimal-terminal team`)

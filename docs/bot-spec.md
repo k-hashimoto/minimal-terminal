@@ -247,6 +247,16 @@ minimal-terminal bot peers remove <from> <to>
 - コメントの保持: 新しい宛先の追加は末尾へのテキスト追記なので、既存のコメント・体裁・インデントは保たれる。**更新・`remove`・`peers: []` など単純なブロックリストでない形からの追加はファイル全体を書き直すため、コメントは失われる** (内容は保たれる)。
 - `claude` が無いときは `send` と同じく無効 (エラー)。`remove` も同様。
 
+### 通常ペインの Claude Code から送る (送信専用・#112)
+
+bot ではない通常ペインの Claude Code には `bot send` の案内が入らない (導入文は `bot run` 起動のセッションにしか入らない)。そこで案内をスキル `minimal-terminal-bot-send` (`skills/minimal-terminal-bot-send/`) として配る。
+
+- **配布**: `minimal-terminal-config` と同じ機構 (`claude_skill.rs`、`ai.claude_skill.install` の ask / always / never)。スキルごとに印・回答・スヌーズを別の状態ファイルで持つ (`~/.config/minimal-terminal/state/claude-skill-minimal-terminal-bot-send.json`。config 側は従来の `claude-skill.json` のまま)。ユーザーが消したスキルは復活しない。`ask` では起動時にスキルごとにインストーラのタブが出る。CLI: `minimal-terminal config skill install|uninstall|path|status|decline --skill minimal-terminal-bot-send`。「Manage Built-in Skills」(`builtin_skills.rs`) の対象外 (build.rs が除外)。
+- **description**: 「bot にメッセージを送る・依頼する」時に限定。本文は呼ばれたときだけ読まれる。
+- **送り元**: 疑似 bot `pane` を送り元にする (`bot send --from pane <宛先> ...`)。**初回自動作成にはせず、スキルの手順に書く方式を選んだ**: スキルが `bot list` に `pane` が無いときだけユーザーに確認して `bot create pane` を実行し、宛先は `bot peers add pane <宛先>` で登録する。理由: 自動作成はアプリが `~/.minimal-terminal/bots/` に勝手に bot を作る (サイドバーの BOTS に出る、ユーザーが消した後の復活規則が要る) ことになり、コードと副作用が増える。手順書き方式はコード変更なしで、`pane` が実際に必要になったときだけ作られる。
+- **返信**: 返信は `pane` のセッション側に届き、ペインには戻らない (ペイン宛の配信 op が無い。返信つきは #111)。ペイン ID を送り元にすることもしない。
+- **コマンドの場所**: 通常ペインの PATH 先頭にはアプリ実行ファイルのディレクトリが入るが、`.app` の実行ファイル名は `MinimalTerminal` で、`minimal-terminal` では見つからなかった (実機で確認)。`scripts/bundle.sh` が `Contents/MacOS/minimal-terminal` → `MinimalTerminal` のシンボリックリンクを足す (再 bundle 後に有効)。スキルは、PATH に無いときの探し先として `MinimalTerminal` の絶対パスも案内する。`$MINIMAL_TERMINAL_BIN` は設定ウィザード用ペインにしか入らないので使わない。
+
 ### claude が無いとき
 
 `claude` が PATH に実行可能として無い場合、機能全体を無効にする: `bot send` / `bot peers add|remove` は「無効 (Claude Code 未インストール)」で失敗、導入文に案内を足さず、SessionStart の未読一覧も出さない。`bot peers` は無効である旨を表示する。UI は CLI のみで GUI に新しい要素は無いため、無効時に隠す対象も無い (BOTS 一覧はこれまでどおり)。

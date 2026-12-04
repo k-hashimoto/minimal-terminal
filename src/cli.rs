@@ -36,6 +36,8 @@ commands:
   skill path                    where it is (or would be) installed
   skill status [--json]         installed / outdated / removed / foreign / absent, and the recorded answer
   skill decline [--never]       record a no-answer (asked again in 7 days); --never = never ask
+                                (all `skill` commands take --skill minimal-terminal-bot-send for the skill that lets a plain
+                                pane's Claude Code message a bot; default minimal-terminal-config)
 
 global option: --config PATH (or $MINIMAL_TERMINAL_CONFIG) selects the config file, as for the app.
 ";
@@ -48,10 +50,13 @@ pub fn run(args: &[String]) -> i32 {
     let markdown = args.iter().any(|a| a == "--markdown");
     // Positional arguments: everything that is not an option (or the value of --config).
     let mut pos: Vec<&str> = Vec::new();
+    let mut skill_name: Option<&str> = None;
     let mut it = args.iter().skip(1);
     while let Some(a) = it.next() {
         if a == "--config" {
             it.next();
+        } else if a == "--skill" {
+            skill_name = it.next().map(String::as_str);
         } else if !a.starts_with("--") {
             pos.push(a);
         }
@@ -68,7 +73,7 @@ pub fn run(args: &[String]) -> i32 {
         Some("path") => path_cmd(json),
         Some("themes") => themes_cmd(json),
         Some("theme-export") => theme_export_cmd(pos.first().copied()),
-        Some("skill") => skill_cmd(pos.first().copied(), args.iter().any(|a| a == "--force"), args.iter().any(|a| a == "--never"), json),
+        Some("skill") => skill_cmd(pos.first().copied(), skill_name, args.iter().any(|a| a == "--force"), args.iter().any(|a| a == "--never"), json),
         Some("schema") => {
             print!("{}", schema::schema_text());
             0
@@ -86,13 +91,18 @@ pub fn run(args: &[String]) -> i32 {
 }
 
 /// `config skill ...`: explicit operations on the Claude Code skill (no confirmation; the user typed it).
-fn skill_cmd(sub: Option<&str>, force: bool, never: bool, json: bool) -> i32 {
+fn skill_cmd(sub: Option<&str>, skill: Option<&str>, force: bool, never: bool, json: bool) -> i32 {
     use crate::claude_skill as cs;
-    let Some(env) = cs::Env::from_process() else {
+    let name = skill.unwrap_or(cs::SKILL_NAME);
+    let Some(name) = cs::SKILLS.iter().copied().find(|s| *s == name) else {
+        eprintln!("minimal-terminal config skill: unknown skill `{name}` (one of: {})", cs::SKILLS.join(", "));
+        return 2;
+    };
+    let Some(env) = cs::Env::for_skill(name) else {
         eprintln!("minimal-terminal config skill: $HOME is not set");
         return 2;
     };
-    let files = cs::SKILL_FILES;
+    let files = cs::files_of(name).unwrap_or(cs::SKILL_FILES);
     match sub {
         Some("install") => match cs::install_manual(&env, files, force) {
             Ok(done) => {
@@ -155,7 +165,7 @@ fn skill_cmd(sub: Option<&str>, force: bool, never: bool, json: bool) -> i32 {
             }
         }
         _ => {
-            eprintln!("usage: minimal-terminal config skill <install [--force] | uninstall | path | status [--json] | decline [--never]>");
+            eprintln!("usage: minimal-terminal config skill <install [--force] | uninstall | path | status [--json] | decline [--never]> [--skill NAME]");
             2
         }
     }

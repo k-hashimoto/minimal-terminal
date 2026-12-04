@@ -1207,9 +1207,9 @@ impl Workspace {
     /// Open a new tab that runs the Claude Code skill installer script (interactive; see
     /// skills/install.sh). The script is the pane's process, not typed into a shell, so it does not
     /// show up in the shell history; the tab closes when the script ends.
-    fn run_skill_installer(&mut self, manual: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn run_skill_installer(&mut self, skill: &'static str, manual: bool, window: &mut Window, cx: &mut Context<Self>) {
         use crate::claude_skill as cs;
-        let Some(env) = cs::Env::from_process() else { return };
+        let Some(env) = cs::Env::for_skill(skill) else { return };
         let script = match cs::write_script(&env) {
             Ok(p) => p,
             Err(e) => {
@@ -1221,7 +1221,7 @@ impl Workspace {
             }
         };
         let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "minimal-terminal".into());
-        let mut args = vec![script.display().to_string()];
+        let mut args = vec![script.display().to_string(), "--skill".into(), skill.into()];
         if manual {
             args.push("--manual".into());
         }
@@ -1252,16 +1252,19 @@ impl Workspace {
         if mode == cs::InstallMode::Never {
             return;
         }
-        let Some(env) = cs::Env::from_process() else { return };
-        let st = cs::load_state(&env);
-        let plan = cs::decide(mode, &cs::probe(&env, &st, cs::SKILL_FILES), &st, cs::now_secs());
-        match plan {
-            cs::Plan::Nothing => {}
-            cs::Plan::Installer => self.run_skill_installer(false, window, cx),
-            cs::Plan::Install | cs::Plan::Update => match cs::run_plan(plan, &env, cs::SKILL_FILES) {
-                Ok(_) => eprintln!("minimal-terminal: claude skill: {plan:?} done: {}", env.skill_dir().display()),
-                Err(e) => eprintln!("minimal-terminal: warning: claude skill: {e}; continuing"),
-            },
+        // Each skill is decided on its own (own mark / answer); `ask` opens one installer tab per skill.
+        for &name in cs::SKILLS {
+            let (Some(env), Some(files)) = (cs::Env::for_skill(name), cs::files_of(name)) else { continue };
+            let st = cs::load_state(&env);
+            let plan = cs::decide(mode, &cs::probe(&env, &st, files), &st, cs::now_secs());
+            match plan {
+                cs::Plan::Nothing => {}
+                cs::Plan::Installer => self.run_skill_installer(name, false, window, cx),
+                cs::Plan::Install | cs::Plan::Update => match cs::run_plan(plan, &env, files) {
+                    Ok(_) => eprintln!("minimal-terminal: claude skill: {plan:?} done: {}", env.skill_dir().display()),
+                    Err(e) => eprintln!("minimal-terminal: warning: claude skill {name}: {e}; continuing"),
+                },
+            }
         }
     }
 
@@ -6266,7 +6269,7 @@ impl Render for Workspace {
                 .on_action(cx.listener(|this, _: &PrevGroup, w, cx| this.cycle_group(-1, w, cx)))
                 .on_action(cx.listener(|this, _: &NewTab, w, cx| this.new_tab(w, cx)))
                 .on_action(cx.listener(|this, _: &OpenConfig, w, cx| this.open_config(w, cx)))
-                .on_action(cx.listener(|this, _: &InstallClaudeSkill, w, cx| this.run_skill_installer(true, w, cx)))
+                .on_action(cx.listener(|this, _: &InstallClaudeSkill, w, cx| this.run_skill_installer(crate::claude_skill::SKILL_NAME, true, w, cx)))
                 .on_action(cx.listener(|this, _: &ManageBuiltinSkills, w, cx| this.manage_builtin_skills(w, cx)))
                 .on_action(cx.listener(|this, _: &ReloadConfig, w, cx| this.reload_config(w, cx)))
                 .on_action(cx.listener(|this, _: &ClosePane, w, cx| {
