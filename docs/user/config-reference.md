@@ -132,6 +132,7 @@ Claude Code に設定を変更させるスキルの自動インストール ([cl
 | `window.rows` | 整数 (1–1000) | `31` | 起動時のウィンドウ高さ (行数) | 再起動 |
 | `window.opacity` | 数値 (0.0–1.0) | `1.0` | 背景の不透明度 (文字は不透明のまま)。1.0 は不透明 | 即時 (1.0 をまたぐ変更は再起動) |
 | `window.blur` | 真偽値 | `false` | ウィンドウ背後をぼかす (macOS。`opacity` が 1.0 未満のときのみ有効) | 再起動 |
+| `window.titlebar_style` | `transparent` / `hidden` | `transparent` | タイトルバーの見た目 (macOS)。`transparent` = 内容が透明なタイトルバーの下まで伸び、信号機ボタン (閉じる・最小化・拡大) が上端の行の左に出る (従来どおり)。`hidden` = 信号機ボタンを隠し、行の左余白を詰める。上端の行 (サイドバーボタン、`ui.tab_layout: titlebar` ならグループタブ) の位置は変わらず、その空き領域のドラッグでウィンドウを移動できる。ボタンが無いので、最小化・全画面・終了はメニューか `minimize_window` / `toggle_fullscreen` / `quit` のキーで行う。`ui.tab_layout` との組み合わせ: `sidebar` + `hidden` = 行にサイドバーボタンだけ、`titlebar` + `hidden` = サイドバーボタンの右(左端寄り)にグループタブが並ぶ。OS 標準の (透明でない) タイトルバーは、ウィンドウ生成時にしか決められず再起動が要るため選べない。再起動は不要で、保存すると即時に切り替わる。macOS 以外では効果なし。不正な値は警告して `transparent` に戻る | 即時 |
 | `window.background_image` | マップ | なし | 背景画像。`opacity` < 1.0 のときに見える | 即時 |
 | `window.background_image.path` | 文字列 | - | 画像ファイル。`~` と絶対パスが使える。相対パスは **その値を書いたファイル** (config.yaml またはテーマ) のディレクトリ基準。存在しないファイルは警告して背景なし | 即時 |
 | `window.background_image.fit` | `cover` / `contain` / `stretch` / `center` | `cover` | 画像の収め方 | 即時 |

@@ -215,6 +215,15 @@ pub struct UiSection {
     pub group_icons: Option<Vec<GroupIconRule>>,
 }
 
+/// `window.titlebar_style` values.
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+#[schemars(inline)]
+pub enum TitlebarStyle {
+    Transparent,
+    Hidden,
+}
+
 /// `ui.tab_layout` values.
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -422,6 +431,15 @@ pub struct WindowSection {
     /// Blur what is behind the window (macOS; only effective when opacity < 1).
     #[schemars(extend("x-apply" = "immediate"))]
     pub blur: Option<bool>,
+    /// Title bar look (macOS). `transparent`: the window content runs under a transparent title bar and the
+    /// traffic-light buttons (close / minimise / zoom) sit at the top left of the top row (the look so far).
+    /// `hidden`: the buttons are hidden and the row's left padding shrinks; the top row (sidebar button, and
+    /// the group tabs with `ui.tab_layout: titlebar`) stays where it is and dragging its empty space still
+    /// moves the window. Without the buttons use the `minimize_window` / `toggle_fullscreen` / `quit` actions
+    /// (menu or keybindings). A native, non-transparent title bar is not offered: it needs the window to be
+    /// created that way, so it could not apply without a restart. Other platforms ignore this.
+    #[schemars(extend("x-apply" = "immediate", "default" = "transparent"))]
+    pub titlebar_style: Option<TitlebarStyle>,
     /// Image drawn behind everything; only visible when opacity < 1.
     #[schemars(extend("x-apply" = "immediate"))]
     pub background_image: Option<BackgroundImageSection>,
@@ -1261,6 +1279,7 @@ startup:
             ("ui: { show_group_icons: 1 }", "ui.show_group_icons"),
             ("ui: { group_tabs: 1 }", "ui.group_tabs"),
             ("ui: { tab_layout: tall }", "ui.tab_layout"),
+            ("window: { titlebar_style: native }", "window.titlebar_style"),
             ("ui: { show_bots: 1 }", "ui.show_bots"),
             ("ui: { show_bot_activity: 1 }", "ui.show_bot_activity"),
             ("ui: { show_claude_usage: 1 }", "ui.show_claude_usage"),
