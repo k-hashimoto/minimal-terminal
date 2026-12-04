@@ -1,10 +1,12 @@
 //! Draws the blocks of `markdown_preview` as gpui elements for the editor pane's preview. Colours come from the
 //! theme (`foreground`, `background`, `editor.syntax`), so dark and light themes both read well.
 
-use gpui_kit::{img, div, prelude::*, px, AnyElement, FontStyle, FontWeight, HighlightStyle, Hsla, SharedString, StrikethroughStyle, StyledText, UnderlineStyle};
+use gpui_kit::{img, div, prelude::*, px, AnyElement, FontStyle, FontWeight, HighlightStyle, Hsla, Pixels, Point, SharedString, StrikethroughStyle, StyledText, TextLayout, UnderlineStyle};
 
 use crate::config::Config;
 use crate::markdown_preview::{highlight_code, is_mermaid, mermaid_key, Align, Block, Item, Span};
+use std::cell::RefCell;
+use std::ops::Range;
 use std::rc::Rc;
 use crate::syntax::{Cat, CATS};
 use crate::terminal::hsla;
@@ -31,6 +33,150 @@ pub struct Style {
     size: f32,
     /// Looks a Mermaid diagram up by its source key (the pane starts the rendering and caches it).
     pub diagram: Rc<dyn Fn(u64, &str) -> Diagram>,
+    sel_bg: u32,
+    /// Text runs of this frame (filled while building) and the selection over them (owned by the pane).
+    pub runs: Rc<RefCell<Runs>>,
+}
+
+/// A place in the document: (run index, byte offset in that run's text).
+pub type Pos = (usize, usize);
+
+/// One piece of selectable text: an inline paragraph / heading / table cell, or one line of a code block.
+pub struct Run {
+    text: String,
+    /// A blank code line is drawn as one space; it copies as nothing.
+    blank: bool,
+    layout: TextLayout,
+}
+
+/// The selectable runs in document order, rebuilt on every render, and the selection (anchor, head) over them.
+#[derive(Default)]
+pub struct Runs {
+    list: Vec<Run>,
+    pub sel: Option<(Pos, Pos)>,
+}
+
+fn ordered((a, b): (Pos, Pos)) -> (Pos, Pos) {
+    if a <= b { (a, b) } else { (b, a) }
+}
+
+/// The part of run `i` (of `len` bytes) the selection covers.
+fn sel_in_run(sel: Option<(Pos, Pos)>, i: usize, len: usize) -> Option<Range<usize>> {
+    let (s, e) = ordered(sel?);
+    if i < s.0 || i > e.0 {
+        return None;
+    }
+    let from = if i == s.0 { s.1 } else { 0 };
+    let to = if i == e.0 { e.1 } else { len };
+    let (from, to) = (from.min(len), to.min(len));
+    (from < to).then_some(from..to)
+}
+
+/// `marks` (sorted, not overlapping) with the selection colour painted over `sel`.
+fn with_selection(marks: Vec<(Range<usize>, HighlightStyle)>, sel: Range<usize>, bg: Hsla) -> Vec<(Range<usize>, HighlightStyle)> {
+    let mut out = Vec::new();
+    let mut at = sel.start;
+    let paint = |h: HighlightStyle| HighlightStyle { background_color: Some(bg), ..h };
+    for (r, h) in marks {
+        if r.end <= sel.start || r.start >= sel.end {
+            out.push((r, h));
+            continue;
+        }
+        if r.start < sel.start {
+            out.push((r.start..sel.start, h));
+        }
+        let (a, b) = (r.start.max(sel.start), r.end.min(sel.end));
+        if a > at {
+            out.push((at..a, paint(HighlightStyle::default())));
+        }
+        out.push((a..b, paint(h)));
+        at = b;
+        if r.end > sel.end {
+            out.push((sel.end..r.end, h));
+        }
+    }
+    if at < sel.end {
+        out.push((at..sel.end, paint(HighlightStyle::default())));
+    }
+    out.sort_by_key(|(r, _)| r.start);
+    out
+}
+
+/// Text of the selection over `runs` (`(text, blank)`), one line per run.
+fn extract(runs: &[(&str, bool)], sel: (Pos, Pos)) -> String {
+    let (s, e) = ordered(sel);
+    let mut lines = Vec::new();
+    for (i, (t, blank)) in runs.iter().enumerate().take(e.0 + 1).skip(s.0) {
+        let from = if i == s.0 { s.1 } else { 0 };
+        let to = if i == e.0 { e.1 } else { t.len() };
+        let piece = if *blank { "" } else { t.get(from.min(t.len())..to.min(t.len())).unwrap_or("") };
+        lines.push(piece);
+    }
+    lines.join("\n")
+}
+
+impl Runs {
+    /// The selected text, if anything is selected.
+    pub fn selected_text(&self) -> Option<String> {
+        let sel = self.sel.filter(|(a, b)| a != b)?;
+        let runs: Vec<(&str, bool)> = self.list.iter().map(|r| (r.text.as_str(), r.blank)).collect();
+        Some(extract(&runs, sel)).filter(|t| !t.is_empty())
+    }
+
+    /// Selects everything.
+    pub fn select_all(&mut self) {
+        self.sel = self.list.last().map(|l| ((0, 0), (self.list.len() - 1, l.text.len())));
+    }
+
+    /// The position under a window point: the run it is in, or else the nearest run vertically. `None` while no
+    /// run has been painted yet.
+    pub fn hit(&self, at: Point<Pixels>) -> Option<Pos> {
+        let mut best: Option<(f32, usize)> = None;
+        for (i, r) in self.list.iter().enumerate() {
+            let Some(b) = painted_bounds(&r.layout) else { continue };
+            let dy = if at.y < b.top() { f32::from(b.top() - at.y) } else if at.y > b.bottom() { f32::from(at.y - b.bottom()) } else { 0.0 };
+            let dx = if at.x < b.left() { f32::from(b.left() - at.x) } else if at.x > b.right() { f32::from(at.x - b.right()) } else { 0.0 };
+            // Vertical distance first; among runs on the same row (table cells) the horizontally nearest.
+            let d = dy * 10_000.0 + dx;
+            if best.is_none_or(|(bd, _)| d < bd) {
+                best = Some((d, i));
+            }
+        }
+        let (_, i) = best?;
+        let r = &self.list[i];
+        let p = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| r.layout.index_for_position(at))).ok()?;
+        Some((i, p.unwrap_or_else(|e| e).min(r.text.len())))
+    }
+
+    /// The word (or the whole run) around `p`, as a selection.
+    pub fn unit_at(&self, p: Pos, whole_run: bool) -> Option<(Pos, Pos)> {
+        let t = &self.list.get(p.0)?.text;
+        if whole_run {
+            return Some(((p.0, 0), (p.0, t.len())));
+        }
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        let at = p.1.min(t.len());
+        let start = t[..at].char_indices().rev().take_while(|(_, c)| word(*c)).last().map_or(at, |(i, _)| i);
+        let end = t[at..].char_indices().find(|(_, c)| !word(*c)).map_or(t.len(), |(i, _)| at + i);
+        Some(((p.0, start), (p.0, end)))
+    }
+}
+
+/// Bounds of a layout, but only once it has been laid out and painted (the accessors panic before that).
+fn painted_bounds(l: &TextLayout) -> Option<gpui_kit::Bounds<Pixels>> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| l.bounds())).ok().filter(|b| b.size.height > px(0.0))
+}
+
+/// Registers `text` as the next run and returns the element with the selection painted over its part of it.
+fn selectable(text: String, blank: bool, marks: Vec<(Range<usize>, HighlightStyle)>, st: &Style) -> StyledText {
+    let mut runs = st.runs.borrow_mut();
+    let marks = match sel_in_run(runs.sel, runs.list.len(), text.len()) {
+        Some(r) => with_selection(marks, r, hsla(st.sel_bg)),
+        None => marks,
+    };
+    let el = StyledText::new(SharedString::from(text.clone())).with_highlights(marks);
+    runs.list.push(Run { text, blank, layout: el.layout().clone() });
+    el
 }
 
 /// State of one Mermaid diagram.
@@ -42,7 +188,7 @@ pub enum Diagram {
 }
 
 impl Style {
-    pub fn from_config(cfg: &Config, diagram: Rc<dyn Fn(u64, &str) -> Diagram>) -> Style {
+    pub fn from_config(cfg: &Config, diagram: Rc<dyn Fn(u64, &str) -> Diagram>, runs: Rc<RefCell<Runs>>) -> Style {
         let th = &cfg.theme;
         let (family, size, _) = cfg.editor.resolved_font(&cfg.font);
         let towards = if (0.299 * ((th.background >> 16) & 0xff) as f32 + 0.587 * ((th.background >> 8) & 0xff) as f32 + 0.114 * (th.background & 0xff) as f32) / 255.0 < 0.5 { 0xffffff } else { 0x000000 };
@@ -57,6 +203,8 @@ impl Style {
             mono: family.to_string(),
             size: size.max(11.0),
             diagram,
+            sel_bg: th.editor.selection,
+            runs,
         }
     }
 }
@@ -97,7 +245,7 @@ fn inline(spans: &[Span], st: &Style) -> StyledText {
             marks.push((start..text.len(), h));
         }
     }
-    StyledText::new(SharedString::from(text)).with_highlights(marks)
+    selectable(text, false, marks, st)
 }
 
 fn heading_scale(level: u8) -> f32 {
@@ -140,10 +288,11 @@ fn code_block(lang: &Option<String>, text: &str, st: &Style) -> AnyElement {
                 }
             }
         }
-        if s.is_empty() {
+        let blank = s.is_empty();
+        if blank {
             s.push(' ');
         }
-        div().whitespace_nowrap().child(StyledText::new(SharedString::from(s)).with_highlights(marks))
+        div().whitespace_nowrap().child(selectable(s, blank, marks, st))
     });
     div()
         .w_full()
@@ -236,6 +385,7 @@ fn block(b: &Block, st: &Style, tight: bool) -> AnyElement {
 
 /// The whole document as a column; the caller wraps it in a scroll container.
 pub fn render(blocks: &[Block], st: &Style) -> AnyElement {
+    st.runs.borrow_mut().list.clear();
     let col: Hsla = hsla(st.fg);
     div()
         .w_full()
@@ -247,4 +397,38 @@ pub fn render(blocks: &[Block], st: &Style) -> AnyElement {
         .text_color(col)
         .children(blocks.iter().map(|b| block(b, st, false)))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_joins_runs_and_trims_the_ends() {
+        let runs = [("hello world", false), ("", true), ("second", false)];
+        assert_eq!(extract(&runs, ((0, 6), (0, 11))), "world");
+        assert_eq!(extract(&runs, ((0, 6), (2, 3))), "world\n\nsec");
+        // Dragged backwards.
+        assert_eq!(extract(&runs, ((2, 3), (0, 6))), "world\n\nsec");
+    }
+
+    #[test]
+    fn selection_covers_the_right_part_of_each_run() {
+        let sel = Some(((1, 2), (3, 4)));
+        assert_eq!(sel_in_run(sel, 0, 10), None);
+        assert_eq!(sel_in_run(sel, 1, 10), Some(2..10));
+        assert_eq!(sel_in_run(sel, 2, 5), Some(0..5));
+        assert_eq!(sel_in_run(sel, 3, 10), Some(0..4));
+        assert_eq!(sel_in_run(sel, 4, 10), None);
+        assert_eq!(sel_in_run(Some(((1, 3), (1, 3))), 1, 10), None);
+    }
+
+    #[test]
+    fn selection_colour_splits_existing_marks() {
+        let bg = Hsla::default();
+        let bold = HighlightStyle { font_weight: Some(FontWeight::BOLD), ..Default::default() };
+        let out = with_selection(vec![(0..4, bold), (6..9, bold)], 2..7, bg);
+        let spans: Vec<_> = out.iter().map(|(r, h)| (r.clone(), h.background_color.is_some(), h.font_weight.is_some())).collect();
+        assert_eq!(spans, vec![(0..2, false, true), (2..4, true, true), (4..6, true, false), (6..7, true, true), (7..9, false, true)]);
+    }
 }

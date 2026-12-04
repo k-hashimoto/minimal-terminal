@@ -232,6 +232,10 @@ pub struct EditorPane {
     /// Markdown preview shown in place of the text (the buffer, cursor and scroll state are left as they are).
     preview: bool,
     preview_scroll: gpui_kit::ScrollHandle,
+    /// Selectable text of the preview and the selection over it (copy only: the preview is read-only).
+    preview_runs: std::rc::Rc<std::cell::RefCell<crate::markdown_view::Runs>>,
+    /// The mouse button is down over the preview (a selection is being dragged).
+    preview_drag: bool,
     /// Parsed document, per buffer revision.
     preview_blocks: Option<(u64, std::rc::Rc<Vec<crate::markdown_preview::Block>>)>,
     /// Mermaid diagrams by source key; rendered on a background thread, kept while the pane lives.
@@ -273,6 +277,8 @@ impl EditorPane {
             syntax: None,
             preview: false,
             preview_scroll: gpui_kit::ScrollHandle::new(),
+            preview_runs: Default::default(),
+            preview_drag: false,
             preview_blocks: None,
             diagrams: Default::default(),
         }
@@ -290,6 +296,8 @@ impl EditorPane {
             return;
         }
         self.preview = !self.preview;
+        self.preview_runs.borrow_mut().sel = None;
+        self.preview_drag = false;
         self.marked = None;
         self.drag = None;
         self.sb_drag = None;
@@ -301,6 +309,8 @@ impl EditorPane {
         let rev = self.buf.revision();
         if self.preview_blocks.as_ref().is_none_or(|(r, _)| *r != rev) {
             self.preview_blocks = Some((rev, std::rc::Rc::new(crate::markdown_preview::parse(&self.buf.contents()))));
+            // Run indices belong to the old document.
+            self.preview_runs.borrow_mut().sel = None;
         }
         let blocks = self.preview_blocks.as_ref().map(|(_, b)| b.clone()).unwrap_or_default();
         let diagrams = self.diagrams.clone();
@@ -317,7 +327,7 @@ impl EditorPane {
                 Diagram::Pending
             })
         };
-        let st = crate::markdown_view::Style::from_config(&config::get(), lookup);
+        let st = crate::markdown_view::Style::from_config(&config::get(), lookup, self.preview_runs.clone());
         let body = crate::markdown_view::render(&blocks, &st);
         // Diagrams seen for the first time: render them off the UI thread, then repaint.
         for (key, src) in wanted.take() {
@@ -366,6 +376,39 @@ impl EditorPane {
         self.preview_scroll.set_offset(point(off.x, px(ny.clamp(-f32::from(max), 0.0))));
         cx.notify();
         cx.stop_propagation();
+    }
+
+    /// Mouse down in the preview: place the selection (double click = word, triple = the whole paragraph / line).
+    fn preview_press(&mut self, e: &MouseDownEvent, cx: &mut Context<Self>) {
+        let mut runs = self.preview_runs.borrow_mut();
+        let Some(p) = runs.hit(e.position) else { return };
+        runs.sel = match e.click_count {
+            1 if e.modifiers.shift => Some((runs.sel.map_or(p, |(a, _)| a), p)),
+            1 => Some((p, p)),
+            n => runs.unit_at(p, n > 2),
+        };
+        drop(runs);
+        self.preview_drag = true;
+        cx.notify();
+    }
+
+    /// Dragging in the preview extends the selection; past the top or bottom edge it also scrolls.
+    fn preview_move(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if !self.preview_drag {
+            return;
+        }
+        let (top, bottom) = (self.origin.y + px(TOOLBAR_H), self.origin.y + self.view.height);
+        let dy = if e.position.y < top { 24.0 } else if e.position.y > bottom { -24.0 } else { 0.0 };
+        if dy != 0.0 {
+            let (off, max) = (self.preview_scroll.offset(), f32::from(self.preview_scroll.max_offset().y));
+            self.preview_scroll.set_offset(point(off.x, px((f32::from(off.y) + dy).clamp(-max, 0.0))));
+        }
+        let mut runs = self.preview_runs.borrow_mut();
+        if let (Some(p), Some((a, _))) = (runs.hit(e.position), runs.sel) {
+            runs.sel = Some((a, p));
+        }
+        drop(runs);
+        cx.notify();
     }
 
     pub fn refresh_metrics(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -907,6 +950,7 @@ impl EditorPane {
         window.focus(&self.focus_handle, cx);
         cx.emit(PaneEvent::Focused);
         if self.preview {
+            self.preview_press(e, cx);
             return;
         }
         if self.scrollbar_press(e.position) {
@@ -933,6 +977,7 @@ impl EditorPane {
 
     fn on_mouse_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.preview {
+            self.preview_move(e, cx);
             return;
         }
         if let Some((axis, grab)) = self.sb_drag {
@@ -968,6 +1013,7 @@ impl EditorPane {
 
     fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.preview {
+            self.preview_drag = false;
             return;
         }
         self.drag = None;
@@ -1806,7 +1852,16 @@ impl Render for EditorPane {
             .key_context("Editor")
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
-            .on_action(cx.listener(|this, _: &EditCopy, _, cx| this.copy(cx)))
+            .on_action(cx.listener(|this, _: &EditCopy, _, cx| {
+                if this.preview {
+                    let t = this.preview_runs.borrow().selected_text();
+                    if let Some(t) = t {
+                        cx.write_to_clipboard(ClipboardItem::new_string(t));
+                    }
+                    return;
+                }
+                this.copy(cx)
+            }))
             .on_action(cx.listener(|this, _: &EditCut, _, cx| {
                 if this.in_bar() || this.preview {
                     return;
@@ -1829,6 +1884,11 @@ impl Render for EditorPane {
                 }
             }))
             .on_action(cx.listener(|this, _: &EditSelectAll, _, cx| {
+                if this.preview {
+                    this.preview_runs.borrow_mut().select_all();
+                    cx.notify();
+                    return;
+                }
                 if this.in_bar() {
                     return;
                 }
