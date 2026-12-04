@@ -173,6 +173,15 @@ pub struct UiSection {
     /// pane that was already idle when the app started is not marked. false: no finish marks.
     #[schemars(extend("x-apply" = "immediate"))]
     pub notify_on_done: Option<bool>,
+    /// Show a one-line summary on each group row (sidebar list and `group_tabs`): the git branch of the group's
+    /// active terminal (read from `.git/HEAD`, no `git` process is run), the foreground command when something
+    /// other than the shell runs, and a dot for a pending permission prompt (`theme.attention` amber) or an
+    /// unseen finish (`theme.attention_done`, needs `ui.notify_on_done`). The text is shortened with `…` when the
+    /// row is narrow and the dots do not animate, so Reduce Motion needs no special case. The foreground command
+    /// rides on the same once-a-second poll as `show_group_icons`; the branch is read in the background too.
+    /// false: group rows are shown as before.
+    #[schemars(extend("x-apply" = "immediate", "default" = false))]
+    pub show_tab_meta: Option<bool>,
     /// Show Claude Code's plan usage in the bottom status bar (the only other item besides the clock and transient notices), as `5h 23%  ·  週 41%` (the 5-hour window and the
     /// weekly one; each is read independently, there is no daily figure). The numbers come from the statusLine data Claude Code hands to
     /// `minimal-terminal usage tee`, which `bot run` sets up for bot sessions; for other claude sessions chain it

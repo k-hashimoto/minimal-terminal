@@ -425,6 +425,11 @@ impl TerminalPane {
         shell_cwd(self.pid)
     }
 
+    /// Process id of the shell (or its launcher), for `shell_cwd` on a background thread.
+    pub fn shell_pid(&self) -> u32 {
+        self.pid
+    }
+
     /// Text of the last `n` rows of the visible screen (trailing blanks trimmed), top to bottom. Used to
     /// spot Claude Code's permission prompt; ignores the scrollback.
     pub fn screen_tail(&self, n: usize) -> Vec<String> {

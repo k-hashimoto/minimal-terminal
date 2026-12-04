@@ -934,6 +934,8 @@ pub struct Workspace {
     attention_panes: std::collections::HashSet<EntityId>,
     /// Terminal panes of normal groups whose claude finished a turn and was not looked at since (`ui.notify_on_done`).
     done_panes: std::collections::HashSet<EntityId>,
+    /// `ui.show_tab_meta`: branch / foreground command per group (key: `Group::uid`), refreshed by `watch_agents`.
+    tab_meta: std::collections::HashMap<u64, crate::tab_meta::TabMeta>,
     /// Working -> stopped transitions of those panes, from the screen.
     done_detector: crate::agent_icons::DoneDetector<EntityId>,
     /// Panes of bot sessions whose permission prompt is waiting (hook state, confirmed on screen).
@@ -1017,6 +1019,7 @@ impl Workspace {
             bot_activity: Default::default(),
             attention_panes: Default::default(),
             done_panes: Default::default(),
+            tab_meta: Default::default(),
             done_detector: Default::default(),
             bot_waiting_panes: Default::default(),
             waiting_order: Vec::new(),
@@ -1242,15 +1245,35 @@ impl Workspace {
 
     /// Poll the foreground process of every terminal pane (about once a second, off the UI
     /// thread) so the sidebar can show which agent CLI runs in a group. Only while the group
-    /// list is visible and `ui.show_group_icons` is on.
+    /// list is visible and `ui.show_group_icons` or `ui.show_tab_meta` is on (the latter also reads each group's
+    /// git branch there).
     fn watch_agents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {
             loop {
                 smol::Timer::after(std::time::Duration::from_secs(1)).await;
                 let probes = match this.update(cx, |this, cx| {
                     let list_visible = config::get().ui.group_tabs || (this.sidebar && this.sidebar_mode == session::SidebarMode::Groups);
-                    if !list_visible || !config::get().ui.show_group_icons {
-                        return Vec::new();
+                    let ui = &config::get().ui;
+                    if !list_visible || !(ui.show_group_icons || ui.show_tab_meta) {
+                        if !this.tab_meta.is_empty() {
+                            this.tab_meta.clear();
+                        }
+                        return (Vec::new(), Vec::new());
+                    }
+                    // One terminal per group stands for it: the active tab's active pane, else any terminal there.
+                    let mut reps = Vec::new();
+                    if ui.show_tab_meta {
+                        for g in this.groups.iter().filter(|g| g.bot.is_none()) {
+                            let Some(t) = g.tabs.get(g.active_tab) else { continue };
+                            let mut leaves = vec![t.active.clone()];
+                            t.root.leaves(&mut leaves);
+                            if let Some(Pane::Term(p)) = leaves.into_iter().find(|l| matches!(l, Pane::Term(_))) {
+                                let p = p.read(cx);
+                                if let Some(probe) = p.probe.clone() {
+                                    reps.push((g.uid, p.shell_pid(), probe));
+                                }
+                            }
+                        }
                     }
                     let mut v = Vec::new();
                     for t in this.groups.iter().flat_map(|g| &g.tabs) {
@@ -1262,19 +1285,47 @@ impl Workspace {
                             }
                         }
                     }
-                    v
+                    (v, reps)
                 }) {
                     Ok(v) => v,
                     Err(_) => break,
                 };
+                let (probes, reps) = probes;
                 if probes.is_empty() {
                     continue;
                 }
-                let scanned = cx
+                // All blocking work (process list, cwd, `.git/HEAD`) runs here, off the UI thread.
+                let (scanned, metas) = cx
                     .background_executor()
-                    .spawn(async move { probes.into_iter().map(|p| { let r = p.scan(); (p, r) }).collect::<Vec<_>>() })
+                    .spawn(async move {
+                        let scanned = probes.into_iter().map(|p| { let r = p.scan(); (p, r) }).collect::<Vec<_>>();
+                        let metas = reps
+                            .into_iter()
+                            .map(|(uid, pid, probe)| {
+                                let procs = scanned.iter().find(|(p, _)| std::sync::Arc::ptr_eq(p, &probe)).map(|(_, r)| r.as_slice()).unwrap_or(&[]);
+                                let meta = crate::tab_meta::TabMeta {
+                                    branch: crate::terminal::shell_cwd(pid).and_then(|d| crate::tab_meta::git_branch(&d)),
+                                    command: crate::tab_meta::foreground_command(procs),
+                                };
+                                (uid, meta)
+                            })
+                            .collect::<std::collections::HashMap<_, _>>();
+                        (scanned, metas)
+                    })
                     .await;
-                let changed = scanned.into_iter().fold(false, |c, (p, r)| p.store(r) | c);
+                let mut changed = scanned.into_iter().fold(false, |c, (p, r)| p.store(r) | c);
+                let Ok(meta_changed) = this.update(cx, |this, _| {
+                    let on = config::get().ui.show_tab_meta;
+                    let new = if on { metas } else { Default::default() };
+                    if this.tab_meta == new {
+                        return false;
+                    }
+                    this.tab_meta = new;
+                    true
+                }) else {
+                    break;
+                };
+                changed |= meta_changed;
                 if changed && this.update(cx, |_, cx| cx.notify()).is_err() {
                     break;
                 }
@@ -3264,6 +3315,22 @@ impl Workspace {
         }
     }
 
+    /// `ui.show_tab_meta`: the badge dot of group `g` (permission prompt wins over an unseen finish) and its
+    /// summary line (branch / foreground command). Both None-like when the setting is off.
+    fn group_meta(&self, g: &Group) -> (Option<crate::bot::Activity>, Option<String>) {
+        if !config::get().ui.show_tab_meta {
+            return (None, None);
+        }
+        let badge = if self.group_needs_attention(g) {
+            Some(crate::bot::Activity::Waiting)
+        } else if self.group_is_done(g) {
+            Some(crate::bot::Activity::Done)
+        } else {
+            None
+        };
+        (badge, self.tab_meta.get(&g.uid).and_then(|m| m.line()))
+    }
+
     /// Whether a terminal pane of `g` shows a Claude Code permission prompt.
     fn group_needs_attention(&self, g: &Group) -> bool {
         g.tabs.iter().any(|t| {
@@ -4736,6 +4803,7 @@ impl Workspace {
         let attn = hsla(th.attention);
         let done_c = hsla(th.attention_done);
         let name_color: Vec<Option<Hsla>> = self.groups.iter().map(|g| if g.bot.is_none() { self.group_name_color(g, th) } else { None }).collect();
+        let meta_on = config::get().ui.show_tab_meta;
         let new_g = this.clone();
         let grab = this.clone();
         let items = self.groups.iter().enumerate().filter(|(_, g)| g.bot.is_none()).map(|(i, g)| {
@@ -4747,11 +4815,12 @@ impl Workspace {
             let uid = g.uid;
             let editing = self.renaming.as_ref().filter(|(r, _)| *r == i).map(|(_, t)| t.clone());
             let count: usize = g.tabs.len();
+            let (badge, meta_line) = self.group_meta(g);
             div()
                 .id(ElementId::Integer(2000 + i as u64))
                 .group("grp")
                 .w_full()
-                .h(px(28.))
+                .h(px(if meta_on { 38. } else { 28. }))
                 .flex_none()
                 .px(px(8.))
                 .rounded(px(ui_tokens::RADIUS_MD))
@@ -4795,8 +4864,18 @@ impl Workspace {
                         .child(t)
                         .children(self.rename_marked.as_ref().map(|(m, _)| div().underline().child(m.clone())))
                         .child("▏"),
+                    // With `show_tab_meta` the row has a second, dimmer line (branch / command); both lines
+                    // end in `…` when the sidebar is narrow.
+                    None if meta_on => div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .flex()
+                        .flex_col()
+                        .child(div().truncate().when_some(name_color[i], |d, c| d.text_color(c)).child(g.name.clone()))
+                        .child(div().truncate().text_size(px(10.)).text_color(fg_dim).h(px(13.)).child(meta_line.unwrap_or_default())),
                     None => div().flex_1().min_w(px(0.)).truncate().when_some(name_color[i], |d, c| d.text_color(c)).child(g.name.clone()),
                 })
+                .when(meta_on, |d| d.child(activity_dot(badge, ElementId::from(("grp-badge", i as u64)), cx.reduce_motion(), th.attention_done)))
                 .child(div().flex_none().text_size(px(11.)).text_color(fg_dim).child(count.to_string()))
                 .when(can_delete, |d| {
                     d.child(
@@ -5331,6 +5410,8 @@ impl Workspace {
             let selected = i == self.cur;
             let agent = if icons_on { self.group_agent(g, cx) } else { None };
             let name_color = self.group_name_color(g, th);
+            let (badge, meta_line) = self.group_meta(g);
+            let meta_on = config::get().ui.show_tab_meta;
             let editing = self.renaming.as_ref().filter(|(r, _)| *r == i).map(|(_, t)| t.clone());
             let (sel, ren, del) = (this.clone(), this.clone(), this.clone());
             div()
@@ -5377,6 +5458,8 @@ impl Workspace {
                         .child("▏"),
                     None => div().when_some(name_color, |d, c| d.text_color(c)).child(g.name.clone()),
                 })
+                .when_some(meta_line, |d, t| d.child(div().flex_none().max_w(px(140.)).truncate().text_size(px(10.)).text_color(fg_dim).child(t)))
+                .when(meta_on && badge.is_some(), |d| d.child(activity_dot(badge, ElementId::from(("gtab-badge", i as u64)), cx.reduce_motion(), th.attention_done)))
                 .when(can_delete, |d| {
                     d.child(
                         div()
