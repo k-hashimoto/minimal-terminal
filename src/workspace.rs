@@ -8,7 +8,7 @@ use gpui_kit::{
     },
     div, prelude::*, px, AnyElement, ElementId, MouseButton, App, Axis, Context, Entity, EntityId, FocusHandle, Focusable,
     KeyDownEvent, Window, uniform_list, ScrollStrategy, UniformListScrollHandle,
-    Bounds, WindowBounds, ElementInputHandler, EntityInputHandler, Hsla, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    DragMoveEvent, Bounds, WindowBounds, ElementInputHandler, EntityInputHandler, Hsla, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
     UTF16Selection, Point,
     base::{ResizeHandleRenderer, ResizeHandleState},
 };
@@ -448,6 +448,16 @@ impl Node {
         }
     }
 
+    /// Exchange the places of the leaves `a` and `b` (each slot keeps its size).
+    fn swap_leaves(&mut self, a: &Pane, b: &Pane) {
+        match self {
+            Node::Leaf(p) if p.id() == a.id() => *p = b.clone(),
+            Node::Leaf(p) if p.id() == b.id() => *p = a.clone(),
+            Node::Leaf(_) => {}
+            Node::Split { children, .. } => children.iter_mut().for_each(|c| c.swap_leaves(a, b)),
+        }
+    }
+
     /// Replace the leaf `id` with a split containing it and `new`.
     fn split(
         &mut self,
@@ -590,6 +600,54 @@ impl Render for BotDragView {
             .text_size(px(12.))
             .child(self.0.clone())
     }
+}
+
+/// Payload of a pane being dragged by its handle (the pane's `EntityId`).
+#[derive(Clone)]
+struct PaneDrag {
+    id: EntityId,
+}
+
+/// What follows the pointer while a pane is dragged.
+struct PaneDragView(String);
+
+impl Render for PaneDragView {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let th = &config::get().theme;
+        div()
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(ui_tokens::RADIUS_MD))
+            .border_1()
+            .border_color(hsla(mix(th.background, th.foreground, 0.25)))
+            .bg(hsla(mix(th.background, th.foreground, 0.12)))
+            .text_color(hsla(th.foreground))
+            .text_size(px(12.))
+            .child(self.0.clone())
+    }
+}
+
+/// Where a dragged pane lands on the pane under the pointer: next to it on one side, or in its place.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum DropZone {
+    Left,
+    Right,
+    Top,
+    Bottom,
+    /// Swap the two panes.
+    Center,
+}
+
+/// Zone of the point (`x`, `y`) in a `w` x `h` pane: the outer quarter nearest an edge, else the centre.
+fn drop_zone(w: f32, h: f32, x: f32, y: f32) -> DropZone {
+    const EDGE: f32 = 0.25;
+    if w <= 0.0 || h <= 0.0 {
+        return DropZone::Center;
+    }
+    let (nx, ny) = ((x / w).clamp(0.0, 1.0), (y / h).clamp(0.0, 1.0));
+    let near = [(nx, DropZone::Left), (1.0 - nx, DropZone::Right), (ny, DropZone::Top), (1.0 - ny, DropZone::Bottom)];
+    let (d, zone) = near.into_iter().fold((f32::MAX, DropZone::Center), |b, c| if c.0 < b.0 { c } else { b });
+    if d < EDGE { zone } else { DropZone::Center }
 }
 
 struct TabState {
@@ -785,6 +843,9 @@ pub struct Workspace {
     covered: std::collections::HashMap<EntityId, Pane>,
     /// Maximized panes (every other pane of their tab folded), with the panes that were already folded before.
     maximized: std::collections::HashMap<EntityId, std::collections::HashSet<EntityId>>,
+    /// The pane whose handle is being dragged, and the pane / zone the pointer is over.
+    pane_drag: Option<EntityId>,
+    pane_drop: Option<(EntityId, DropZone)>,
     /// The session last written (or restored), to skip writes when nothing changed.
     session_last: Option<session::Session>,
     /// A session write failure was already reported on stderr.
@@ -890,6 +951,8 @@ impl Workspace {
             minimized: Default::default(),
             covered: Default::default(),
             maximized: Default::default(),
+            pane_drag: None,
+            pane_drop: None,
             session_last: None,
             session_err_logged: false,
             sidebar_mode: session::SidebarMode::Groups,
@@ -1746,6 +1809,62 @@ impl Workspace {
         if tab.root.split(active, axis, &new, before, &state) {
             tab.active = new;
         }
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    /// Drop of the dragged pane `src` on `target` in the zone last shown.
+    fn drop_pane(&mut self, src: EntityId, target: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let zone = self.pane_drop.filter(|(t, _)| *t == target).map(|(_, z)| z);
+        self.pane_drag = None;
+        self.pane_drop = None;
+        if let Some(zone) = zone {
+            self.move_pane(src, target, zone, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Move the pane `src` next to `target` (or swap them) inside their tab. The same `Pane` (entity) is
+    /// re-placed, so its shell / buffer is kept. The panes left in the old split keep their proportions
+    /// (`Node::remove`); the target's space is shared between it and `src`, other panes keep their size.
+    fn move_pane(&mut self, src: EntityId, target: EntityId, zone: DropZone, window: &mut Window, cx: &mut Context<Self>) {
+        if src == target || self.minimized.contains(&src) || self.minimized.contains(&target) {
+            return;
+        }
+        let Some((gi, ti)) = self.groups.iter().enumerate().find_map(|(gi, g)| {
+            g.tabs.iter().position(|t| t.root.contains(src) && t.root.contains(target)).map(|ti| (gi, ti))
+        }) else {
+            return;
+        };
+        let mut leaves = Vec::new();
+        self.groups[gi].tabs[ti].root.leaves(&mut leaves);
+        let (Some(ps), Some(pt)) = (
+            leaves.iter().find(|p| p.id() == src).cloned(),
+            leaves.iter().find(|p| p.id() == target).cloned(),
+        ) else {
+            return;
+        };
+        if zone == DropZone::Center {
+            self.groups[gi].tabs[ti].root.swap_leaves(&ps, &pt);
+        } else {
+            let (axis, before) = match zone {
+                DropZone::Left => (Axis::Horizontal, true),
+                DropZone::Right => (Axis::Horizontal, false),
+                DropZone::Top => (Axis::Vertical, true),
+                _ => (Axis::Vertical, false),
+            };
+            let folded = self.minimized.clone();
+            let tab = self.groups[gi].tabs.remove(ti);
+            let TabState { title, root, active } = tab;
+            // At least `target` is left, so the tree is never empty here.
+            let Some(mut root) = root.remove(src, &folded, cx) else {
+                return;
+            };
+            let state = cx.new(|_| ResizableState::default());
+            root.split(target, axis, &ps, before, &state);
+            self.groups[gi].tabs.insert(ti, TabState { title, root, active });
+        }
+        self.groups[gi].tabs[ti].active = ps;
         self.focus_active(window, cx);
         cx.notify();
     }
@@ -4301,6 +4420,15 @@ impl Workspace {
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let ks = &event.keystroke;
+        if self.pane_drag.is_some() && ks.key == "escape" {
+            // Esc aborts a pane drag.
+            cx.stop_active_drag(window);
+            self.pane_drag = None;
+            self.pane_drop = None;
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if self.large.is_some() {
             return self.on_large_key(ks, window, cx);
         }
@@ -5340,7 +5468,11 @@ impl Workspace {
                     // Invisible: it only keeps the content inset the same as before.
                     .border_color(bg_alpha(config::get().theme.background))
                     .child(pane.element())
-                    .children(multi.then(|| self.render_pane_buttons(id, grp, cx)))
+                    .children(multi.then(|| self.render_pane_buttons(id, grp.clone(), cx)))
+                    // Handle to drag the pane by (needs another shown pane to land next to).
+                    .children((multi && self.tab_leaves_of(id).iter().filter(|p| !self.minimized.contains(&p.id())).count() > 1)
+                        .then(|| self.render_pane_handle(pane, grp, cx)))
+                    .children(self.pane_drag.filter(|src| *src != id && cx.has_active_drag()).map(|src| self.render_drop_overlay(id, src, cx)))
                     .into_any_element()
             }
             Node::Split {
@@ -5371,6 +5503,81 @@ impl Workspace {
                 div().size_full().child(group).into_any_element()
             }
         }
+    }
+
+    /// A thin handle at the top centre of a pane, visible while the pointer is over the pane. Dragging it
+    /// moves the pane; it occludes the pane below, so a press on it never starts a selection.
+    fn render_pane_handle(&self, pane: &Pane, grp: String, cx: &mut Context<Self>) -> AnyElement {
+        let th = &config::get().theme;
+        let id = pane.id();
+        let (this, pane) = (cx.entity(), pane.clone());
+        div()
+            .id(("pane-handle", id.as_u64()))
+            .absolute()
+            .top(px(2.))
+            .left_1_2()
+            .ml(px(-24.))
+            .w(px(48.))
+            .h(px(8.))
+            .rounded(px(4.))
+            .bg(hsla(mix(th.background, th.foreground, 0.35)))
+            .opacity(0.)
+            .group_hover(grp, |s| s.opacity(1.))
+            .cursor_grab()
+            .occlude()
+            .on_drag(PaneDrag { id }, move |_, _, _, cx| {
+                this.update(cx, |t, cx| {
+                    t.pane_drag = Some(id);
+                    t.pane_drop = None;
+                    cx.notify();
+                });
+                let title = pane.bar_title(cx);
+                cx.new(|_| PaneDragView(title))
+            })
+            .into_any_element()
+    }
+
+    /// Covers a pane while another pane is dragged: tracks the zone under the pointer, shows where the
+    /// dragged pane would land, and takes the drop.
+    fn render_drop_overlay(&self, target: EntityId, src: EntityId, cx: &mut Context<Self>) -> AnyElement {
+        let th = &config::get().theme;
+        let zone = self.pane_drop.filter(|(t, _)| *t == target).map(|(_, z)| z);
+        let shade = div().absolute().bg(hsla(mix(th.background, th.foreground, 0.5)).opacity(0.3)).border_1().border_color(hsla(th.foreground).opacity(0.6));
+        let shade = match zone {
+            None => None,
+            Some(DropZone::Center) => Some(shade.size_full().top_0().left_0()),
+            Some(DropZone::Left) => Some(shade.top_0().left_0().h_full().w_1_2()),
+            Some(DropZone::Right) => Some(shade.top_0().right_0().h_full().w_1_2()),
+            Some(DropZone::Top) => Some(shade.top_0().left_0().w_full().h_1_2()),
+            Some(DropZone::Bottom) => Some(shade.bottom_0().left_0().w_full().h_1_2()),
+        };
+        div()
+            .id(("pane-drop", target.as_u64()))
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .on_drag_move::<PaneDrag>(cx.listener(move |this, e: &DragMoveEvent<PaneDrag>, _, cx| {
+                let (b, p) = (e.bounds, e.event.position);
+                let now = b.contains(&p).then(|| {
+                    (target, drop_zone(f32::from(b.size.width), f32::from(b.size.height), f32::from(p.x - b.origin.x), f32::from(p.y - b.origin.y)))
+                });
+                if now.is_some() {
+                    if this.pane_drop != now {
+                        this.pane_drop = now;
+                        cx.notify();
+                    }
+                } else if this.pane_drop.is_some_and(|(t, _)| t == target) {
+                    this.pane_drop = None;
+                    cx.notify();
+                }
+            }))
+            .on_drop::<PaneDrag>(cx.listener(move |this, d: &PaneDrag, w, cx| {
+                debug_assert!(d.id == src);
+                this.drop_pane(d.id, target, w, cx)
+            }))
+            .children(shade)
+            .into_any_element()
     }
 
     /// Small buttons in a pane's top-right corner, visible while the pointer is over the pane:
@@ -5452,6 +5659,10 @@ impl Focusable for Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let window_w = f32::from(window.viewport_size().width);
+        if !cx.has_active_drag() {
+            self.pane_drag = None;
+            self.pane_drop = None;
+        }
         self.sync_side();
         self.note_focused_session();
         let tree_rows = self.tree_showing().then(|| self.tree_rows());
@@ -6072,5 +6283,26 @@ mod tests {
     #[test]
     fn all_fixed_is_unchanged() {
         assert_eq!(close(&[20.0, 20.0, 20.0], &[true; 3], 0), vec![20.0, 20.0]);
+    }
+}
+
+#[cfg(test)]
+mod drop_zone_tests {
+    use super::{drop_zone, DropZone};
+
+    #[test]
+    fn edges_and_centre() {
+        assert_eq!(drop_zone(400.0, 200.0, 10.0, 100.0), DropZone::Left);
+        assert_eq!(drop_zone(400.0, 200.0, 390.0, 100.0), DropZone::Right);
+        assert_eq!(drop_zone(400.0, 200.0, 200.0, 10.0), DropZone::Top);
+        assert_eq!(drop_zone(400.0, 200.0, 200.0, 195.0), DropZone::Bottom);
+        assert_eq!(drop_zone(400.0, 200.0, 200.0, 100.0), DropZone::Center);
+    }
+
+    #[test]
+    fn corner_goes_to_the_nearer_edge() {
+        // 5px from the top, 40px from the left of a 400x200 pane.
+        assert_eq!(drop_zone(400.0, 200.0, 40.0, 5.0), DropZone::Top);
+        assert_eq!(drop_zone(0.0, 0.0, 1.0, 1.0), DropZone::Center);
     }
 }
