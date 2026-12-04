@@ -608,7 +608,13 @@ struct PaneDrag {
     id: EntityId,
 }
 
-/// What follows the pointer while a pane is dragged.
+/// Payload of a tab being dragged along the tab bar (`from` = its index in the current group).
+#[derive(Clone)]
+struct TabDrag {
+    from: usize,
+}
+
+/// What follows the pointer while a pane (or a tab) is dragged.
 struct PaneDragView(String);
 
 impl Render for PaneDragView {
@@ -668,6 +674,19 @@ enum MoveTo {
     NewTab,
     /// The group with this `uid` (its active tab).
     Group(u64),
+}
+
+/// Index of the item that was at `ix` after item `from` is moved to `to` (the others shift by one).
+fn reorder_index(ix: usize, from: usize, to: usize) -> usize {
+    if ix == from {
+        to
+    } else if from < ix && ix <= to {
+        ix - 1
+    } else if to <= ix && ix < from {
+        ix + 1
+    } else {
+        ix
+    }
 }
 
 struct TabState {
@@ -1774,6 +1793,19 @@ impl Workspace {
             active: pane,
         });
         g.active_tab = g.tabs.len() - 1;
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    /// Move tab `from` to index `to` of the current group; the selected tab stays selected.
+    fn move_tab(&mut self, from: usize, to: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let g = self.group_mut();
+        if from == to || from >= g.tabs.len() || to >= g.tabs.len() {
+            return;
+        }
+        g.active_tab = reorder_index(g.active_tab, from, to);
+        let tab = g.tabs.remove(from);
+        g.tabs.insert(to, tab);
         self.focus_active(window, cx);
         cx.notify();
     }
@@ -5842,6 +5874,8 @@ impl Render for Workspace {
             let this = cx.entity();
             let new_tab = this.clone();
             let bar_drop = this.clone();
+            let bar_drop_tab = this.clone();
+            let ntabs = group.tabs.len();
             let n = tab_labels.len();
             let active = group.active_tab;
             div()
@@ -5860,6 +5894,12 @@ impl Render for Workspace {
                     let id = d.id;
                     bar_drop.update(cx, |this, cx| this.move_pane_to(id, MoveTo::NewTab, window, cx));
                 })
+                // A tab dropped on the bar outside any tab goes to the end.
+                .drag_over::<TabDrag>(move |s, _, _, _| s.bg(hover_bg))
+                .on_drop::<TabDrag>(move |d, window, cx| {
+                    let from = d.from;
+                    bar_drop_tab.update(cx, |this, cx| this.move_tab(from, ntabs.saturating_sub(1), window, cx));
+                })
                 .child(
                     div()
                         .flex()
@@ -5872,6 +5912,8 @@ impl Render for Workspace {
                             let select = this.clone();
                             let close = this.clone();
                             let tab_drop = this.clone();
+                            let tab_move = this.clone();
+                            let drag_title = label.clone();
                             let pane_id = group.tabs[i].active.id();
                             // A divider on the right of an inactive tab, unless the selected tab is next to it
                             // (or it is the last one).
@@ -5900,6 +5942,19 @@ impl Render for Workspace {
                                 .on_drop::<PaneDrag>(move |d, window, cx| {
                                     let id = d.id;
                                     tab_drop.update(cx, |this, cx| this.move_pane_to(id, MoveTo::Tab(pane_id), window, cx));
+                                })
+                                // Dragging a tab along the bar reorders it; the line shows where it lands.
+                                .on_drag(TabDrag { from: i }, move |_, _, _, cx| {
+                                    let t = drag_title.clone();
+                                    cx.new(|_| PaneDragView(t))
+                                })
+                                .drag_over::<TabDrag>(move |s, d, _, _| {
+                                    let s = s.border_color(hsla(ui_tokens::ACCENT));
+                                    if d.from < i { s.border_r_2() } else { s.border_l_2() }
+                                })
+                                .on_drop::<TabDrag>(move |d, window, cx| {
+                                    let from = d.from;
+                                    tab_move.update(cx, |this, cx| this.move_tab(from, i, window, cx));
                                 })
                                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                                     select.update(cx, |this, cx| this.select_tab(i, window, cx));
@@ -6453,5 +6508,18 @@ mod drop_zone_tests {
         // 5px from the top, 40px from the left of a 400x200 pane.
         assert_eq!(drop_zone(400.0, 200.0, 40.0, 5.0), DropZone::Top);
         assert_eq!(drop_zone(0.0, 0.0, 1.0, 1.0), DropZone::Center);
+    }
+}
+
+#[cfg(test)]
+mod reorder_tests {
+    use super::reorder_index;
+
+    #[test]
+    fn selected_tab_follows_a_move() {
+        // [a b c d]: move a (0) to 2 -> [b c a d]
+        assert_eq!([0, 1, 2, 3].map(|i| reorder_index(i, 0, 2)), [2, 0, 1, 3]);
+        // move d (3) to 1 -> [a d b c]
+        assert_eq!([0, 1, 2, 3].map(|i| reorder_index(i, 3, 1)), [0, 2, 3, 1]);
     }
 }
