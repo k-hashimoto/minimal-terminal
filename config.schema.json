@@ -1927,6 +1927,15 @@
           "x-apply": "immediate",
           "default": true
         },
+        "show_tab_meta": {
+          "description": "Show a one-line summary on each group row (sidebar list and `group_tabs`): the git branch of the group's\nactive terminal (read from `.git/HEAD`, no `git` process is run), the foreground command when something\nother than the shell runs, and a dot for a pending permission prompt (`theme.attention` amber) or an\nunseen finish (`theme.attention_done`, needs `ui.notify_on_done`). The text is shortened with `…` when the\nrow is narrow and the dots do not animate, so Reduce Motion needs no special case. The foreground command\nrides on the same once-a-second poll as `show_group_icons`; the branch is read in the background too.\nfalse: group rows are shown as before.",
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "x-apply": "immediate",
+          "default": false
+        },
         "show_claude_usage": {
           "description": "Show Claude Code's plan usage in the bottom status bar (the only other item besides the clock and transient notices), as `5h 23%  ·  週 41%` (the 5-hour window and the\nweekly one; each is read independently, there is no daily figure). The numbers come from the statusLine data Claude Code hands to\n`minimal-terminal usage tee`, which `bot run` sets up for bot sessions; for other claude sessions chain it\ninto your own statusLine (see the user docs). Nothing is shown until data has arrived, for an expired window,\nor on plans that report no limits. 90% and above use `theme.attention`; otherwise `theme.usage`.",
           "type": [

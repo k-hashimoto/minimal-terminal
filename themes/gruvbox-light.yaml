@@ -26,6 +26,7 @@ ui:
   # Mark bots that are working (pulsing dot) or waiting for a permission (steady dot) in the BOTS list.
   show_bot_activity: true
   notify_on_done: true
+  show_tab_meta: false
   # Show Claude Code's 5-hour (5h) / weekly (週) plan usage in the status bar once `usage tee` has recorded it.
   show_claude_usage: true
   # Show the current time (HH:MM, local) at the right end of the status bar.

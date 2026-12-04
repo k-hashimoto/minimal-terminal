@@ -228,6 +228,8 @@ pub struct UiConfig {
     pub show_bot_activity: bool,
     /// Mark a group / bot in the sidebar when its Claude Code finishes and waits for input (`theme.attention_done`).
     pub notify_on_done: bool,
+    /// Show git branch, foreground command and attention / done badge on the group rows.
+    pub show_tab_meta: bool,
     /// Show Claude Code's 5-hour / weekly plan usage in the status bar (needs the data `usage tee` records).
     pub show_claude_usage: bool,
     /// Show the local time (HH:MM) in the status bar.
@@ -334,7 +336,7 @@ const DEFAULT_CONFIG_YAML: &str = DARK_THEME_YAML;
 /// Empty starting point that the embedded YAML is applied onto.
 fn blank() -> Config {
     Config {
-        ui: UiConfig { sidebar_width: 0.0, show_group_icons: false, group_tabs: false, show_bots: false, show_bot_activity: false, notify_on_done: false, show_claude_usage: false, show_clock: false, mascot: false, pane_border: PaneBorder::Normal, group_icons: Vec::new() },
+        ui: UiConfig { sidebar_width: 0.0, show_group_icons: false, group_tabs: false, show_bots: false, show_bot_activity: false, notify_on_done: false, show_tab_meta: false, show_claude_usage: false, show_clock: false, mascot: false, pane_border: PaneBorder::Normal, group_icons: Vec::new() },
         session: SessionConfig { restore: true, restore_window: true, resume_claude: true, save_interval_secs: 2 },
         ai: AiConfig { claude_skill_install: crate::claude_skill::InstallMode::Ask },
         filetree: FiletreeConfig { root: None, show_hidden: false, respect_gitignore: true, max_entries: 5000 },
@@ -963,7 +965,7 @@ pub(crate) fn expand_tilde(v: &str) -> PathBuf {
 }
 
 fn read_ui(m: &Mapping, out: &mut UiConfig) {
-    check_keys(m, "ui.", &["sidebar_width", "show_group_icons", "group_tabs", "show_bots", "show_bot_activity", "notify_on_done", "show_claude_usage", "show_clock", "mascot", "pane_border", "group_icons"]);
+    check_keys(m, "ui.", &["sidebar_width", "show_group_icons", "group_tabs", "show_bots", "show_bot_activity", "notify_on_done", "show_tab_meta", "show_claude_usage", "show_clock", "mascot", "pane_border", "group_icons"]);
     if let Some(v) = field::<bool>(m, "ui", "show_group_icons") {
         out.show_group_icons = v;
     }
@@ -978,6 +980,9 @@ fn read_ui(m: &Mapping, out: &mut UiConfig) {
     }
     if let Some(v) = field::<bool>(m, "ui", "notify_on_done") {
         out.notify_on_done = v;
+    }
+    if let Some(v) = field::<bool>(m, "ui", "show_tab_meta") {
+        out.show_tab_meta = v;
     }
     if let Some(v) = field::<bool>(m, "ui", "show_claude_usage") {
         out.show_claude_usage = v;
@@ -1688,6 +1693,13 @@ mod tests {
     }
 
     #[test]
+    fn show_tab_meta_defaults_off_and_parses() {
+        assert!(!Config::default().ui.show_tab_meta);
+        assert!(parse("ui:\n  show_tab_meta: true\n", "t").ui.show_tab_meta);
+        assert!(!parse("ui:\n  show_tab_meta: 3\n", "t").ui.show_tab_meta);
+    }
+
+    #[test]
     fn group_tabs_defaults_off_and_parses() {
         assert!(!Config::default().ui.group_tabs);
         assert!(!parse("ui:\n  show_group_icons: true\n", "t").ui.group_tabs);
@@ -1775,7 +1787,7 @@ mod tests {
             let v: Value = serde_yaml_ng::from_str(y).unwrap();
             let m = v.as_mapping().unwrap();
             for (sec, keys) in [
-                ("ui", &["sidebar_width", "show_group_icons", "group_tabs", "show_bots", "show_bot_activity", "notify_on_done", "show_claude_usage", "show_clock", "pane_border", "group_icons"][..]),
+                ("ui", &["sidebar_width", "show_group_icons", "group_tabs", "show_bots", "show_bot_activity", "notify_on_done", "show_tab_meta", "show_claude_usage", "show_clock", "pane_border", "group_icons"][..]),
                 (
                     "editor",
                     &["tab_width", "insert_spaces", "line_numbers", "wrap", "open_split", "set_editor_env", "syntax_highlight", "syntax_max_bytes", "large_file_warn_bytes"],

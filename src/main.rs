@@ -32,6 +32,7 @@ mod schema;
 mod session;
 mod sqllex;
 mod syntax;
+mod tab_meta;
 mod startup;
 mod terminal;
 mod themes;
