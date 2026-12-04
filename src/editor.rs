@@ -147,7 +147,7 @@ fn middle_ellipsis(name: &str, max: usize) -> String {
 }
 
 /// Tooltip view showing the full path of the file.
-struct PathTip(SharedString);
+pub(crate) struct PathTip(pub SharedString);
 
 impl Render for PathTip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {

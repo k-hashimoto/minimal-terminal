@@ -70,6 +70,10 @@ pub const TOPBAR_BORDER: f32 = BORDER_SUBTLE;
 /// Resting surface weight of the sidebar toggle button (0 = transparent until hovered).
 pub const TOPBAR_BTN_SURFACE: f32 = 0.0;
 
+// --- file tree header ---
+/// Weight of the hairline under the file tree's heading/root rows. 0 hides it.
+pub const TREE_HEAD_BORDER: f32 = BORDER_SUBTLE;
+
 // --- floating elements (menus, dialogs) ---
 /// Opacity of the soft drop shadow under floating panels. 0 disables it.
 pub const SHADOW_ALPHA: f32 = 0.35;
