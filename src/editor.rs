@@ -495,7 +495,21 @@ impl EditorPane {
         self.drag = None;
         self.top = 0;
         self.left = 0;
+        self.reset_preview();
         self.changed(cx);
+    }
+
+    /// The pane now holds another document: the cached preview blocks (keyed on the buffer revision, which
+    /// restarts at 0 for a fresh buffer and so can equal the old key) and their selection / scroll belong to
+    /// the old one. Preview mode only stays on for a Markdown file.
+    fn reset_preview(&mut self) {
+        self.preview_blocks = None;
+        self.preview_runs.borrow_mut().sel = None;
+        self.preview_drag = false;
+        self.preview_scroll.set_offset(point(px(0.0), px(0.0)));
+        if !self.is_markdown() {
+            self.preview = false;
+        }
     }
 
     /// Save as the Save action does (with the external-change check).
@@ -2091,6 +2105,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn fresh_buffers_share_revision_so_preview_cache_must_be_dropped_on_replace() {
+        // Cause of #109: the preview cache is keyed on `revision()`, which is 0 for every freshly loaded
+        // buffer, so a swapped-in file hit the old file's cached blocks. `replace_file` now resets the cache.
+        let a = Buffer::from_text("# A");
+        let b = Buffer::from_text("# B");
+        assert_eq!(a.revision(), b.revision());
     }
 
     #[test]
