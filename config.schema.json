@@ -1891,8 +1891,22 @@
           "x-apply": "immediate",
           "default": true
         },
+        "tab_layout": {
+          "description": "Where the groups are switched. `sidebar`: a vertical group list in the sidebar (Groups / Files switch).\n`titlebar` (EXPERIMENTAL): tabs in the title bar row (next to the sidebar button), one per normal group\nwith agent icon, attention colour, `+`, double-click rename and a close button; overflow scrolls\nhorizontally. The sidebar then has no Groups list or Groups/Files switch: it shows the file tree (and\nthe BOTS list), and `Cmd+Shift+B` only opens / closes it. Bot groups never get a tab. `ui.mascot` needs\n`titlebar`. The `new_group` / `next_group` / `prev_group` shortcuts work in both. The topmost of the\ntheme file and config.yaml that writes `tab_layout` or `group_tabs` decides (a built-in theme's\n`group_tabs: false` does not override your config.yaml); within one file `tab_layout` wins.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "sidebar",
+            "titlebar",
+            null
+          ],
+          "x-apply": "immediate",
+          "default": "sidebar"
+        },
         "group_tabs": {
-          "description": "EXPERIMENTAL. Move group switching from the sidebar to tabs in the title bar row (next to the sidebar\nbutton): one tab per normal group with agent icon, attention colour, `+`, double-click rename and a\nclose button; overflow scrolls horizontally. The sidebar then has no Groups list or Groups/Files\nswitch: it shows the file tree (and the BOTS list). Bot groups never get a tab. The `new_group` /\n`next_group` / `prev_group` shortcuts work as before. false: the sidebar group list.",
+          "description": "DEPRECATED, use `ui.tab_layout`: `true` = `tab_layout: titlebar`, `false` = `sidebar`. Still read as before;\n`tab_layout` wins when both are written in the same file.",
           "type": [
             "boolean",
             "null"
@@ -1955,7 +1969,7 @@
           "default": true
         },
         "mascot": {
-          "description": "Show a small pixel-art cat at the right end of the group-tab bar (only with `ui.group_tabs`; hidden in narrow windows).",
+          "description": "Show a small pixel-art cat at the right end of the group-tab bar (only with `ui.tab_layout: titlebar`; hidden in narrow windows).",
           "type": [
             "boolean",
             "null"

@@ -143,11 +143,18 @@ pub struct UiSection {
     /// polled about once a second; nothing is polled while this is false or the group list is hidden.
     #[schemars(extend("x-apply" = "immediate"))]
     pub show_group_icons: Option<bool>,
-    /// EXPERIMENTAL. Move group switching from the sidebar to tabs in the title bar row (next to the sidebar
-    /// button): one tab per normal group with agent icon, attention colour, `+`, double-click rename and a
-    /// close button; overflow scrolls horizontally. The sidebar then has no Groups list or Groups/Files
-    /// switch: it shows the file tree (and the BOTS list). Bot groups never get a tab. The `new_group` /
-    /// `next_group` / `prev_group` shortcuts work as before. false: the sidebar group list.
+    /// Where the groups are switched. `sidebar`: a vertical group list in the sidebar (Groups / Files switch).
+    /// `titlebar` (EXPERIMENTAL): tabs in the title bar row (next to the sidebar button), one per normal group
+    /// with agent icon, attention colour, `+`, double-click rename and a close button; overflow scrolls
+    /// horizontally. The sidebar then has no Groups list or Groups/Files switch: it shows the file tree (and
+    /// the BOTS list), and `Cmd+Shift+B` only opens / closes it. Bot groups never get a tab. `ui.mascot` needs
+    /// `titlebar`. The `new_group` / `next_group` / `prev_group` shortcuts work in both. The topmost of the
+    /// theme file and config.yaml that writes `tab_layout` or `group_tabs` decides (a built-in theme's
+    /// `group_tabs: false` does not override your config.yaml); within one file `tab_layout` wins.
+    #[schemars(extend("x-apply" = "immediate", "default" = "sidebar"))]
+    pub tab_layout: Option<TabLayout>,
+    /// DEPRECATED, use `ui.tab_layout`: `true` = `tab_layout: titlebar`, `false` = `sidebar`. Still read as before;
+    /// `tab_layout` wins when both are written in the same file.
     #[schemars(extend("x-apply" = "immediate"))]
     pub group_tabs: Option<bool>,
     /// List the bots (experimental; `~/.minimal-terminal/bots/<name>/bot.yaml`, see docs/bot-spec.md) in a
@@ -192,7 +199,7 @@ pub struct UiSection {
     /// Show the local time as `HH:MM` at the right end of the bottom status bar (updated about once a minute).
     #[schemars(extend("x-apply" = "immediate"))]
     pub show_clock: Option<bool>,
-    /// Show a small pixel-art cat at the right end of the group-tab bar (only with `ui.group_tabs`; hidden in narrow windows).
+    /// Show a small pixel-art cat at the right end of the group-tab bar (only with `ui.tab_layout: titlebar`; hidden in narrow windows).
     #[schemars(extend("x-apply" = "immediate", "default" = false))]
     pub mascot: Option<bool>,
     /// How the dividers between split panes are drawn. `normal`: the default thin divider. `highlight`: every
@@ -206,6 +213,15 @@ pub struct UiSection {
     /// Invalid entries are warned about and skipped one by one.
     #[schemars(extend("x-apply" = "immediate"))]
     pub group_icons: Option<Vec<GroupIconRule>>,
+}
+
+/// `ui.tab_layout` values.
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+#[schemars(inline)]
+pub enum TabLayout {
+    Sidebar,
+    Titlebar,
 }
 
 /// `ui.pane_border` values.
@@ -1244,6 +1260,7 @@ startup:
             ("ui: { sidebar_width: 50 }", "ui.sidebar_width"),
             ("ui: { show_group_icons: 1 }", "ui.show_group_icons"),
             ("ui: { group_tabs: 1 }", "ui.group_tabs"),
+            ("ui: { tab_layout: tall }", "ui.tab_layout"),
             ("ui: { show_bots: 1 }", "ui.show_bots"),
             ("ui: { show_bot_activity: 1 }", "ui.show_bot_activity"),
             ("ui: { show_claude_usage: 1 }", "ui.show_claude_usage"),

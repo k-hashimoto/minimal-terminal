@@ -19,7 +19,7 @@ font:
 初回起動 (既定パス) では config.yaml は `theme: dark.yaml` とコメントのみの最小内容で生成される (内容は `config.example.yaml`)。
 
 ## テーマファイル
-受け付けるセクション: `startup`(起動時レイアウト。docs/startup-spec.md) / `ui`(sidebar_width, show_group_icons, group_tabs, group_icons) / `font` / `window`(columns, rows, opacity, blur, background_image) / `terminal`(shell, args, working_directory, new_tab_cwd, scrollback, env) / `theme`(mode, foreground, background, ansi.normal/bright)。省略した項目は下位の値になる。
+受け付けるセクション: `startup`(起動時レイアウト。docs/startup-spec.md) / `ui`(sidebar_width, show_group_icons, tab_layout, group_tabs(非推奨), group_icons)。テーマは `tab_layout` を書かないこと(組み込みテーマは従来の `group_tabs: false` のまま)。`tab_layout` / `group_tabs` は、テーマと config.yaml のうち、どちらかを書いている上の層(config.yaml)が勝つ / `font` / `window`(columns, rows, opacity, blur, background_image) / `terminal`(shell, args, working_directory, new_tab_cwd, scrollback, env) / `theme`(mode, foreground, background, ansi.normal/bright)。省略した項目は下位の値になる。
 
 旧形式 (トップレベルに `mode` / `foreground` / `background` / `ansi` を直接書く) も引き続き使える。新形式の `theme:` セクションがあればそちらが優先。
 

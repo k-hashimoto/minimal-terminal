@@ -220,7 +220,9 @@ pub struct UiConfig {
     pub sidebar_width: f32,
     /// Show the running AI agent CLI's icon in front of a group's name.
     pub show_group_icons: bool,
-    /// Experimental: group switcher as tabs in the title bar row instead of the sidebar list.
+    /// Where the group tabs live (`ui.tab_layout`, or the deprecated `ui.group_tabs`; see `layer_tab_layout`).
+    pub tab_layout: TabLayout,
+    /// Derived from `tab_layout` (`Titlebar`): group switcher as tabs in the title bar row instead of the sidebar list.
     pub group_tabs: bool,
     /// List the bots (`~/.minimal-terminal/bots`) in the group sidebar.
     pub show_bots: bool,
@@ -240,6 +242,40 @@ pub struct UiConfig {
     pub pane_border: PaneBorder,
     /// Agent detection rules (first match wins); `[]` = no icons.
     pub group_icons: Vec<crate::agent_icons::IconRule>,
+}
+
+/// `ui.tab_layout`: where the group tabs are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabLayout {
+    /// A vertical group list in the sidebar (the default).
+    Sidebar,
+    /// Tabs in the title bar row (the former `ui.group_tabs: true`).
+    Titlebar,
+}
+
+impl TabLayout {
+    pub fn name(self) -> &'static str {
+        match self {
+            TabLayout::Sidebar => "sidebar",
+            TabLayout::Titlebar => "titlebar",
+        }
+    }
+}
+
+/// The layout one layer (the theme file, or config.yaml itself) asks for: its `ui.tab_layout`, else its
+/// deprecated `ui.group_tabs` (`true` = titlebar); `None` when it says neither. Invalid values are warned
+/// about and count as not written. Layers are resolved separately because the merged map is key-wise: the
+/// built-in themes write `group_tabs: false`, which must not hide a `group_tabs: true` in config.yaml.
+fn layer_tab_layout(layer: &Mapping) -> Option<TabLayout> {
+    let ui = section(layer, "ui")?;
+    if let Some(v) = field::<String>(&ui, "ui", "tab_layout") {
+        match v.as_str() {
+            "sidebar" => return Some(TabLayout::Sidebar),
+            "titlebar" => return Some(TabLayout::Titlebar),
+            other => warn(format!("invalid `ui.tab_layout`: `{other}` (expected sidebar|titlebar); using default")),
+        }
+    }
+    field::<bool>(&ui, "ui", "group_tabs").map(|b| if b { TabLayout::Titlebar } else { TabLayout::Sidebar })
 }
 
 /// `ui.pane_border`.
@@ -336,7 +372,7 @@ const DEFAULT_CONFIG_YAML: &str = DARK_THEME_YAML;
 /// Empty starting point that the embedded YAML is applied onto.
 fn blank() -> Config {
     Config {
-        ui: UiConfig { sidebar_width: 0.0, show_group_icons: false, group_tabs: false, show_bots: false, show_bot_activity: false, notify_on_done: false, show_tab_meta: false, show_claude_usage: false, show_clock: false, mascot: false, pane_border: PaneBorder::Normal, group_icons: Vec::new() },
+        ui: UiConfig { sidebar_width: 0.0, show_group_icons: false, tab_layout: TabLayout::Sidebar, group_tabs: false, show_bots: false, show_bot_activity: false, notify_on_done: false, show_tab_meta: false, show_claude_usage: false, show_clock: false, mascot: false, pane_border: PaneBorder::Normal, group_icons: Vec::new() },
         session: SessionConfig { restore: true, restore_window: true, resume_claude: true, save_interval_secs: 2 },
         ai: AiConfig { claude_skill_install: crate::claude_skill::InstallMode::Ask },
         filetree: FiletreeConfig { root: None, show_hidden: false, respect_gitignore: true, max_entries: 5000 },
@@ -734,6 +770,11 @@ pub(crate) fn parse_layered(
     if let Some(m) = section(&merged, "ui") {
         read_ui(&m, &mut cfg.ui);
     }
+    // The topmost layer that writes `tab_layout` or `group_tabs` wins (config.yaml over the theme).
+    if let Some(l) = layer_tab_layout(&layers.config).or_else(|| layer_tab_layout(&layers.theme)) {
+        cfg.ui.tab_layout = l;
+        cfg.ui.group_tabs = l == TabLayout::Titlebar;
+    }
     if let Some(m) = section(&merged, "editor") {
         read_editor(&m, &mut cfg.editor);
     }
@@ -965,13 +1006,12 @@ pub(crate) fn expand_tilde(v: &str) -> PathBuf {
 }
 
 fn read_ui(m: &Mapping, out: &mut UiConfig) {
-    check_keys(m, "ui.", &["sidebar_width", "show_group_icons", "group_tabs", "show_bots", "show_bot_activity", "notify_on_done", "show_tab_meta", "show_claude_usage", "show_clock", "mascot", "pane_border", "group_icons"]);
+    check_keys(m, "ui.", &["sidebar_width", "show_group_icons", "tab_layout", "group_tabs", "show_bots", "show_bot_activity", "notify_on_done", "show_tab_meta", "show_claude_usage", "show_clock", "mascot", "pane_border", "group_icons"]);
     if let Some(v) = field::<bool>(m, "ui", "show_group_icons") {
         out.show_group_icons = v;
     }
-    if let Some(v) = field::<bool>(m, "ui", "group_tabs") {
-        out.group_tabs = v;
-    }
+    // `tab_layout` / `group_tabs` are resolved per layer in `parse_layered` (`layer_tab_layout`), not here:
+    // after the key-wise merge a theme's `group_tabs: false` would hide the user's `group_tabs: true`.
     if let Some(v) = field::<bool>(m, "ui", "show_bots") {
         out.show_bots = v;
     }
@@ -1787,6 +1827,7 @@ mod tests {
             let v: Value = serde_yaml_ng::from_str(y).unwrap();
             let m = v.as_mapping().unwrap();
             for (sec, keys) in [
+                // `tab_layout` is deliberately not in the themes (see `layer_tab_layout`).
                 ("ui", &["sidebar_width", "show_group_icons", "group_tabs", "show_bots", "show_bot_activity", "notify_on_done", "show_tab_meta", "show_claude_usage", "show_clock", "pane_border", "group_icons"][..]),
                 (
                     "editor",
@@ -2204,6 +2245,67 @@ mod tests {
         // config.yaml wins key by key; the other key still comes from the theme
         let c = parse_in("theme: t.yaml\neditor:\n  open_split: right\n", &d);
         assert_eq!((c.editor.open_split, c.editor.set_editor_env), (OpenSplit::Right, true));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn tab_layout_defaults_to_sidebar_and_group_tabs_still_reads() {
+        let c = Config::default();
+        assert_eq!((c.ui.tab_layout, c.ui.group_tabs), (TabLayout::Sidebar, false));
+        for (yaml, want) in [
+            ("ui:\n  tab_layout: titlebar\n", TabLayout::Titlebar),
+            ("ui:\n  tab_layout: sidebar\n", TabLayout::Sidebar),
+            ("ui:\n  group_tabs: true\n", TabLayout::Titlebar),
+            ("ui:\n  group_tabs: false\n", TabLayout::Sidebar),
+            // Same file: tab_layout wins over the deprecated key.
+            ("ui:\n  tab_layout: sidebar\n  group_tabs: true\n", TabLayout::Sidebar),
+            ("ui:\n  tab_layout: titlebar\n  group_tabs: false\n", TabLayout::Titlebar),
+        ] {
+            let c = parse(yaml, "t");
+            assert_eq!(c.ui.tab_layout, want, "{yaml}");
+            assert_eq!(c.ui.group_tabs, want == TabLayout::Titlebar, "{yaml}");
+        }
+        // Invalid values warn and fall back to the default.
+        assert_eq!(parse("ui:\n  tab_layout: tall\n", "t").ui.tab_layout, TabLayout::Sidebar);
+        assert_eq!(parse("ui:\n  tab_layout: 3\n", "t").ui.tab_layout, TabLayout::Sidebar);
+        // ... and an invalid `tab_layout` leaves a valid `group_tabs` of the same file in charge.
+        assert_eq!(parse("ui:\n  tab_layout: tall\n  group_tabs: true\n", "t").ui.tab_layout, TabLayout::Titlebar);
+        // Neither key is an unknown-key warning.
+        let (_, warnings) = capture_warnings(|| parse("ui:\n  tab_layout: titlebar\n  group_tabs: true\n", "t"));
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    /// The owner's config.yaml (`group_tabs: true`, `mascot: true`) must look the same under every built-in
+    /// theme, each of which writes `group_tabs: false`.
+    #[test]
+    fn config_yaml_group_tabs_beats_every_builtin_theme() {
+        for name in crate::themes::embedded_names() {
+            let c = parse(&format!("theme: {name}\nui:\n  group_tabs: true\n  mascot: true\n"), "t");
+            assert_eq!(c.ui.tab_layout, TabLayout::Titlebar, "{name}");
+            assert!(c.ui.group_tabs && c.ui.mascot, "{name}");
+            // Not writing it leaves the theme's value (sidebar).
+            assert_eq!(parse(&format!("theme: {name}\n"), "t").ui.tab_layout, TabLayout::Sidebar, "{name}");
+            // config.yaml's new key beats the theme as well, and so does `sidebar` over a theme's `titlebar`.
+            assert_eq!(parse(&format!("theme: {name}\nui:\n  tab_layout: titlebar\n"), "t").ui.tab_layout, TabLayout::Titlebar, "{name}");
+        }
+    }
+
+    #[test]
+    fn tab_layout_resolves_by_layer_not_by_key() {
+        let d = std::env::temp_dir().join(format!("mt-tablayout-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("themes")).unwrap();
+        // A theme asking for tabs in the title bar (by either key) ...
+        std::fs::write(d.join("themes/a.yaml"), "ui:\n  group_tabs: true\n").unwrap();
+        std::fs::write(d.join("themes/b.yaml"), "ui:\n  tab_layout: titlebar\n").unwrap();
+        for t in ["a", "b"] {
+            assert_eq!(parse_in(&format!("theme: {t}.yaml\n"), &d).ui.tab_layout, TabLayout::Titlebar, "{t}");
+            // ... is overridden by config.yaml, whichever key config.yaml uses.
+            assert_eq!(parse_in(&format!("theme: {t}.yaml\nui:\n  group_tabs: false\n"), &d).ui.tab_layout, TabLayout::Sidebar, "{t}");
+            assert_eq!(parse_in(&format!("theme: {t}.yaml\nui:\n  tab_layout: sidebar\n"), &d).ui.tab_layout, TabLayout::Sidebar, "{t}");
+            // config.yaml that writes neither key leaves the theme's choice.
+            assert_eq!(parse_in(&format!("theme: {t}.yaml\nui:\n  mascot: true\n"), &d).ui.tab_layout, TabLayout::Titlebar, "{t}");
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 
