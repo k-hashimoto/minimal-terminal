@@ -479,8 +479,23 @@ impl Node {
         }
     }
 
-    /// Remove the leaf `id`, collapsing splits that are left with one child.
-    fn remove(self, id: EntityId, cx: &mut App) -> Option<Node> {
+    /// Panel sizes (px) this split lays out with now: the measured ones, else the startup `init` ones;
+    /// empty when neither is known (equal split).
+    fn basis(state: &Entity<ResizableState>, init: &[f32], n: usize, cx: &App) -> Vec<f32> {
+        let sizes: Vec<f32> = state.read(cx).sizes().iter().map(|s| f32::from(*s)).collect();
+        if sizes.len() == n && sizes.iter().sum::<f32>() > 0.0 {
+            sizes
+        } else if init.len() == n {
+            init.to_vec()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Remove the leaf `id`, collapsing splits that are left with one child. A split that loses a child keeps
+    /// the other children's proportions (the freed space is shared among them in proportion to their sizes);
+    /// splits that do not contain `id` are untouched. `folded`: panes shown as fixed-size bars.
+    fn remove(self, id: EntityId, folded: &std::collections::HashSet<EntityId>, cx: &mut App) -> Option<Node> {
         match self {
             Node::Leaf(p) => (p.id() != id).then_some(Node::Leaf(p)),
             Node::Split {
@@ -490,28 +505,42 @@ impl Node {
                 init,
             } => {
                 let before = children.len();
-                let mut kids: Vec<Node> = children
-                    .into_iter()
-                    .filter_map(|c| c.remove(id, cx))
-                    .collect();
+                let fixed: Vec<bool> = children.iter().map(|c| c.bar_extent(axis, folded).is_some()).collect();
+                let old = Self::basis(&state, &init, before, cx);
+                let mut keep = Vec::with_capacity(before);
+                let mut kids: Vec<Node> = Vec::new();
+                for c in children {
+                    let c = c.remove(id, folded, cx);
+                    keep.push(c.is_some());
+                    kids.extend(c);
+                }
                 match kids.len() {
                     0 => None,
                     1 => kids.pop(),
-                    n => Some(Node::Split {
+                    n if n == before => Some(Node::Split { axis, init, state, children: kids }),
+                    _ => Some(Node::Split {
                         axis,
-                        init: if n == before { init } else { Vec::new() },
-                        // The panel count changed, so the old sizes are stale.
-                        state: if n == before {
-                            state
-                        } else {
-                            cx.new(|_| ResizableState::default())
-                        },
+                        // The panel count changed, so the old state is stale: start a new one from the sizes
+                        // the remaining panels had, instead of falling back to an equal split.
+                        init: if old.is_empty() { Vec::new() } else { shrink_sizes(&old, &fixed, &keep) },
+                        state: cx.new(|_| ResizableState::default()),
                         children: kids,
                     }),
                 }
             }
         }
     }
+}
+
+/// Sizes of the panels that remain (`keep`) after the others are closed: the space of the closed ones is
+/// shared among the remaining non-`fixed` panels in proportion to their sizes. `fixed` panels (folded bars)
+/// keep their size, and a closed fixed panel frees nothing (the layout fills that gap by itself).
+fn shrink_sizes(old: &[f32], fixed: &[bool], keep: &[bool]) -> Vec<f32> {
+    let flex = |i: usize| !fixed[i];
+    let kept: f32 = (0..old.len()).filter(|&i| keep[i] && flex(i)).map(|i| old[i]).sum();
+    let freed: f32 = (0..old.len()).filter(|&i| !keep[i] && flex(i)).map(|i| old[i]).sum();
+    let factor = if kept > 0.0 { (kept + freed) / kept } else { 1.0 };
+    (0..old.len()).filter(|&i| keep[i]).map(|i| if flex(i) { old[i] * factor } else { old[i] }).collect()
 }
 
 /// `MINIMAL_TERMINAL_DEBUG_WAITING=1`: log (stderr) what the waiting-for-permission detection sees.
@@ -1303,8 +1332,7 @@ impl Workspace {
                 session::Node::editor(e.path(), e.view_state())
             }
             Node::Split { axis, state, children, init } => {
-                let sizes: Vec<f32> = state.read(cx).sizes().iter().map(|s| f32::from(*s)).collect();
-                let basis = if sizes.len() == children.len() && sizes.iter().sum::<f32>() > 0.0 { sizes } else { init.clone() };
+                let basis = Node::basis(state, init, children.len(), cx);
                 session::Node::Split {
                     dir: if *axis == Axis::Horizontal { session::Dir::Right } else { session::Dir::Down },
                     ratios: session::normalize_ratios(&basis, children.len()),
@@ -1727,6 +1755,7 @@ impl Workspace {
         if self.uncover_term(id, window, cx) {
             return;
         }
+        let folded = self.minimized.clone();
         self.minimized.remove(&id);
         self.maximized.remove(&id);
         let Some((gi, ti)) = self
@@ -1739,7 +1768,7 @@ impl Workspace {
         };
         let g = &mut self.groups[gi];
         let tab = g.tabs.remove(ti);
-        match tab.root.remove(id, cx) {
+        match tab.root.remove(id, &folded, cx) {
             Some(root) => {
                 let active = if tab.active.id() == id {
                     let mut leaves = Vec::new();
@@ -6011,5 +6040,37 @@ mod side_tests {
         assert_eq!(side_to_apply(false, Some(saved.clone())), Some(saved));
         assert_eq!(side_to_apply(true, None), Some(SideState::default()), "a tab never visited starts from the defaults");
         assert_eq!(side_to_apply(false, None), None, "first frame: nothing to load, the restored state stays");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shrink_sizes;
+
+    fn close(old: &[f32], fixed: &[bool], gone: usize) -> Vec<f32> {
+        let keep: Vec<bool> = (0..old.len()).map(|i| i != gone).collect();
+        shrink_sizes(old, fixed, &keep)
+    }
+
+    #[test]
+    fn closing_shares_the_space_in_proportion() {
+        // 200 / 300 / 500: close the middle one -> the others keep 2:5 and fill 1000.
+        let r = close(&[200.0, 300.0, 500.0], &[false; 3], 1);
+        assert!((r[0] - 285.714).abs() < 0.01 && (r[1] - 714.286).abs() < 0.01);
+        assert!((r.iter().sum::<f32>() - 1000.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn folded_bars_keep_their_size() {
+        let r = close(&[600.0, 20.0, 380.0], &[false, true, false], 2);
+        assert_eq!(r, vec![980.0, 20.0]);
+        // Closing a folded bar frees nothing for the rest.
+        let r = close(&[600.0, 20.0, 380.0], &[false, true, false], 1);
+        assert_eq!(r, vec![600.0, 380.0]);
+    }
+
+    #[test]
+    fn all_fixed_is_unchanged() {
+        assert_eq!(close(&[20.0, 20.0, 20.0], &[true; 3], 0), vec![20.0, 20.0]);
     }
 }
