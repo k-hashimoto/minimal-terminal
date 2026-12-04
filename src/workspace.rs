@@ -5047,7 +5047,8 @@ impl Workspace {
         let label = if n > max { format!("…{}", label.chars().skip(n - (max - 1)).collect::<String>()) } else { label };
 
         let has_active_file = self.active_editor_path(cx).is_some();
-        let btn = |id: &'static str, glyph: &'static str, f: fn(&mut Workspace, &mut Window, &mut Context<Workspace>)| {
+        let fg_dim_t = hsla(mix(th.foreground, th.background, ui_tokens::TEXT_DIM));
+        let btn = |id: &'static str, glyph: &'static str, tip: &'static str, f: fn(&mut Workspace, &mut Window, &mut Context<Workspace>)| {
             let this = this.clone();
             div()
                 .id(id)
@@ -5057,9 +5058,10 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(13.))
-                .text_color(colors.fg)
-                .hover(|h| h.bg(hover))
+                .text_size(px(12.))
+                .text_color(fg_dim_t)
+                .hover(|h| h.bg(hover).text_color(colors.fg))
+                .tooltip(move |_, cx| cx.new(|_| crate::editor::PathTip(tip.into())).into())
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                     cx.stop_propagation();
@@ -5067,17 +5069,34 @@ impl Workspace {
                 })
                 .child(glyph)
         };
+        let root_full = self.tree.root().display().to_string();
+        let head_edge = hsla(mix(th.background, towards, ui_tokens::TREE_HEAD_BORDER));
         let header = div()
+            .relative()
             .flex()
             .flex_row()
             .flex_none()
             .items_center()
-            .h(px(24.))
-            .pl(px(6.))
-            .child(div().flex_1().min_w(px(0.)).whitespace_nowrap().overflow_hidden().text_size(px(11.)).text_color(colors.muted).child(label))
-            .child(btn("ft-refresh", "↻", |t, _, cx| t.tree_refresh(cx)))
-            .child(btn("ft-sync", "⌖", |t, _, cx| t.tree_sync_root(cx)))
-            .child(btn("ft-reveal", "◎", |t, w, cx| t.tree_reveal(w, cx)).when(!has_active_file, |d| d.opacity(ui_tokens::DISABLED_OPACITY)));
+            .h(px(ui_tokens::ROW_H))
+            .pl(px(ui_tokens::ROW_PAD_X))
+            .pr(px(4.))
+            .gap(px(2.))
+            .when(ui_tokens::TREE_HEAD_BORDER > 0.0, |d| d.child(div().absolute().left(px(ui_tokens::ROW_PAD_X)).right(px(ui_tokens::ROW_PAD_X)).bottom_0().h(px(1.)).bg(head_edge)))
+            .child(
+                div()
+                    .id("ft-root-label")
+                    .flex_1()
+                    .min_w(px(0.))
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_size(px(11.))
+                    .text_color(colors.muted)
+                    .tooltip(move |_, cx| cx.new(|_| crate::editor::PathTip(root_full.clone().into())).into())
+                    .child(label),
+            )
+            .child(btn("ft-refresh", "↻", "再読み込み", |t, _, cx| t.tree_refresh(cx)))
+            .child(btn("ft-sync", "⌖", "ルートをフォーカス中の場所に合わせる", |t, _, cx| t.tree_sync_root(cx)))
+            .child(btn("ft-reveal", "◎", "開いているファイルをツリーで表示", |t, w, cx| t.tree_reveal(w, cx)).when(!has_active_file, |d| d.opacity(ui_tokens::DISABLED_OPACITY)));
 
         // Section heading, same look as BOTS: click folds / unfolds the root bar and the rows.
         let open = self.tree_open;
@@ -5085,15 +5104,18 @@ impl Workspace {
         let head = div()
             .id("filetree-head")
             .flex_none()
-            .h(px(24.))
-            .px(px(8.))
+            .h(px(ui_tokens::ROW_H))
+            .px(px(ui_tokens::ROW_PAD_X))
             .mt(px(6.))
             .flex()
             .flex_row()
             .items_center()
             .justify_between()
             .text_size(px(11.))
+            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
             .text_color(hsla(mix(th.foreground, th.background, ui_tokens::TEXT_DIM)))
+            .rounded(px(ui_tokens::RADIUS_MD))
+            .hover(|h| h.bg(hover))
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                 fold.update(cx, |t, cx| {
