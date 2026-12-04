@@ -650,6 +650,26 @@ fn drop_zone(w: f32, h: f32, x: f32, y: f32) -> DropZone {
     if d < EDGE { zone } else { DropZone::Center }
 }
 
+/// Result of `Workspace::unlink_pane`.
+#[derive(PartialEq)]
+enum Unlink {
+    NotFound,
+    Done,
+    /// The last group went away.
+    NoGroups,
+}
+
+/// Where a dragged pane goes when it leaves its tab (see `Workspace::move_pane_to`).
+#[derive(Clone, Copy, Debug)]
+enum MoveTo {
+    /// The tab holding this pane.
+    Tab(EntityId),
+    /// A new tab at the end of the current group.
+    NewTab,
+    /// The group with this `uid` (its active tab).
+    Group(u64),
+}
+
 struct TabState {
     /// Fixed title from `startup` (never replaced by the shell's OSC title).
     title: Option<String>,
@@ -1869,11 +1889,110 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Move the pane `src` into another tab / a new tab / another group. The same `Pane` (entity) is re-placed,
+    /// so its shell / buffer is kept. In its new tab it splits the tab's active pane (side by side), so the
+    /// other panes keep their size; the old tab keeps its proportions (`unlink_pane`). Bot groups are neither
+    /// a source nor a target.
+    fn move_pane_to(&mut self, src: EntityId, to: MoveTo, window: &mut Window, cx: &mut Context<Self>) {
+        let find = |this: &Self, id: EntityId| {
+            this.groups.iter().enumerate().find_map(|(gi, g)| g.tabs.iter().position(|t| t.root.contains(id)).map(|ti| (gi, ti)))
+        };
+        let Some((sg, st)) = find(self, src) else { return };
+        if self.minimized.contains(&src) || self.groups[sg].bot.is_some() {
+            return;
+        }
+        let mut leaves = Vec::new();
+        self.groups[sg].tabs[st].root.leaves(&mut leaves);
+        let Some(pane) = leaves.iter().find(|p| p.id() == src).cloned() else { return };
+        let dg = match to {
+            MoveTo::Tab(leaf) => match find(self, leaf) {
+                Some((dg, dt)) if (dg, dt) != (sg, st) => dg,
+                _ => return,
+            },
+            MoveTo::NewTab => {
+                // A lone pane of its tab would only get a new tab of its own.
+                if leaves.len() < 2 {
+                    return;
+                }
+                sg
+            }
+            MoveTo::Group(uid) => match self.groups.iter().position(|g| g.uid == uid) {
+                Some(dg) if dg != sg => dg,
+                _ => return,
+            },
+        };
+        if self.groups[dg].bot.is_some() {
+            return;
+        }
+        let (dest_uid, src_uid) = (self.groups[dg].uid, self.groups[sg].uid);
+        if self.unlink_pane(src, window, cx) != Unlink::Done {
+            return;
+        }
+        let Some(dg) = self.groups.iter().position(|g| g.uid == dest_uid) else { return };
+        match to {
+            MoveTo::NewTab => {
+                let g = &mut self.groups[dg];
+                g.tabs.push(TabState { title: None, root: Node::Leaf(pane.clone()), active: pane });
+                g.active_tab = g.tabs.len() - 1;
+            }
+            MoveTo::Tab(leaf) => {
+                if let Some(dt) = self.groups[dg].tabs.iter().position(|t| t.root.contains(leaf)) {
+                    self.insert_in_tab(dg, dt, pane, cx);
+                    self.groups[dg].active_tab = dt;
+                }
+            }
+            MoveTo::Group(_) => {
+                let dt = self.groups[dg].active_tab.min(self.groups[dg].tabs.len().saturating_sub(1));
+                self.insert_in_tab(dg, dt, pane, cx);
+                // The group the pane came from is gone (it was its last pane): follow the pane there.
+                if !self.groups.iter().any(|g| g.uid == src_uid) {
+                    self.select_group(dg, window, cx);
+                }
+            }
+        }
+        self.drop_orphan_covered(cx);
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    /// Put `pane` into tab `dt` of group `dg`, next to (right of) the tab's active pane, which gives up half of
+    /// its space; every other pane keeps its size. The tab's active pane becomes `pane`.
+    fn insert_in_tab(&mut self, dg: usize, dt: usize, pane: Pane, cx: &mut Context<Self>) {
+        let tab = &mut self.groups[dg].tabs[dt];
+        let mut leaves = Vec::new();
+        tab.root.leaves(&mut leaves);
+        let shown = |p: &&Pane| !self.minimized.contains(&p.id());
+        let target = if shown(&&tab.active) { Some(tab.active.clone()) } else { leaves.iter().find(shown).cloned() }
+            .or_else(|| leaves.first().cloned());
+        let Some(target) = target else { return };
+        let state = cx.new(|_| ResizableState::default());
+        tab.root.split(target.id(), Axis::Horizontal, &pane, false, &state);
+        tab.active = pane;
+    }
+
     fn close_pane(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
         self.release_waiters(&[id]);
         if self.uncover_term(id, window, cx) {
             return;
         }
+        match self.unlink_pane(id, window, cx) {
+            Unlink::NotFound => return,
+            Unlink::NoGroups => {
+                ipc::cleanup();
+                cx.quit();
+                return;
+            }
+            Unlink::Done => {}
+        }
+        self.drop_orphan_covered(cx);
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    /// Take the leaf `id` out of its tab's tree (the other panes keep their proportions, see `Node::remove`)
+    /// and tidy up: an emptied tab goes, and so does a group left without tabs. The `Pane` itself is not
+    /// shut down (the caller closes it or re-places it).
+    fn unlink_pane(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) -> Unlink {
         let folded = self.minimized.clone();
         self.minimized.remove(&id);
         self.maximized.remove(&id);
@@ -1883,7 +2002,7 @@ impl Workspace {
             .enumerate()
             .find_map(|(gi, g)| g.tabs.iter().position(|t| t.root.contains(id)).map(|ti| (gi, ti)))
         else {
-            return;
+            return Unlink::NotFound;
         };
         let g = &mut self.groups[gi];
         let tab = g.tabs.remove(ti);
@@ -1906,9 +2025,7 @@ impl Workspace {
                     // The group lost its last pane: drop it (quit if it was the only one).
                     self.remove_group_entry(gi, cx);
                     if self.groups.is_empty() {
-                        ipc::cleanup();
-                        cx.quit();
-                        return;
+                        return Unlink::NoGroups;
                     }
                     self.ensure_normal_group(window, cx);
                 } else if g.active_tab >= g.tabs.len() || ti < g.active_tab {
@@ -1916,9 +2033,7 @@ impl Workspace {
                 }
             }
         }
-        self.drop_orphan_covered(cx);
-        self.focus_active(window, cx);
-        cx.notify();
+        Unlink::Done
     }
 
     /// Whether pane `id` is a terminal in some tab.
@@ -4596,6 +4711,8 @@ impl Workspace {
             let sel = this.clone();
             let ren = this.clone();
             let del = this.clone();
+            let drop_to = this.clone();
+            let uid = g.uid;
             let editing = self.renaming.as_ref().filter(|(r, _)| *r == i).map(|(_, t)| t.clone());
             let count: usize = g.tabs.len();
             div()
@@ -4614,6 +4731,12 @@ impl Workspace {
                 .text_color(if selected { fg } else { fg_dim })
                 .when(selected, |d| d.bg(sel_bg))
                 .when(!selected, |d| d.hover(|h| h.bg(hover)))
+                // A pane dropped on a group moves into it (its active tab).
+                .drag_over::<PaneDrag>(move |s, _, _, _| s.bg(sel_bg))
+                .on_drop::<PaneDrag>(move |d, window, cx| {
+                    let id = d.id;
+                    drop_to.update(cx, |this, cx| this.move_pane_to(id, MoveTo::Group(uid), window, cx));
+                })
                 .on_mouse_down(MouseButton::Left, move |e, window, cx| {
                     let double = e.click_count >= 2;
                     sel.update(cx, |this, cx| {
@@ -5470,8 +5593,7 @@ impl Workspace {
                     .child(pane.element())
                     .children(multi.then(|| self.render_pane_buttons(id, grp.clone(), cx)))
                     // Handle to drag the pane by (needs another shown pane to land next to).
-                    .children((multi && self.tab_leaves_of(id).iter().filter(|p| !self.minimized.contains(&p.id())).count() > 1)
-                        .then(|| self.render_pane_handle(pane, grp, cx)))
+                    .children(self.pane_draggable(id).then(|| self.render_pane_handle(pane, grp, cx)))
                     .children(self.pane_drag.filter(|src| *src != id && cx.has_active_drag()).map(|src| self.render_drop_overlay(id, src, cx)))
                     .into_any_element()
             }
@@ -5503,6 +5625,17 @@ impl Workspace {
                 div().size_full().child(group).into_any_element()
             }
         }
+    }
+
+    /// The pane `id` of the shown tab can be dragged: not in a bot group, not maximized, and somewhere to go (another
+    /// shown pane to land next to, another tab, or another group).
+    fn pane_draggable(&self, id: EntityId) -> bool {
+        let g = self.group();
+        if g.bot.is_some() || self.is_maximized(id) {
+            return false;
+        }
+        let shown = self.tab_leaves_of(id).iter().filter(|p| !self.minimized.contains(&p.id())).count();
+        shown > 1 || g.tabs.len() > 1 || self.groups.iter().filter(|g| g.bot.is_none()).count() > 1
     }
 
     /// A thin handle at the top centre of a pane, visible while the pointer is over the pane. Dragging it
@@ -5693,7 +5826,9 @@ impl Render for Workspace {
         // Chrome-style tab strip: tabs with rounded top corners sit on a slightly shifted bar; the
         // selected tab has the terminal's own background and flows into the content below (concave
         // feet at its bottom corners). Only shown with two or more tabs.
-        let tab_bar = (group.tabs.len() > 1).then(|| {
+        // While a pane of a split tab is dragged the bar shows even for one tab: its free space / "+" take the drop.
+        let dragging_pane = self.pane_drag.is_some() && cx.has_active_drag() && multi;
+        let tab_bar = (group.tabs.len() > 1 || dragging_pane).then(|| {
             let th = &config::get().theme;
             let dark = luminance(th.background) < 0.5;
             let towards = if dark { 0xffffff } else { 0x000000 };
@@ -5706,6 +5841,7 @@ impl Render for Workspace {
             let close_hover = hsla(mix(th.background, towards, ui_tokens::SURFACE_4));
             let this = cx.entity();
             let new_tab = this.clone();
+            let bar_drop = this.clone();
             let n = tab_labels.len();
             let active = group.active_tab;
             div()
@@ -5718,6 +5854,12 @@ impl Render for Workspace {
                 .px(px(TAB_BAR_PAD_X))
                 .pt(px(TAB_BAR_PAD_TOP))
                 .bg(bar_bg)
+                // A pane dropped on the bar outside any tab becomes a new tab.
+                .drag_over::<PaneDrag>(move |s, _, _, _| s.bg(hover_bg))
+                .on_drop::<PaneDrag>(move |d, window, cx| {
+                    let id = d.id;
+                    bar_drop.update(cx, |this, cx| this.move_pane_to(id, MoveTo::NewTab, window, cx));
+                })
                 .child(
                     div()
                         .flex()
@@ -5729,6 +5871,7 @@ impl Render for Workspace {
                             let selected = i == active;
                             let select = this.clone();
                             let close = this.clone();
+                            let tab_drop = this.clone();
                             let pane_id = group.tabs[i].active.id();
                             // A divider on the right of an inactive tab, unless the selected tab is next to it
                             // (or it is the last one).
@@ -5752,6 +5895,12 @@ impl Render for Workspace {
                                 .text_color(if selected { fg } else { fg_dim })
                                 .when(selected, |d| d.bg(sel_bg))
                                 .when(!selected, |d| d.hover(|h| h.bg(hover_bg)))
+                                // A pane dropped on a tab moves into that tab.
+                                .drag_over::<PaneDrag>(move |s, _, _, _| s.bg(sel_bg))
+                                .on_drop::<PaneDrag>(move |d, window, cx| {
+                                    let id = d.id;
+                                    tab_drop.update(cx, |this, cx| this.move_pane_to(id, MoveTo::Tab(pane_id), window, cx));
+                                })
                                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                                     select.update(cx, |this, cx| this.select_tab(i, window, cx));
                                 })
