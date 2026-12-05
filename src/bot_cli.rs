@@ -132,6 +132,7 @@ fn create_cmd(root: &Path, args: &[String]) -> Result<(), String> {
             s => return Err(format!("unexpected argument `{s}`")),
         }
     }
+    let workdir_flag = workdir.is_some();
     // Check the app is reachable before writing anything.
     let (_, pane) = app()?;
     let name = match name {
@@ -144,11 +145,15 @@ fn create_cmd(root: &Path, args: &[String]) -> Result<(), String> {
     }
     let workdir = match workdir {
         Some(w) => w,
-        None => ask("workdir (~ ok)")?,
+        None => ask("workdir (~ ok, empty = new one under ~/.minimal-terminal/workdirs/)")?,
     };
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
-    let workdir = bot::resolve_workdir(&workdir, home.as_deref(), &cwd)?;
+    let workdir = if workdir.trim().is_empty() && !workdir_flag {
+        bot::alloc_workdir(&bot::default_workdirs_root())?
+    } else {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+        bot::resolve_workdir(&workdir, home.as_deref(), &cwd)?
+    };
     let dir = bot::create_agent(root, &name, &workdir, agent)?;
     println!("created {}", dir.display());
     let role = dir.join("ROLE.md");
