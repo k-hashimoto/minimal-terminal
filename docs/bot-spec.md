@@ -357,7 +357,9 @@ minimal-terminal team delete <name> [--yes]
 ## サンドボックス (#15)
 
 `.run/<session>.settings.json` (`bot::settings_json` → `sandbox_json`) に Claude Code の `sandbox` を必ず入れる: `enabled: true`, `failIfUnavailable: true` (使えないとき制限なしで動かさず、コマンドを拒否), `allowUnsandboxedCommands: false`, `autoAllowBashIfSandboxed: true`。
-- `filesystem.allowWrite`: workdir / `<home>/{memory,MEMORY.md,peers.yaml,.run,inbox}` / 起動時に存在する全 bot の `inbox/` と `<bots ルート>/.panes/` (ペインへの返信の置き場。サンドボックスに許可させるため起動時に作る。#111) (`bot send` はアプリ外の CLI なのでサンドボックス内から書く。起動後に作った bot 宛ては次の起動から) / `~/.claude` / `/tmp` 等 / `claude.extra_write_paths` (`~` 展開)。
+- `filesystem.allowWrite`: workdir / `<home>/{memory,MEMORY.md,peers.yaml,.run,inbox}` / 起動時に存在する全 bot の `inbox/` と `<bots ルート>/.panes/` (ペインへの返信の置き場。サンドボックスに許可させるため起動時に作る。#111) (`bot send` はアプリ外の CLI なのでサンドボックス内から書く。許可するパスは実在が必要なので、起動時に全 bot の `inbox/` を作る。起動後に作った bot 宛ては次の起動から。書き込みが拒否されたときは `bot send` が原因 (起動後に作られた bot) と対処 (再起動 / `claude.extra_write_paths`) を表示する。#128)
+- `permissions.allow`: `Bash(<exe> bot send --from <自分>:*)` を 1 件入れる (#128)。auto mode の分類器がこの規則を常に優先するかは実機確認待ち (設定だけで解決する保証は無い)。
+- **journal 追記は単独の Bash コマンド** (intro の記録のルール。#129): `gh` や `bot send` と `&&` / `;` で連結すると、危険側の操作に引きずられて追記ごと拒否される。開始行 → 作業 → 完了/中断行を別々のコマンドにする。 / `~/.claude` / `/tmp` 等 / `claude.extra_write_paths` (`~` 展開)。
 - `filesystem.denyWrite`: `<home>/bot.yaml` (実機で allow 外に加え deny も効くことを確認)。`denyRead`: `~/.ssh ~/.aws ~/.gnupg ~/.netrc`。`~/.config/gh` は gh を使う bot が動くよう読み取りを許可している (gh のトークンは bot から読める)。
 - ネットワーク: `network.allowedDomains: ["*"]` で全許可 (実機で `*` が効くことを確認。既定は全拒否)。macOS で `gh` の TLS 検証が失敗するため `enableWeakerNetworkIsolation: true`。
 - IPC: `bot send` はアプリの unix ソケット (`~/.config/minimal-terminal/run`, `$XDG_RUNTIME_DIR/minimal-terminal`) に繋ぐので `network.allowUnixSockets` に入れる (実機で、無いと connect が Operation not permitted になることを確認)。

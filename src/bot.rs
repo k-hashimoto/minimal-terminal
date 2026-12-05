@@ -808,6 +808,7 @@ pub fn record_rules(session: &str, home: &Path) -> String {
         作業のときは次の 3 点を必ず守る。\
         ① 最初に状態を変えるツール(Bash など)を実行する前に、開始の行を書く。② 区切りごとに途中の行を書く。区切りとは、複数ある成果物・手順のうち 1 つを終えたとき(ファイルを 5 つ作るなら 1 つ作るたび、コマンドを順に何度も実行するなら 1 回済むたび)と、方針を変えたとき。成果物や手順が 1 つだけの作業に途中は要らない。③ 最後の返事を書く前に、完了(または中断)の行を書く。\
         作業が 1 コマンドで済む短いものでも、開始と完了の 2 行は書く。作業のコマンドを打つ前に、まず記録のコマンドを打つこと。\
+        journal の追記は必ず単独の Bash コマンドで実行し、`&&` `;` `|` などで gh・bot send・他の操作と連結しない(連結すると危険側の操作と一緒に拒否され、記録が残らない)。開始行は 1 コマンド目、作業は 2 コマンド目に分ける。作業が拒否されたら、中断行を別コマンドで書く。\
         そのまま実行できる例(`何を / 次の一手 / 場所` の部分だけ書き換える。既存の行は書き換えず、必ず `>>` で追記する):\
         `echo \"- $(date +%H:%M) [{session}] 開始 何を / 次の一手 / 場所\" >> {h}/memory/journal/$(date +%F).md`\
         行の形式は `- HH:MM [{session}] [開始|途中|完了|中断] 何を / 次の一手 / 場所`。\
@@ -1326,6 +1327,19 @@ fn write_message_in_from(dir: &Path, from: &str, from_session: Option<&str>, to:
     Err("cannot pick a free message file name".into())
 }
 
+/// Adds the cause and the fix to a write error that is the sandbox refusing (`Operation not permitted` /
+/// `Permission denied`) when `bot send` writes into `to`'s inbox (#128). Other errors pass through unchanged.
+pub fn explain_write_denied(err: String, root: &Path, to: &str) -> String {
+    if !(err.contains("Operation not permitted") || err.contains("Permission denied")) {
+        return err;
+    }
+    let dir = pending_dir(root, to);
+    format!(
+        "{err}\nsandbox がこの書き込みを許可していない可能性が高い。許可は bot の起動時に固定され、その時点で存在した bot の inbox だけが入る。`{to}` が起動後に作られた bot なら、このセッションを開き直す (再起動) と通る。再起動できないときは bot.yaml の claude.extra_write_paths に {} を足す。"
+        , dir.parent().unwrap_or(&dir).display()
+    )
+}
+
 /// Move a pending message to `inbox/delivered/` (same file name). Returns the new path.
 pub fn mark_delivered(pending: &Path) -> Result<PathBuf, String> {
     let name = pending.file_name().ok_or("bad message path")?;
@@ -1561,7 +1575,10 @@ pub fn sandbox_json(cfg: &BotConfig, home: &Path) -> serde_json::Value {
     // `bot send` writes into the receiver's inbox/; only bots that exist at launch are covered.
     if let Some(root) = home.parent() {
         for (c, _) in list(root) {
-            allow.push(s(&root.join(&c.name).join("inbox")));
+            // The directory must exist for the sandbox to allow it, and a bot that never received anything has none (#128).
+            let inbox = root.join(&c.name).join("inbox");
+            let _ = std::fs::create_dir_all(&inbox);
+            allow.push(s(&inbox));
         }
         // Replies to plain panes (`bot send --from <bot> pane-<id>`) are written under `<root>/.panes/`; the directory
         // must exist for the sandbox to allow it (best effort: without it only pane replies fail).
@@ -1610,6 +1627,8 @@ pub fn settings_json(exe: &Path, home: &Path, session: &str, cfg: &BotConfig) ->
     let hook = |c: String| serde_json::json!([{ "hooks": [ { "type": "command", "command": c } ] }]);
     serde_json::json!({
         "sandbox": sandbox_json(cfg, home),
+        // Narrow allow rule for this bot's own `bot send` (#128), so that it does not hit a permission prompt.
+        "permissions": { "allow": [format!("Bash({exe_q} bot send --from {}:*)", cfg.name)] },
         // Feeds the status bar's Claude usage (`usage tee` prints a one-line summary for claude to show).
         "statusLine": { "type": "command", "command": format!("{exe_q} usage tee") },
         "hooks": {
@@ -2298,10 +2317,27 @@ mod tests {
             assert!(allow.contains(&want), "{want} missing in {allow:?}");
         }
         assert!(!allow.contains(&h("bot.yaml").as_str()));
+        // #128: every bot's inbox exists (the sandbox allows only existing paths) and `bot send` has an allow rule.
+        assert!(root.join("b/inbox").is_dir());
+        assert_eq!(v["permissions"]["allow"][0], "Bash('/app/mt' bot send --from a:*)");
         assert_eq!(sb["filesystem"]["denyWrite"][0], h("bot.yaml"));
         assert!(sb["filesystem"]["denyRead"].as_array().unwrap().iter().any(|x| x == "~/.ssh"));
         std::fs::remove_dir_all(&root).unwrap();
         std::fs::remove_dir_all(&wd).unwrap();
+    }
+
+    #[test]
+    fn write_denied_error_names_cause_and_fix() {
+        let root = Path::new("/r");
+        let m = explain_write_denied("cannot write /r/x/inbox/pending/1.md: Operation not permitted (os error 1)".into(), root, "x");
+        assert!(m.contains("再起動") && m.contains("extra_write_paths") && m.contains("/r/x/inbox"), "{m}");
+        assert_eq!(explain_write_denied("empty message".into(), root, "x"), "empty message");
+    }
+
+    #[test]
+    fn record_rules_say_journal_is_a_standalone_command() {
+        let r = record_rules("s", Path::new("/h"));
+        assert!(r.contains("単独の Bash コマンド") && r.contains("連結しない"));
     }
 
     #[test]

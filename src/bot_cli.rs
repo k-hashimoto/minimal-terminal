@@ -493,7 +493,7 @@ fn send_cmd(root: &Path, args: &[String]) -> Result<(), String> {
     app()?; // the app must be reachable before anything is written
     let unix_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
     let from_session = if pane_sender { None } else { bot::sender_session(&from, std::env::var(bot::ENV_BOT_SESSION).ok()) };
-    let pending = bot::write_message_from(root, &from, from_session.as_deref(), &peer.bot, &body, unix_ms)?;
+    let pending = bot::write_message_from(root, &from, from_session.as_deref(), &peer.bot, &body, unix_ms).map_err(|e| bot::explain_write_denied(e, root, &peer.bot))?;
     let delivered = bot::mark_delivered(&pending)?;
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("minimal-terminal"));
     let line = bot::mention_line_from(&delivered, &from, from_session.as_deref(), &peer.bot, &exe);
