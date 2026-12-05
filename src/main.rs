@@ -5,6 +5,7 @@ mod bot_cli;
 mod builtin_skills;
 mod team;
 mod ui_tokens;
+mod unit;
 mod usage;
 mod bot_sessions;
 mod buffer;
