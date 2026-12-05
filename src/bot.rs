@@ -1387,7 +1387,7 @@ fn expand_tilde(p: &str) -> String {
 }
 
 /// The `sandbox` section of `--settings` (issue #15): the bot's Bash may write only to its workdir, its own
-/// `memory/`, `MEMORY.md`, `peers.yaml` and `.run/`, every bot's `inbox/` (for `bot send`), `~/.claude`, the temp
+/// `memory/`, `MEMORY.md`, `peers.yaml` and `.run/`, every bot's `inbox/` and `<root>/.panes/` (for `bot send`), `~/.claude`, the temp
 /// dirs and `claude.extra_write_paths`. `bot.yaml` is never writable (it holds `workdir`). Reads are open except
 /// secrets (`denyRead`). The sandbox must come up (`failIfUnavailable`) and there is no unsandboxed retry.
 pub fn sandbox_json(cfg: &BotConfig, home: &Path) -> serde_json::Value {
@@ -1409,6 +1409,11 @@ pub fn sandbox_json(cfg: &BotConfig, home: &Path) -> serde_json::Value {
         for (c, _) in list(root) {
             allow.push(s(&root.join(&c.name).join("inbox")));
         }
+        // Replies to plain panes (`bot send --from <bot> pane-<id>`) are written under `<root>/.panes/`; the directory
+        // must exist for the sandbox to allow it (best effort: without it only pane replies fail).
+        let panes = root.join(".panes");
+        let _ = std::fs::create_dir_all(&panes);
+        allow.push(s(&panes));
     }
     // `bot send` / `bot state` talk to the app over its IPC socket (see ipc::socket_path).
     let mut sockets = vec!["~/.config/minimal-terminal/run".to_string()];
@@ -2064,7 +2069,7 @@ mod tests {
         assert_eq!(sb["allowUnsandboxedCommands"], false);
         let allow: Vec<&str> = sb["filesystem"]["allowWrite"].as_array().unwrap().iter().map(|x| x.as_str().unwrap()).collect();
         let h = |p: &str| home.join(p).to_string_lossy().into_owned();
-        for want in [cfg.workdir.as_str(), "/extra/dir", &h("memory"), &h(".run"), &root.join("b/inbox").to_string_lossy()] {
+        for want in [cfg.workdir.as_str(), "/extra/dir", &h("memory"), &h(".run"), &root.join("b/inbox").to_string_lossy(), &root.join(".panes").to_string_lossy()] {
             assert!(allow.contains(&want), "{want} missing in {allow:?}");
         }
         assert!(!allow.contains(&h("bot.yaml").as_str()));

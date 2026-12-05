@@ -305,7 +305,7 @@ minimal-terminal team delete <name> [--yes]
 ## サンドボックス (#15)
 
 `.run/<session>.settings.json` (`bot::settings_json` → `sandbox_json`) に Claude Code の `sandbox` を必ず入れる: `enabled: true`, `failIfUnavailable: true` (使えないとき制限なしで動かさず、コマンドを拒否), `allowUnsandboxedCommands: false`, `autoAllowBashIfSandboxed: true`。
-- `filesystem.allowWrite`: workdir / `<home>/{memory,MEMORY.md,peers.yaml,.run,inbox}` / 起動時に存在する全 bot の `inbox/` (`bot send` はアプリ外の CLI なのでサンドボックス内から書く。起動後に作った bot 宛ては次の起動から) / `~/.claude` / `/tmp` 等 / `claude.extra_write_paths` (`~` 展開)。
+- `filesystem.allowWrite`: workdir / `<home>/{memory,MEMORY.md,peers.yaml,.run,inbox}` / 起動時に存在する全 bot の `inbox/` と `<bots ルート>/.panes/` (ペインへの返信の置き場。サンドボックスに許可させるため起動時に作る。#111) (`bot send` はアプリ外の CLI なのでサンドボックス内から書く。起動後に作った bot 宛ては次の起動から) / `~/.claude` / `/tmp` 等 / `claude.extra_write_paths` (`~` 展開)。
 - `filesystem.denyWrite`: `<home>/bot.yaml` (実機で allow 外に加え deny も効くことを確認)。`denyRead`: `~/.ssh ~/.aws ~/.gnupg ~/.netrc`。`~/.config/gh` は gh を使う bot が動くよう読み取りを許可している (gh のトークンは bot から読める)。
 - ネットワーク: `network.allowedDomains: ["*"]` で全許可 (実機で `*` が効くことを確認。既定は全拒否)。macOS で `gh` の TLS 検証が失敗するため `enableWeakerNetworkIsolation: true`。
 - IPC: `bot send` はアプリの unix ソケット (`~/.config/minimal-terminal/run`, `$XDG_RUNTIME_DIR/minimal-terminal`) に繋ぐので `network.allowUnixSockets` に入れる (実機で、無いと connect が Operation not permitted になることを確認)。
