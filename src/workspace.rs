@@ -3801,9 +3801,9 @@ impl Workspace {
         self.note_focused_session();
         let live: Vec<EntityId> = self.all_panes().iter().map(|p| p.id()).collect();
         let alive = |id| live.contains(&id);
-        // Default target: the session focused last (not reordered by sending, so a run of messages stays put).
+        // Default target: the session focused last. Sending (pinned or not) never reorders, so a run of messages stays put.
         let (id, session) = match req.session.as_deref() {
-            Some(s) => (self.bot_panes.activate(bot, s, alive), Some(s.to_string())),
+            Some(s) => (self.bot_panes.find(bot, s, alive), Some(s.to_string())),
             None => match self.bot_panes.peek_latest(bot, alive) {
                 Some((n, id)) => (Some(id), Some(n)),
                 None => (None, None),
