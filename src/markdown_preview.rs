@@ -297,6 +297,20 @@ pub fn is_mermaid(lang: &Option<String>) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn parse_thousands_of_lines_is_fast() {
+        let mut doc = String::new();
+        for i in 0..800 {
+            doc.push_str(&format!("## Section {i}\n\nSome *emphasis* and **bold** with `code` and a [link](http://x).\n\n- item a\n- item b\n\n```rust\nfn main() {{}}\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n"));
+        }
+        assert!(doc.lines().count() > 10_000);
+        let t = std::time::Instant::now();
+        let blocks = parse(&doc);
+        let ms = t.elapsed().as_millis();
+        eprintln!("parse {} lines -> {} blocks in {ms} ms", doc.lines().count(), blocks.len());
+        assert!(ms < 500, "parse took {ms} ms");
+    }
+
     use super::*;
 
     fn plain(spans: &[Span]) -> String {
