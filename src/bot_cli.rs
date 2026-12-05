@@ -5,6 +5,7 @@ use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
 use crate::bot;
+use crate::unit;
 use crate::ipc_proto::{send_request, send_request_reply, FileSpec, Request, ENV_IPC, ENV_PANE};
 
 const USAGE: &str = "\
@@ -43,12 +44,20 @@ commands:
   migrate                         move workdirs under /tmp/minimal-terminal/bots/ to ~/.minimal-terminal/workdirs/
                                   ($MINIMAL_TERMINAL_WORKDIRS_DIR) and update bot.yaml; your own workdirs are untouched
   list                            bots with their workdir and the first line of ROLE.md
+  doctor [--root DIR] [--write]   check the bot units under the root (default ~/.minimal-terminal, $MINIMAL_TERMINAL_ROOT):
+                                  manifests (bots/<name>/bot.yaml, system/bot.yaml), profiles, grants, links, orphaned
+                                  outbox/mailbox. Exit 1 if there are errors. --write: with no errors, regenerate
+                                  <root>/.run/effective-grants.yaml
 
 `create` / `run` open panes, so run them inside a minimal-terminal pane. Bots live in
 ~/.minimal-terminal/bots/<name>/ (override the root with $MINIMAL_TERMINAL_BOTS_DIR).
 ";
 
 pub fn run(args: &[String]) -> i32 {
+    // `doctor` has its own root (the bot units), not the bots directory of the older layout.
+    if args.first().map(String::as_str) == Some("doctor") {
+        return doctor_cmd(&args[1..]);
+    }
     // Hook target: needs no bots root ($HOME), only the paths it is given.
     if args.first().map(String::as_str) == Some("state") {
         return state_cmd(&args[1..]);
@@ -87,6 +96,55 @@ pub fn run(args: &[String]) -> i32 {
             1
         }
     }
+}
+
+/// `bot doctor [--root DIR] [--write]`: check the bot units; exit 0 (warnings allowed), 1 (errors), 2 (usage).
+fn doctor_cmd(args: &[String]) -> i32 {
+    let (mut root, mut write) = (None, false);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--root" => match it.next() {
+                Some(v) => root = Some(PathBuf::from(v)),
+                None => {
+                    eprintln!("minimal-terminal bot doctor: --root needs a directory");
+                    return 2;
+                }
+            },
+            "--write" => write = true,
+            o => {
+                eprintln!("minimal-terminal bot doctor: unknown argument `{o}`");
+                return 2;
+            }
+        }
+    }
+    let Some(root) = root.or_else(unit::default_root) else {
+        eprintln!("minimal-terminal bot doctor: $HOME is not set");
+        return 2;
+    };
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let (report, wrote) = if write {
+        match unit::regenerate(&root, home.as_deref()) {
+            Ok(x) => x,
+            Err(e) => {
+                eprintln!("minimal-terminal bot doctor: {e}");
+                return 1;
+            }
+        }
+    } else {
+        (unit::check(&root, home.as_deref()), false)
+    };
+    for d in &report.diags {
+        eprintln!("{d}");
+    }
+    let bots = report.effective.units.values().filter(|u| u.kind == "bot").count();
+    println!("{}: {bots} bot(s), {} error(s), {} warning(s)", root.display(), report.errors(), report.warnings());
+    if wrote {
+        println!("wrote {}", unit::effective_path(&root).display());
+    } else if write {
+        println!("not written: fix the errors first (the previous effective-grants.yaml is kept)");
+    }
+    i32::from(report.has_errors())
 }
 
 pub(crate) fn ask(label: &str) -> Result<String, String> {
