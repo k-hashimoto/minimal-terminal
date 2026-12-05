@@ -66,6 +66,11 @@ pub struct Request {
     /// Not combinable with `split`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub here: bool,
+    /// `open` only: a freshly created bot's home. The app opens its ROLE.md (focused) and bot.yaml (next tab,
+    /// no focus) and shows the directory in the file tree (#134). `files` then holds those two paths and is
+    /// only used by apps that predate this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_bot_home: Option<String>,
 }
 
 /// Values of `Request::split`.
@@ -73,12 +78,20 @@ pub const SPLIT_DIRS: [&str; 4] = ["right", "down", "left", "up"];
 
 impl Request {
     pub fn open(files: Vec<FileSpec>, pane: Option<u64>, wait: bool) -> Self {
-        Request { v: PROTOCOL_VERSION, op: "open".into(), pane, wait, files, cwd: None, command: None, split: None, here: false }
+        Request { v: PROTOCOL_VERSION, op: "open".into(), pane, wait, files, cwd: None, command: None, split: None, here: false, new_bot_home: None }
+    }
+
+    /// A bot was just created at `home`: open ROLE.md and bot.yaml and reveal the directory (#134).
+    pub fn new_bot(home: &Path, pane: Option<u64>) -> Self {
+        let spec = |n: &str| FileSpec { path: home.join(n).to_string_lossy().into_owned(), line: None };
+        let mut r = Request::open(vec![spec("ROLE.md"), spec("bot.yaml")], pane, false);
+        r.new_bot_home = Some(home.to_string_lossy().into_owned());
+        r
     }
 
     /// Open a new terminal pane (split next to `pane`) in `cwd` running `command` (used by `bot run`).
     pub fn term(cwd: String, command: String, pane: Option<u64>) -> Self {
-        Request { v: PROTOCOL_VERSION, op: "term".into(), pane, wait: false, files: Vec::new(), cwd: Some(cwd), command: Some(command), split: None, here: false }
+        Request { v: PROTOCOL_VERSION, op: "term".into(), pane, wait: false, files: Vec::new(), cwd: Some(cwd), command: Some(command), split: None, here: false, new_bot_home: None }
     }
 
     /// One JSON line (with the trailing newline).
@@ -108,6 +121,14 @@ pub fn parse_request(line: &[u8]) -> Result<Request, String> {
     }
     if r.split.as_deref().is_some_and(|s| !SPLIT_DIRS.contains(&s)) {
         return Err("`split` must be one of right|down|left|up".into());
+    }
+    if let Some(h) = &r.new_bot_home {
+        if h.is_empty() || h.len() > MAX_PATH_BYTES || h.contains('\0') || !Path::new(h).is_absolute() {
+            return Err("`new_bot_home` must be an absolute path".into());
+        }
+        if r.here || r.split.is_some() || r.wait {
+            return Err("`new_bot_home` cannot be combined with `here`, `split` or `wait`".into());
+        }
     }
     if r.here && r.split.is_some() {
         return Err("`here` and `split` cannot be combined".into());
@@ -284,6 +305,19 @@ mod tests {
         let line = r.to_line();
         assert!(line.ends_with('\n') && !line[..line.len() - 1].contains('\n'));
         assert_eq!(parse_request(line.as_bytes()).unwrap(), r);
+    }
+
+    #[test]
+    fn new_bot_request_roundtrips_and_is_validated() {
+        let r = Request::new_bot(Path::new("/b/x"), Some(2));
+        assert_eq!(r.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["/b/x/ROLE.md", "/b/x/bot.yaml"]);
+        assert_eq!(parse_request(r.to_line().as_bytes()).unwrap(), r);
+        let mut bad = r.clone();
+        bad.new_bot_home = Some("rel".into());
+        assert!(parse_request(bad.to_line().as_bytes()).is_err());
+        let mut bad = r;
+        bad.here = true;
+        assert!(parse_request(bad.to_line().as_bytes()).is_err());
     }
 
     #[test]

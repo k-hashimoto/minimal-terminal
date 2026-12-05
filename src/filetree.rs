@@ -364,6 +364,23 @@ impl Tree {
         }
     }
 
+    /// Expand `dir` and its ancestors below the root and select it. `false` when it is not under the
+    /// root (or is the root itself).
+    pub fn reveal_dir(&mut self, dir: &Path) -> bool {
+        let Ok(rel) = dir.strip_prefix(&self.root) else { return false };
+        if rel.as_os_str().is_empty() {
+            return false;
+        }
+        let mut d = self.root.clone();
+        for c in rel.components() {
+            d.push(c);
+            self.expanded.insert(d.clone());
+        }
+        self.selected = Some(dir.to_path_buf());
+        self.sync();
+        true
+    }
+
     /// Expand the ancestors of `file` below the root and select it. `false` when it is
     /// not under the root.
     pub fn reveal(&mut self, file: &Path) -> bool {
@@ -648,6 +665,19 @@ mod tests {
         assert_eq!(t.selected_index(&rows), Some(2));
         assert!(!t.reveal(Path::new("/definitely/elsewhere/f")));
         assert!(!t.reveal(&d));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn reveal_dir_expands_the_directory_itself() {
+        let d = tmp("revealdir");
+        touch(&d.join("bots/x/ROLE.md"));
+        let mut t = Tree::new(d.clone(), opts());
+        t.sync();
+        assert!(t.reveal_dir(&d.join("bots/x")));
+        assert_eq!(names(&t), ["bots", "  x", "    ROLE.md"]);
+        assert!(!t.reveal_dir(Path::new("/definitely/elsewhere")));
+        assert!(!t.reveal_dir(&d));
         let _ = fs::remove_dir_all(&d);
     }
 
