@@ -133,7 +133,7 @@ Groups 表示のグループ一覧の下に折りたたみ可能な `BOTS <件�
 BOTS セクションのヘッダ右 (`▾` の左) の `⚙` から、bot の設定ファイルを見て編集できる。GROUPS 側には置かない。BOTS セクションは `ui.show_bots` が有効なら表示される (bot が 0 件でもヘッダは出る。0 件では `+` だけ)。
 
 - クリックで**新規タブ**を開き (設定タブが既に開いていれば新規には開かず、そのタブをアクティブにする。下記)、`cd '<bots ルート>' && ls */` を入力する (ルートは `<ルート>/bots`。パスは `shell_quote` でクォート。ルートが無ければ作る)。ペインの cwd もルートで始める。
-- 同時にサイドバーを **Files** に切り替え、ファイルツリーのルートを bots ルートにする。`filetree.root: auto` の「cwd 連動」はタブ切替時の再判定なので、開いた直後に確実に出るよう明示的に設定している (固定 `filetree.root` を設定していても、このクリックの直後は bots ルートを表示する。以降はユーザーの設定に従う)。これで各 bot の `bot.yaml` / `ROLE.md` / `MEMORY.md` / `peers.yaml` / `memory/` などが Files から開ける。フォーカスは新しいターミナルに置く。
+- 同時にサイドバーを **Files** に切り替え、ファイルツリーのルートを bots ルートにする。`filetree.root: auto` の「cwd 連動」はタブ切替時の再判定なので、開いた直後に確実に出るよう明示的に設定している (固定 `filetree.root` を設定していても、このクリックの直後は bots ルートを表示する。以降はユーザーの設定に従う)。これで各 bot の `bot.yaml` / `ROLE.md` / `MEMORY.md` / `memory/` などが Files から開ける。フォーカスは新しいターミナルに置く。
 - タブは bot 専用グループではなく**通常のグループ**に追加する。通常グループ選択中ならそのグループ、bot グループ選択中なら直近にアクティブだった通常グループ (無効なら先頭の通常グループ) へ切り替えてから追加する (`bot::pick_normal_group`)。
 - 設定タブのペインは追跡し (`bot_config_pane`)、閉じられたら自動で外す (`bot::live_tracked`。bot セッションの `PaneTracker` と同じく、生存判定でそのつど掃除)。⚙ を押したとき生きていれば、別グループにあってもそのグループへ切り替えてそのタブをアクティブにする。`cd`/`ls` は再実行しない (実行中のシェルや手元の状態をそのまま残す)。サイドバーの Files 切替・ツリーのルート (bots ルートに明示設定) は新規に開いたときと同じ扱い。
 
@@ -221,7 +221,7 @@ minimal-terminal team delete <name> [--yes]
 > `agent: agy` の起動は #123 で実装した (下の「agent: agy」)。ここは方針の記録。
 
 - **上の「サンドボックス (#15)」は Claude Code 固有**: `claude` の `--settings` の `sandbox` キーで、**claude が実行する Bash ツールのコマンド**を包むもの。minimal-terminal が bot プロセス自体を包んでいるわけではない。agy にはこの仕組みが掛からない。
-- **既定は何も足さない**: agy bot はペインのシェルから `agy` を直接起動する。minimal-terminal のサンドボックスは掛からず、`~/.gemini` への書き込みやローカルの listen (言語サーバ) は通常ペインの agy と同じに動く。起動に必要な許可を足す必要はなく、`~/.gemini` 向けの `extra_write_paths` 相当も作らない。代わりに、**claude bot にある書き込み制限 (他 bot の memory / peers.yaml を壊さない等) は agy bot には無い**。
+- **既定は何も足さない**: agy bot はペインのシェルから `agy` を直接起動する。minimal-terminal のサンドボックスは掛からず、`~/.gemini` への書き込みやローカルの listen (言語サーバ) は通常ペインの agy と同じに動く。起動に必要な許可を足す必要はなく、`~/.gemini` 向けの `extra_write_paths` 相当も作らない。代わりに、**claude bot にある書き込み制限 (他 bot のホームや送信箱を壊さない等) は agy bot には無い**。
 - **制限したい場合は agy 自身の `--sandbox`**: bot.yaml の agy 設定で `sandbox: true` のとき `agy --sandbox` を付けて起動する (#123 で実装)。`--sandbox` 付きでも `bot send` (自分の送信箱 `outbox/<自分>/` への書き込み) が通るかは実機確認が必要。確認が済むまでは「動く」と書かない。
 - **確認で分かった落とし穴**: claude bot のサンドボックス内 (Bash ツール) から `agy` を起動すると、`~/.gemini/antigravity-cli/{log,crashes}/` への書き込みと `127.0.0.1` の bind が拒否されて起動できない (#121)。agy を bot のシェルから試すときは、サンドボックスの外 (通常ペイン) で行う。
 - **認証情報 (OAuth トークン等、`~/.gemini` 配下) の扱い**: minimal-terminal は agy の認証ファイルを**読まない・コピーしない・ログや通知に出さない**。agy bot は agy 自身の動作として `~/.gemini` を使えるので、agy が実行するコマンドがそれに触れうる点は、claude bot が `~/.claude` を書き込み許可にしているのと同じ性質で避けられない。許可を `antigravity-cli/` 配下に絞る設計は、agy を包む仕組みが無いため対象外。

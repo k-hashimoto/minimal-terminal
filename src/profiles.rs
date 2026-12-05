@@ -16,7 +16,7 @@ use std::path::Path;
 use serde_yaml_ng::{Mapping, Value};
 
 use crate::unit::{ExecRule, Grant, Profile, ProfileGrant, Verb};
-use crate::unit::{Effective, EffUnit};
+use crate::unit::Effective;
 
 /// Every standard profile, in the order they are listed.
 pub const STANDARD: [&str; 5] = ["base", "git-read", "git-write", "gh-read", "gh-write"];
@@ -259,7 +259,7 @@ pub fn restart_notice(changes: &[Change], open: &dyn Fn(&str) -> bool) -> Option
 pub fn units_using(eff: &Effective, source: &str) -> Vec<String> {
     eff.units
         .iter()
-        .filter(|(_, u): &(&String, &EffUnit)| u.grants.iter().any(|g| g.source == source) || u.exec.iter().chain(u.deny.iter()).any(|e| e.source == source))
+        .filter(|(_, u)| u.grants.iter().any(|g| g.source == source) || u.exec.iter().chain(u.deny.iter()).any(|e| e.source == source))
         .map(|(n, _)| n.clone())
         .collect()
 }
@@ -269,7 +269,7 @@ pub fn units_using(eff: &Effective, source: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::unit;
+    use crate::unit::{self, EffUnit};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct Fx(std::path::PathBuf);

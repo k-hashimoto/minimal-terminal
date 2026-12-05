@@ -2615,7 +2615,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// BOTS row "⧉": copy bot `src` to the typed name (new workdir, no peers, owner notes kept).
+    /// BOTS row "⧉": copy bot `src` to the typed name (new workdir, no links, owner notes kept).
     fn commit_copy_bot(&mut self, mut p: PromptState, window: &mut Window, cx: &mut Context<Self>) {
         let PromptKind::CopyBot { src } = &p.kind else { return };
         let (src, input) = (src.clone(), p.input.text());
@@ -3076,7 +3076,7 @@ impl Workspace {
                     "Enter: 作成  ·  Tab: チームに切替  ·  Esc: 中止".to_string(),
                 ),
                 PromptKind::CopyBot { src } => (
-                    format!("Copy bot {src} (new workdir, no peers; ROLE.md opens after copying)"),
+                    format!("Copy bot {src} (new workdir, no links; ROLE.md opens after copying)"),
                     "Enter: コピー  ·  Esc: 中止".to_string(),
                 ),
                 PromptKind::SaveAs { .. } => (
@@ -3267,10 +3267,6 @@ impl Workspace {
         let Incoming { req, reply } = inc;
         if req.op == "term" {
             self.open_term(&req, reply, window, cx);
-            return;
-        }
-        if req.op == "send" {
-            self.send_to_bot(&req, reply, cx);
             return;
         }
         let files = req.files.iter().map(|f| (PathBuf::from(&f.path), f.line)).collect();
@@ -3892,60 +3888,6 @@ impl Workspace {
         self.note_bot_group(gi);
         self.focus_active(window, cx);
         cx.notify();
-    }
-
-    /// `bot send`: type the mention line into an open session of the bot (the named one, else the most recent).
-    /// Only sessions the sidebar started are known, so an unknown/closed target is an error (the sender queues the message).
-    fn send_to_bot(&mut self, req: &Request, reply: smol::channel::Sender<Reply>, cx: &mut Context<Self>) {
-        // No bot, a pane: a bot's reply typed into the terminal pane that asked (`pane-<id>` on the CLI side).
-        if let (None, Some(n), Some(line)) = (req.bot.as_deref(), req.pane, req.command.as_deref()) {
-            let term = self.all_panes().into_iter().find_map(|p| match p {
-                Pane::Term(t) if t.entity_id().as_u64() == n => Some(t),
-                _ => None,
-            });
-            let _ = reply.try_send(match term {
-                Some(t) => {
-                    t.read(cx).send_line(line);
-                    Reply::ack()
-                }
-                None => Reply::err(format!("pane {n} is not an open terminal pane")),
-            });
-            return;
-        }
-        let (Some(bot), Some(line)) = (req.bot.as_deref(), req.command.as_deref()) else {
-            let _ = reply.try_send(Reply::err("bot and command are required"));
-            return;
-        };
-        self.note_focused_session();
-        let live: Vec<EntityId> = self.all_panes().iter().map(|p| p.id()).collect();
-        let alive = |id| live.contains(&id);
-        // Default target: the session focused last. Sending (pinned or not) never reorders, so a run of messages stays put.
-        let (id, session) = match req.session.as_deref() {
-            Some(s) => (self.bot_panes.find(bot, s, alive), Some(s.to_string())),
-            None => match self.bot_panes.peek_latest(bot, alive) {
-                Some((n, id)) => (Some(id), Some(n)),
-                None => (None, None),
-            },
-        };
-        let term = id.and_then(|id| {
-            self.all_panes().into_iter().find_map(|p| match p {
-                Pane::Term(t) if t.entity_id() == id => Some(t),
-                _ => None,
-            })
-        });
-        match term {
-            Some(t) => {
-                t.read(cx).send_line(line);
-                let _ = reply.try_send(match session {
-                    Some(s) => Reply::delivered(s),
-                    None => Reply::ack(),
-                });
-            }
-            None => {
-                let what = req.session.as_deref().map(|s| format!("session {s}")).unwrap_or_else(|| "an open session".into());
-                let _ = reply.try_send(Reply::err(format!("bot {bot} has no {what} in this app")));
-            }
-        }
     }
 
     /// `bot run`: a new terminal pane next to the calling pane, in `cwd`, with `command` typed in.
