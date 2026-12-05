@@ -67,6 +67,11 @@ pub struct AgyOpts {
     /// Start agy with its own `--sandbox` (minimal-terminal's bot sandbox only wraps claude's Bash tool; see docs).
     #[serde(default)]
     pub sandbox: bool,
+    /// Also pass a first prompt (`-i`) when resuming (`--continue` / `--conversation`), so the resumed conversation
+    /// learns its new session name. Off by default: whether agy accepts `--continue` together with `-i` is not
+    /// verified on a real machine (#124).
+    #[serde(default)]
+    pub resume_intro: bool,
 }
 
 impl AgyOpts {
@@ -171,7 +176,7 @@ pub fn resolve_workdir(input: &str, home: Option<&Path>, cwd: &Path) -> Result<P
 const AGENTS_MD: &str = "\
 # {name}
 
-You are {name}, a Claude Code bot. This folder is your home.
+You are {name}, a bot (Claude Code or Antigravity CLI). This folder is your home.
 
 - ROLE.md says who you are and how you work. Change it only when your owner asks.
 - Environment: write memory with absolute paths under this home, not under your working directory. Never store secrets (tokens, passwords, keys).
@@ -1686,12 +1691,24 @@ fn full_intro(cfg: &BotConfig, home: &Path, exe: &Path, session: &str, rules: bo
     text
 }
 
-/// What an agy bot reads first (agy has no SessionStart hook: the context claude gets injected, it reads itself).
-fn agy_addendum(home: &Path) -> String {
+/// agy-specific paragraph of the intro file. The files claude gets through SessionStart hooks are embedded below
+/// it (`agy_context`), so there is nothing more to read at start; the paragraph says what the embedded part is.
+fn agy_addendum() -> String {
+    " 【agy 向け】agy には SessionStart フックも `--append-system-prompt` も無いので、claude の bot なら起動時に会話へ注入される内容 (AGENTS.md・ROLE.md・MEMORY.md・直近の journal・未読メッセージ) を、このファイルの末尾「起動時のコンテキスト」に埋め込んである。起動時点のスナップショットなので、MEMORY.md や journal に書く前には該当ファイルを読み直すこと。未読メッセージはこの起動で `inbox/delivered/` へ移し済み (一覧の @ のパスを読んで対応する)。".to_string()
+}
+
+/// What an agy bot has to read itself when the intro file cannot be written (the short inline prompt only).
+fn agy_read_list(home: &Path) -> String {
     let h = home.display();
     format!(
         " 【agy 向け】SessionStart フックが無いので、最初に自分で次を読むこと: {h}/AGENTS.md・{h}/ROLE.md・{h}/MEMORY.md、{h}/memory/journal/ の直近のファイル (前のセッションの作業の記録。`[開始]`/`[途中]` のまま終わった作業は持ち主に確認せずに引き継がない)、{h}/inbox/pending/ の未読メッセージ (読んだら対応し、`inbox/delivered/` へ移す)。"
     )
+}
+
+/// The SessionStart hook output of claude bots (every `bot context` part, in hook order), for the intro file.
+fn agy_context(home: &Path, session: &str) -> String {
+    let body: String = context_parts().iter().map(|p| context_for(home, p, Some(session))).collect();
+    format!("\n\n---\n# 起動時のコンテキスト (セッション {session})\n\n{body}")
 }
 
 /// The command line of an `agent: agy` bot: `agy -i "<first prompt>"` (the intro, with the recording rules and the
@@ -1699,11 +1716,17 @@ fn agy_addendum(home: &Path) -> String {
 /// Resuming uses `--continue` / `--conversation <id>` without a first prompt. `--mode` comes from
 /// `claude.permission_mode`, `--sandbox` from `agy.sandbox`; claude-only options (hooks, model, extra args) do not apply.
 fn agy_command(cfg: &BotConfig, home: &Path, exe: &Path, resume: Resume, session_name: &str, program: &str) -> String {
-    let mut text = full_intro(cfg, home, exe, session_name, true);
-    text.push_str(&agy_addendum(home));
     let dir = home.join(".run");
     let intro_file = dir.join(format!("{session_name}.intro.md"));
-    let files_ok = std::fs::create_dir_all(&dir).is_ok() && std::fs::write(&intro_file, &text).is_ok();
+    // The intro file (with the embedded context, which also moves the unread messages to delivered/) is only built
+    // when it is going to be read: a new session, or a resume with `agy.resume_intro`.
+    let wants_intro = matches!(resume, Resume::New) || cfg.agy.resume_intro;
+    let files_ok = wants_intro && {
+        let mut text = full_intro(cfg, home, exe, session_name, true);
+        text.push_str(&agy_addendum());
+        text.push_str(&agy_context(home, session_name));
+        std::fs::create_dir_all(&dir).is_ok() && std::fs::write(&intro_file, &text).is_ok()
+    };
     let mut parts = vec![format!("{ENV_BOT_SESSION}={}", shell_quote(session_name)), program.to_string()];
     if let Some(m) = cfg.claude.permission_mode.as_deref().and_then(agy_mode) {
         parts.extend(["--mode".into(), m.into()]);
@@ -1712,17 +1735,19 @@ fn agy_command(cfg: &BotConfig, home: &Path, exe: &Path, resume: Resume, session
         parts.push("--sandbox".into());
     }
     match resume {
-        Resume::New => {
-            let prompt = if files_ok {
-                format!("`{}` を読み、その指示に従ってください (あなたは bot {}、セッション名 {session_name})。", intro_file.display(), cfg.name)
-            } else {
-                // The rules and peers paragraph would overflow the line: the short intro only.
-                format!("{}{}", intro(&cfg.name, session_name, home), agy_addendum(home))
-            };
-            parts.extend(["-i".into(), shell_quote(&prompt)]);
-        }
+        Resume::New => {}
         Resume::Last => parts.push("--continue".into()),
         Resume::Id(id) => parts.extend(["--conversation".into(), shell_quote(id)]),
+    }
+    if wants_intro {
+        let resumed = if matches!(resume, Resume::New) { "" } else { "会話を再開しました。" };
+        let prompt = if files_ok {
+            format!("{resumed}`{}` を読み、その指示に従ってください (あなたは bot {}、セッション名 {session_name}。記録の `[…]` には以後この名前を使う)。", intro_file.display(), cfg.name)
+        } else {
+            // The rules and peers paragraph would overflow the line: the short intro only.
+            format!("{}{}", intro(&cfg.name, session_name, home), agy_read_list(home))
+        };
+        parts.extend(["-i".into(), shell_quote(&prompt)]);
     }
     parts.join(" ")
 }
@@ -2909,7 +2934,7 @@ mod tests {
         let t = std::fs::read_to_string(home.join(".run/mt-bot-b-01.intro.md")).unwrap();
         assert!(c.contains(&home.join(".run/mt-bot-b-01.intro.md").display().to_string()));
         assert!(t.contains("このセッションの名前は mt-bot-b-01") && t.contains("学んだこと") && t.contains("bot send --from b"), "{t}");
-        assert!(t.contains("SessionStart フックが無い") && t.contains("inbox/pending/"), "{t}");
+        assert!(t.contains("SessionStart フックも") && t.contains("起動時のコンテキスト"), "{t}");
         // options: permission_mode -> --mode, sandbox -> --sandbox
         cfg.claude.permission_mode = Some("acceptEdits".into());
         cfg.agy.sandbox = true;
@@ -2928,7 +2953,7 @@ mod tests {
         let root = tmp("claude-cmd");
         let home = root.join("b");
         std::fs::create_dir_all(&home).unwrap();
-        let cfg = BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default(), agent: Agent::Claude, agy: AgyOpts { sandbox: true } };
+        let cfg = BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default(), agent: Agent::Claude, agy: AgyOpts { sandbox: true, ..Default::default() } };
         let c = run_command(&cfg, &home, Path::new("/app/mt"), Resume::New, "mt-bot-b-01");
         assert!(c.starts_with("MINIMAL_TERMINAL_BOT_SESSION='mt-bot-b-01' claude --name 'mt-bot-b-01' --append-system-prompt-file"), "{c}");
         assert!(!c.contains("agy") && !c.contains("--sandbox"), "{c}");
@@ -2942,7 +2967,7 @@ mod tests {
         let root = tmp("agy-quote");
         let home = root.join("my bot's home");
         std::fs::create_dir_all(&home).unwrap();
-        let cfg = BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default(), agent: Agent::Agy, agy: AgyOpts { sandbox: true } };
+        let cfg = BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default(), agent: Agent::Agy, agy: AgyOpts { sandbox: true, ..Default::default() } };
         let line = agy_command(&cfg, &home, Path::new("/app/mt"), Resume::Id("abc-1"), "mt-bot-b-01", "agy");
         let script = format!("agy() {{ for a in \"$@\"; do printf '[%s]' \"$a\"; done; }}; {line}");
         let out = std::process::Command::new("sh").arg("-c").arg(&script).output().unwrap();
@@ -2951,6 +2976,39 @@ mod tests {
         let script = format!("agy() {{ for a in \"$@\"; do printf '[%s]' \"$a\"; done; }}; {line}");
         let out = String::from_utf8_lossy(&std::process::Command::new("sh").arg("-c").arg(&script).output().unwrap().stdout).into_owned();
         assert!(out.starts_with("[--sandbox][-i][`") && out.contains("my bot's home/.run/mt-bot-b-01.intro.md` を読み"), "{out}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn agy_intro_file_embeds_the_session_start_context() {
+        let root = tmp("agy-ctx");
+        let home = root.join("b");
+        std::fs::create_dir_all(home.join("memory/journal")).unwrap();
+        std::fs::create_dir_all(home.join("inbox/pending")).unwrap();
+        std::fs::write(home.join("AGENTS.md"), "AGENTS-BODY").unwrap();
+        std::fs::write(home.join("ROLE.md"), "ROLE-BODY").unwrap();
+        std::fs::write(home.join("MEMORY.md"), "MEMORY-BODY").unwrap();
+        std::fs::write(home.join("memory/journal/2026-01-02.md"), "- 10:00 [mt-bot-b-00] 開始 JOURNAL-BODY / x / y\n").unwrap();
+        std::fs::write(home.join("inbox/pending/1-a.md"), "# メッセージ from a to b\n\nUNREAD-BODY\n").unwrap();
+        let mut cfg = BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default(), agent: Agent::Agy, agy: AgyOpts::default() };
+        let intro_path = home.join(".run/mt-bot-b-01.intro.md");
+        // resume without `resume_intro`: nothing is built, the unread message stays where it is
+        let c = agy_command(&cfg, &home, Path::new("/app/mt"), Resume::Last, "mt-bot-b-01", "agy");
+        assert!(c.ends_with("agy --continue") && !intro_path.exists(), "{c}");
+        assert!(home.join("inbox/pending/1-a.md").exists());
+        // a new session: the intro file carries the files, the journal and the unread list
+        let c = agy_command(&cfg, &home, Path::new("/app/mt"), Resume::New, "mt-bot-b-01", "agy");
+        assert!(c.contains(" -i '") && c.len() < 900, "{c}");
+        let t = std::fs::read_to_string(&intro_path).unwrap();
+        for w in ["AGENTS-BODY", "ROLE-BODY", "MEMORY-BODY", "JOURNAL-BODY", "起動時のコンテキスト", "セッション mt-bot-b-01"] {
+            assert!(t.contains(w), "{w} missing in {t}");
+        }
+        assert!(t.contains("1-a.md") && !home.join("inbox/pending/1-a.md").exists() && home.join("inbox/delivered/1-a.md").exists());
+        // opt-in: resuming also gets the prompt (with the new session name)
+        cfg.agy.resume_intro = true;
+        let c = agy_command(&cfg, &home, Path::new("/app/mt"), Resume::Id("abc-1"), "mt-bot-b-02", "agy");
+        assert!(c.contains("--conversation 'abc-1' -i '会話を再開しました。") && c.contains("mt-bot-b-02.intro.md"), "{c}");
+        assert!(home.join(".run/mt-bot-b-02.intro.md").exists());
         std::fs::remove_dir_all(&root).unwrap();
     }
 
