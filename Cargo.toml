@@ -12,6 +12,7 @@ ropey = { version = "1.6.1", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_yaml_ng = "0.10.0"
 smol = "2.0.2"
+notify = "6"
 serde_json = { version = "1", features = ["preserve_order"] }
 libc = "0.2"
 ignore = "0.4"

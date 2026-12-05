@@ -1112,6 +1112,7 @@ impl Workspace {
         this.watch_files(window, cx);
         this.watch_session(window, cx);
         this.watch_ipc(window, cx);
+        this.watch_delivery(cx);
         // Shortly after the window is up (the restored/startup layout exists by then).
         cx.spawn_in(window, async move |this, cx| {
             smol::Timer::after(std::time::Duration::from_millis(1200)).await;
@@ -1124,6 +1125,39 @@ impl Workspace {
             me.update(cx, |ws, cx| ws.allow_window_close(window, cx)).unwrap_or(true)
         });
         this
+    }
+
+    /// Outbox delivery (#139): a background thread delivers messages to the mailboxes; for each one whose receiver has
+    /// an open session the line pointing at the file is typed into that pane. A receiver without a session keeps the
+    /// message in `pending/` (its SessionStart hook runs `bot unread`).
+    fn watch_delivery(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = crate::unit::default_root() else { return };
+        let (tx, rx) = smol::channel::unbounded();
+        crate::delivery::spawn_watcher(root, std::env::var_os("HOME").map(PathBuf::from), tx);
+        cx.spawn(async move |this, cx| {
+            while let Ok(n) = rx.recv().await {
+                if this.update(cx, |this, cx| this.on_delivery(n, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn on_delivery(&mut self, n: crate::delivery::Notice, cx: &mut Context<Self>) {
+        self.note_focused_session();
+        let live: Vec<EntityId> = self.all_panes().iter().map(|p| p.id()).collect();
+        let alive = |id| live.contains(&id);
+        let Some((_, id)) = self.bot_panes.peek_latest(&n.to, alive) else { return };
+        let term = self.all_panes().into_iter().find_map(|p| match p {
+            Pane::Term(t) if t.entity_id() == id => Some(t),
+            _ => None,
+        });
+        let Some(t) = term else { return };
+        match crate::delivery::mark_delivered(&n.pending) {
+            Ok(path) => t.read(cx).send_line(&crate::delivery::mention_line(&n.from, &path)),
+            Err(e) => eprintln!("minimal-terminal: cannot hand over {}: {e}", n.pending.display()),
+        }
     }
 
     fn set_notice(&mut self, text: String, cx: &mut Context<Self>) {

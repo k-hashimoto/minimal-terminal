@@ -12,6 +12,7 @@ mod buffer;
 mod claude_skill;
 mod cli;
 mod config;
+mod delivery;
 mod diskwatch;
 mod docs;
 mod editor;
