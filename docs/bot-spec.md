@@ -1,6 +1,6 @@
 # bot 機能 仕様 (実験的・段階1)
 
-Orca の bot を参考に、「設定済みの Claude Code セッションを一発で開く」仕組み。常駐はしない (bot 間メッセージは段階3)。ファイルを正本とし、`run` のたびに新しい `claude` を起動するだけ。
+Orca の bot を参考に、「設定済みの Claude Code セッションを一発で開く」仕組み。常駐はしない。bot 間メッセージ・権限は [bot-units.md](bot-units.md)。ファイルを正本とし、`run` のたびに新しい `claude` を起動するだけ。
 
 ## 置き場
 
@@ -69,7 +69,7 @@ minimal-terminal bot delete <name> [--yes]
 
 アプリの初回起動時に、サンプル bot `mt-pdm` (プロダクトマネージャー: 要件整理・issue 作成・優先度付け。実装は mt-dev に依頼) と `mt-dev` (開発者: 実装・テスト・PR 作成。仕様は mt-pdm に質問) をバックグラウンドで配置する。
 
-- 構成は `bot create` と同じ。`ROLE.md` に役割を日本語で書き、`peers.yaml` で mt-pdm→mt-dev (alias `開発者`, `dev`) / mt-dev→mt-pdm (alias `PM`, `プロダクトマネージャー`, `pdm`) を description 付きで登録済み。すぐ `bot send` で送り合える (`claude` が PATH に必要)。生成する `ROLE.md` (サンプル bot とチームの司令塔・作業) は素の `minimal-terminal bot send` を書かず、「コマンドは起動時の案内文にある `bot send` の絶対パスで実行する」と書く (実バイナリ名は `MinimalTerminal` で PATH にも無いため)。生成済みの `ROLE.md` は書き換えない。
+- 構成は `bot create` と同じ(ユニット: ホーム・送信箱・受信箱・manifest)。`ROLE.md` に役割を日本語で書き、manifest の `links` で互いに送り合える(双方向)。すぐ `bot send` で送り合える (`claude` が PATH に必要)。生成する `ROLE.md` (サンプル bot とチームの司令塔・作業) は素の `minimal-terminal bot send` を書かず、「コマンドは起動時の案内文にある `bot send` の絶対パスで実行する」と書く (実バイナリ名は `MinimalTerminal` で PATH にも無いため)。生成済みの `ROLE.md` は書き換えない。
 - workdir は bot ごとに別々の `~/.minimal-terminal/workdirs/<8 桁の英数字小文字>` (配置時に作成し `bot.yaml` に書く。乱数は標準ライブラリのハッシュキー+時刻+PID+カウンタで生成し、依存は増やさない)。サンプルなので `bot.yaml` の `workdir` や `ROLE.md` は自由に編集してよい。
 - 配置は **1 回きり**: bots ルートに空のマーカー `.samples-seeded` を作る。マーカーがあれば何もしないので、ユーザーが bot を削除しても復活しない。再配置したいときはマーカーを消す。
 - **既存は上書きしない**: 同名のディレクトリがあればその bot は飛ばす (中身も触らない)。他の bot があっても、同名がなければ追加する。
@@ -182,108 +182,9 @@ startup:
           command: minimal-terminal bot run alpha
 ```
 
-## bot 間メッセージ (段階3・実験的)
+## bot 間メッセージ・権限・サンドボックス
 
-bot A に「B にこれをやらせて」と言うと、A の claude が `bot send` を実行し、B の**開いているセッションに Claude Code の `@ファイル` メンションとして届く**。Claude Code 専用で、`claude` が PATH に無ければ無効 (下記)。
-
-### 方式と選定理由
-
-「メンション」の実体を調べた (claude 2.1.x の `--help` と公式 docs)。
-
-| 案 | 内容 | 採否 |
-|---|---|---|
-| **A. ファイルのメールボックス + `@ファイル` メンションを相手ペインへ入力 (採用)** | メッセージ本文を相手の `inbox/` に書き、`@<そのファイル> を読んで対応して` の1行を、アプリが相手の pane の PTY へ入力する。claude は `@path` でファイル内容を会話に取り込む | 既存の「アプリが claude の pane を持つ」構造にそのまま乗る。実行中の対話セッションに届く。追加依存なし |
-| B. Channels (`--channels`、MCP の `claude/channel` で外部イベントを実行中セッションへ push) | bot ごとに MCP サーバを同梱して inbox を監視 | 研究プレビュー。独自チャンネルは開発用フラグと許可プロンプトが要り、claude.ai ログイン/組織設定にも依存。サーバ同梱で重い。将来の置換候補 |
-| C. サブエージェントの `@agent-名` メンション | claude 内のサブエージェント呼び出し | 同一プロセス内の話で、別セッション (別 bot) には届かない。不採用 |
-| D. `claude -p --resume <id>` で相手セッションへ追記 | 非対話実行 | 相手のセッションが対話で開いている最中は競合する。不採用 |
-
-A の限界: 届けられるのはサイドバー (BOTS) から起動した、開いているセッションだけ (アプリはそのペインしか知らない。端末から打った `bot run` のペインは対象外)。相手が実行中のターンの途中なら、入力は claude の入力欄に積まれる。
-
-### ファイル (`~/.minimal-terminal/bots/<name>/`、ルートは `$MINIMAL_TERMINAL_BOTS_DIR`)
-
-送信元 bot の `peers.yaml` (宛先の事前登録。無ければ `bot peers add` が作る。手書きでもよい。**宛先が登録されるまで `send` は送れない**):
-
-```yaml
-peers:
-  - bot: reviewer              # 宛先 bot 名 (必須)
-    alias: [レビュアー, review]  # 「レビュアーにやらせて」の呼び名 (任意。大小文字は区別しない)
-    description: コードレビュー担当   # claude が宛先を選ぶ材料 (任意)
-    session: mt-bot-reviewer-01   # 任意。固定のセッション。省略 = 相手の直近に使った開いているセッション (下記「直近」)
-```
-
-受信側 bot の `inbox/`:
-
-| パス | 内容 |
-|---|---|
-| `inbox/pending/<unix-ms>-<from>.md` | 未配信。同一 ms は `<ms>.<n>-<from>.md`。先頭 `# メッセージ from X to Y` (送信元が bot で、そのセッション名が分かるときは `from X (session mt-bot-X-NN) to Y`)、続けて本文 |
-| `inbox/delivered/<同名>` | 配信済み (相手のペインへ入力できたものをここへ移す。入力した `@` の指す先もこちら) |
-
-宛先は `peers.yaml` に登録したものだけ。名前は bot 名か alias で解決し、不明な宛先は拒否し、エラーに現在の宛先一覧 (bot 名・alias・description。空なら「宛先が未登録」) と登録方法 (`bot peers add <自分> <宛先bot>`) を添える (`bot::unknown_peer_message`)。claude がそれを読んで自分で直せる。`claude` 未導入時の無効メッセージは従来どおり。メッセージは 64KB まで。
-
-### 流れ
-
-1. claude があれば、`peers.yaml` の有無に関わらず導入文 (`--append-system-prompt`) に短い案内を足す: 依頼は `bot send --from <自分> <宛先> '<内容>'`、宛先は事前登録制で未登録なら先に `bot peers add <自分> <宛先bot> [--alias 呼び名]` (「送信先に XXX を追加して」も同じ)、登録は開いたままのセッションでも `send` が送信時に読む、確認は `bot peers <自分>`、起動時点の宛先候補。これで bot が自分でコマンドを実行して宛先を足せる。
-2. 「XXX にやらせて」で claude がそれを実行する。`send` は peers.yaml から宛先 (bot とセッション) を決め、本文を `inbox/pending/` に書き、`delivered/` へ移して、IPC op `send` でアプリへ依頼する。
-3. アプリは宛先 bot の開いているセッション (指定があればその名前、無ければ「直近」) の PTY に `bot <from> からメッセージが届きました: @<file> を読んで、依頼内容に対応してください。返信が必要なら … bot send --from <宛先> <from> '<内容>' …` を入力し、**約 400ms 後に Enter (`\r`) を別書き込みで送る** (制御文字を含む行は IPC で拒否)。本文と `\r` を1回で書くと Claude Code (Ink) が貼り付けと解釈し、`\r` が改行になって送信されないため。IPC の ack は「PTY の入力キューに積んだ」ことまでで、claude が処理した保証ではない。ack が返った後に `send` は送信元を宛先の `peers.yaml` へ自動登録する (未登録のときだけ。既存の alias/session は触らない)。登録に失敗したら警告を出す。
-4. 宛先に開いているセッションが無ければ `pending/` に残し、`bot send` はその旨を表示する。受信側 bot は次のセッション開始時、SessionStart フック (`bot context`) が `# 未読メッセージ` として `@<file>` を一覧するので、そこで拾う。一覧にしたファイルは一覧と同時に `delivered/` へ移し (名前・内容は不変)、一覧にはその移動先のパスを載せる (次の起動で再び出ない。移動に失敗したものは `pending` に残して元のパスで載せる。他のセッションが先に移した分は無視)。
-
-**「直近」の定義**: 宛先 bot の開いているセッションのうち、**最後にフォーカスした (そのタブ/ペインがアクティブになった)** もの。サイドバーでの起動・選択に加え、タブを直接クリックして切り替えた操作でも並びが更新される (`bot::PaneTracker::touch`。`Workspace::note_focused_session` が描画ごと・`send` の直前に現在のアクティブペインで呼ぶ)。`send` による配信自体は、`session:` 指定の有無に関わらず並びを変えない (続けて送った依頼は同じ「直近」に集まり、固定セッションへの送信が他の bot からの送信先を動かすこともない。`PaneTracker::find` は並びを変えず、`activate` はサイドバーでの選択だけが使う)。複数セッションが開いていても警告や指定の促しはしない (固定したいときは `peers.yaml` の `session`)。端末から打った `bot run` のペインは追跡されず宛先になれない。配信後、`bot send` は `sent to <bot> session <セッション名> (<file>)` と配信先のセッション名を表示する (IPC の応答 `session` フィールド)。
-
-返信は受信側が同じ仕組みで `bot send` するだけ。受信行に返信コマンド (と未登録時の `bot peers add`) が添えてあり、送信元は上記のとおり自動登録されるので、そのまま返信できる。送信元の `inbox/` は返信が来るまで作られない (`write_message` が初回書き込み時に作る) ので、無くて正常。
-
-
-### peers.yaml の書き込み (#118)
-
-`peers.yaml` は同じディレクトリの一時ファイル (`.peers.yaml.tmp-<pid>`) に書いてから `rename` で置き換える (読み手は古い内容か新しい内容のどちらかを見る)。読み込み→書き込み全体の排他 (ロック) は入れていない: 複数の bot が同時に同じ peers.yaml を更新する機会はまれで、取りこぼしても次の `send` (`ensure_reply_peer`) か `bot peers add` で復元でき、ロック用の置き場もサンドボックスの書き込み許可に無いため。bot のサンドボックスは `peers.yaml` そのものだけ書き込みを許可し、ディレクトリには許可しない。一時ファイルを作れないときは従来どおり直接書き込む。
-
-### 複数セッション運用 (#117)
-
-- **送信元セッション名**: bot の `claude` は環境変数 `MINIMAL_TERMINAL_BOT_SESSION` (= `--name` のセッション名) 付きで起動し、`bot send` がそれをヘッダ (`from X (session …)`) と受信行 (`bot X (セッション …) から…`) に入れる。値がその bot のもの (`mt-bot-<from>-` で始まる) でないとき・取れないとき・通常ペインからの送信は従来どおり bot 名だけ。
-- **返信は bot 名単位**: 返信先として伝わるのは bot 名だけで、受信側の「直近にフォーカスしたセッション」に入る。依頼元セッションに戻る保証はない (そのセッションが直近でなければ別セッションに届く)。
-- **依頼本文に書くこと**: 複数セッション運用では、依頼本文にタスク ID と依頼元 (自分のセッション名) を書き、返信にも同じ ID を書いてもらう。受け手は返信の宛先セッションを見分けられない前提で書く。
-- **セッションの使い分け**: `peers.yaml` の `session:` で宛先を 1 宛先 1 セッションに固定できる (固定したセッションが閉じていると送れない)。複数セッションへ振り分けたいときは、宛先を別の alias にして登録することはできない (1 bot = 1 エントリ) ので、依頼ごとに「直近」にしたいセッションをフォーカスしてから送る。
-- **`send` は並びを変えない**: 以前の実装は `session:` 指定の send だけ宛先を「直近」に押し上げていた (docs と食い違い)。docs 側に合わせて実装を直した (理由: 固定セッションへの 1 通が、他の bot からの無指定の送信先を黙って動かすのは意図しない副作用で、「続けて送った依頼が同じ宛先に集まる」性質とも合わないため)。
-
-### コマンド
-
-```
-minimal-terminal bot send --from NAME <to> <message...>   # message が `-` なら標準入力
-minimal-terminal bot peers <name>                          # peers.yaml の一覧
-minimal-terminal bot peers add <from> <to> [--alias A]... [--description D] [--session S]
-minimal-terminal bot peers remove <from> <to>
-```
-
-`peers add`:
-- 検証: 送信元・宛先とも作成済みの bot であること、宛先が自分自身でないこと、名前規則 (create と同じ)、`--session` は宛先 bot のセッション名 (`mt-bot-<to>-…`)、alias が他の宛先の名前/alias と衝突しないこと。不正ならエラーで何も書かない。
-- `peers.yaml` が無ければ作成する。
-- **同じ宛先がすでにある場合は重複拒否ではなく更新**: alias は和集合 (大小文字無視で重複排除)、`--description` / `--session` は指定したときだけ置換。
-- コメントの保持: 新しい宛先の追加は末尾へのテキスト追記なので、既存のコメント・体裁・インデントは保たれる。**更新・`remove`・`peers: []` など単純なブロックリストでない形からの追加はファイル全体を書き直すため、コメントは失われる** (内容は保たれる)。
-- `claude` が無いときは `send` と同じく無効 (エラー)。`remove` も同様。
-
-### 通常ペインの Claude Code から送る・返信を受け取る (#112, #111)
-
-bot ではない通常ペインの Claude Code には `bot send` の案内が入らない (導入文は `bot run` 起動のセッションにしか入らない)。そこで案内をスキル `minimal-terminal-bot-send` (`skills/minimal-terminal-bot-send/`) として配る。
-
-- **配布**: `minimal-terminal-config` と同じ機構 (`claude_skill.rs`、`ai.claude_skill.install` の ask / always / never)。スキルごとに印・回答・スヌーズを別の状態ファイルで持つ (`~/.config/minimal-terminal/state/claude-skill-minimal-terminal-bot-send.json`。config 側は従来の `claude-skill.json` のまま)。ユーザーが消したスキルは復活しない。`ask` では起動時にスキルごとにインストーラのタブが出る。CLI: `minimal-terminal config skill install|uninstall|path|status|decline --skill minimal-terminal-bot-send`。「Manage Built-in Skills」(`builtin_skills.rs`) の対象外 (build.rs が除外)。
-- **description**: 「bot にメッセージを送る・依頼する」時に限定。本文は呼ばれたときだけ読まれる。
-- **送り元**: 通常ペイン自身 (`pane-<id>`、`<id>` = `$MINIMAL_TERMINAL_PANE`)。`bot send` は `--from` を省略するとこれを使う (#111)。疑似 bot `pane` (#112 の初期案) は不要になった。ペインは bot ではないので `peers.yaml` を持たず、宛先は `bot list` の bot 名そのもの (別名は不可)。送信時に `ensure_reply_peer` / `add_peer` は呼ばず、ペイン ID を `peers.yaml` へ永続化しない。別ペインの ID を `--from` に指定するとエラー。bot 名 `pane-<数字>` は予約され、`bot create` で作れない。
-- **返信**: 宛先 bot が受け取る案内行には `bot send --from <bot> pane-<id> '<内容>'` が入る。返信は `<bots ルート>/.panes/pane-<id>/inbox/{pending,delivered}/` に書かれ (bot ではないので `bot.yaml` 無し、`bot list` に出ない)、`@<ファイル>` を読ませる 1 行 (`bot::reply_line`) が IPC `send` (`bot` 無しで `pane` 指定 = そのターミナルペインの PTY へ 1 行入力) でそのペインへ入力される。
-  - **返信できる条件**: そのペインが当該 bot に送った記録 (bot の `inbox/{delivered,pending}/*-pane-<id>.md`) があること。無ければエラー (bot 起点で依頼のないペインへ送ることは範囲外)。
-  - **ペインが閉じている**場合: 入力に失敗するが、返信は `pending` に残り、`bot send` は成功扱い (`not delivered ... queued`、終了コード 0)。
-  - **ID の再利用**: ペイン ID は世代つきの値でアプリの実行中は再利用されないが、アプリ再起動後に同じ値が現れうる。このとき古い記録があれば、新しいペインへ返信が入りうる (未対策。ペインは再起動で復元されない前提で許容)。
-  - **claude を動かしていない通常シェル**でも入力する (判別しない)。シェルには `@...` の行がそのまま入力される。
-- 宛先 bot のセッションが開いていないときは、bot 間送信と同じく `pending` に残る。
-- **コマンドの場所**: 通常ペインの PATH 先頭にはアプリ実行ファイルのディレクトリが入るが、`.app` の実行ファイル名は `MinimalTerminal` で、`minimal-terminal` では見つからなかった (実機で確認)。`scripts/bundle.sh` が `Contents/MacOS/minimal-terminal` → `MinimalTerminal` のシンボリックリンクを足す (再 bundle 後に有効)。スキルは、PATH に無いときの探し先として `MinimalTerminal` の絶対パスも案内する。`$MINIMAL_TERMINAL_BIN` は設定ウィザード用ペインにしか入らないので使わない。
-
-### claude が無いとき
-
-`claude` が PATH に実行可能として無い場合、機能全体を無効にする: `bot send` / `bot peers add|remove` は「無効 (Claude Code 未インストール)」で失敗、導入文に案内を足さず、SessionStart の未読一覧も出さない。`bot peers` は無効である旨を表示する。UI は CLI のみで GUI に新しい要素は無いため、無効時に隠す対象も無い (BOTS 一覧はこれまでどおり)。
-
-### 未確認・制約
-
-- GUI を起動しての実機確認 (相手ペインへの入力と `@` メンションの補完メニューが Enter と干渉しないか) は未実施。ユニットテストはファイル形式・解決・IPC 検証までで、PTY への入力は未検証。
-- 相手の claude が権限確認などで入力待ちの間は、入力した行が別の入力として解釈されうる。
-- Channels (案 B) が安定すれば、PTY への入力をやめて置き換えられる (inbox の形式はそのまま使える)。
+[bot-units.md](bot-units.md) に移した(ユニット・送信箱/受信箱の配送・ペインとのやりとり・プロファイル・認証情報の保護・サンドボックスの設定)。旧仕様の `inbox/`・`peers.yaml`・IPC の `send` は廃止した。
 
 ## チーム (司令塔 bot + 作業 bot の組)
 
@@ -321,7 +222,7 @@ minimal-terminal team delete <name> [--yes]
 
 - **上の「サンドボックス (#15)」は Claude Code 固有**: `claude` の `--settings` の `sandbox` キーで、**claude が実行する Bash ツールのコマンド**を包むもの。minimal-terminal が bot プロセス自体を包んでいるわけではない。agy にはこの仕組みが掛からない。
 - **既定は何も足さない**: agy bot はペインのシェルから `agy` を直接起動する。minimal-terminal のサンドボックスは掛からず、`~/.gemini` への書き込みやローカルの listen (言語サーバ) は通常ペインの agy と同じに動く。起動に必要な許可を足す必要はなく、`~/.gemini` 向けの `extra_write_paths` 相当も作らない。代わりに、**claude bot にある書き込み制限 (他 bot の memory / peers.yaml を壊さない等) は agy bot には無い**。
-- **制限したい場合は agy 自身の `--sandbox`**: bot.yaml の agy 設定で `sandbox: true` のとき `agy --sandbox` を付けて起動する (#123 で実装)。`--sandbox` 付きでも `bot send` (アプリの IPC ソケットへの接続、他 bot の `inbox/` への書き込み) が通るかは実機確認が必要 (確認手順は #123)。確認が済むまでは「動く」と書かない。
+- **制限したい場合は agy 自身の `--sandbox`**: bot.yaml の agy 設定で `sandbox: true` のとき `agy --sandbox` を付けて起動する (#123 で実装)。`--sandbox` 付きでも `bot send` (自分の送信箱 `outbox/<自分>/` への書き込み) が通るかは実機確認が必要。確認が済むまでは「動く」と書かない。
 - **確認で分かった落とし穴**: claude bot のサンドボックス内 (Bash ツール) から `agy` を起動すると、`~/.gemini/antigravity-cli/{log,crashes}/` への書き込みと `127.0.0.1` の bind が拒否されて起動できない (#121)。agy を bot のシェルから試すときは、サンドボックスの外 (通常ペイン) で行う。
 - **認証情報 (OAuth トークン等、`~/.gemini` 配下) の扱い**: minimal-terminal は agy の認証ファイルを**読まない・コピーしない・ログや通知に出さない**。agy bot は agy 自身の動作として `~/.gemini` を使えるので、agy が実行するコマンドがそれに触れうる点は、claude bot が `~/.claude` を書き込み許可にしているのと同じ性質で避けられない。許可を `antigravity-cli/` 配下に絞る設計は、agy を包む仕組みが無いため対象外。
 
@@ -333,13 +234,13 @@ minimal-terminal team delete <name> [--yes]
 - **文脈の役割分担 (#124)**: agy には `--append-system-prompt` も SessionStart フックも無い。
   - **`<home>/AGENTS.md`** (bot の home。`bot create` が生成): 環境の説明 (ROLE.md の扱い・記憶は home に絶対パスで書く・秘密を書かない) だけで、claude / agy 共通。記録ルールは書かない (古い bot の AGENTS.md にある古いルールより導入文が優先、と書いてある)。agy が自動で読む `AGENTS.md` は **cwd (workdir) のもの**で、bot の home のものではない。workdir の `AGENTS.md` は持ち主のプロジェクト用で、minimal-terminal は書き込まない。
   - **intro ファイル** (毎回の起動で再生成): セッション名・記録ルール (journal の例にセッション名入り)・`bot send` の案内・agy 向けの一文に加え、**claude の SessionStart フックが注入するものと同じ内容を末尾に埋め込む** (`bot::agy_context`: home の AGENTS.md・ROLE.md・MEMORY.md・直近の journal・未読メッセージ。`bot context` の全 part と同じ出力)。agy は 1 つのファイルを読めば claude の bot と同じ文脈になり、個別に読みに行かせない。起動時点のスナップショットなので、記録前には読み直すよう導入文が指示する。
-  - 未読メッセージは埋め込みと同時に `inbox/delivered/` へ移す (claude のフックと同じ。agy がファイルを読めなかった場合も、メッセージは delivered に残る)。
+  - 未読メッセージは埋め込みと同時に `mailbox/<自分>/delivered/` へ移す (`bot unread` と同じ。agy がファイルを読めなかった場合も、メッセージは delivered に残る)。
 - **再開**: `--continue` → `agy --continue`、`--resume ID` → `agy --conversation ID`。会話は cwd (workdir) 単位。既定では初回プロンプトを付けないので、再開した会話は元のセッション名で journal を書き続ける一方、`bot send` のヘッダ (`MINIMAL_TERMINAL_BOT_SESSION`) は新しいセッション名になる。`agy.resume_intro: true` で再開時にも `-i` で導入文を渡し直す (新しいセッション名と最新の文脈を伝える)。**`--continue`/`--conversation` と `-i` の併用が agy で動くかは未確認**のため既定は false (確認手順は #124)。
 - **権限**: `claude.permission_mode` を `--mode` に対応づける (`acceptEdits`/`accept-edits` → `accept-edits`, `auto`, `plan`)。対応しない値 (`bypassPermissions` 等。`default` は警告なしで何も付けない) は警告 (CLI は stderr、アプリは通知) を出して agy の既定で起動する。
-- **サンドボックス**: `agy.sandbox: true` で `agy --sandbox` を付ける (既定 false)。上の方針のとおり minimal-terminal のサンドボックスは agy には掛からない。**`--sandbox` 付きで `bot send` (IPC・他 bot の inbox 書き込み) が通るかは持ち主の実機確認待ち (#123)**。結果が出るまで「通る」とは書かない。
+- **サンドボックス**: `agy.sandbox: true` で `agy --sandbox` を付ける (既定 false)。上の方針のとおり minimal-terminal のサンドボックスは agy には掛からない (プロファイルの権限ルール・認証情報の保護も agy には効かない)。**`--sandbox` 付きで `bot send` (送信箱への書き込み) が通るかは持ち主の実機確認待ち (#123)**。結果が出るまで「通る」とは書かない。
 - **claude 専用で agy bot には効かないもの**: `claude.model` / `extra_args` / `extra_write_paths`、サンドボックス設定、`--settings` のフック (作業状況の表示、使用量、承認待ち検出)、スキル配布、セッション一覧 (`bot sessions`) / 再開 UI。これらは agy bot では表示が出ない・使えないだけで、壊れはしない。
 - **agy が無いとき**: `bot run` / サイドバー起動は「`agent: agy` だが `agy` が無い」と分かるエラーで止まる (PATH と `~/.local/bin/agy` を見る。`bot::agent_preflight`)。PATH に無く `~/.local/bin/agy` だけにあるときは、起動行にその絶対パスを使う (`bot::agy_program`)。
-- **メッセージ**: 受信 (pane への `@file` 入力) は agy でも動くことを #121 で確認済み (手動起動した agy → bot / bot の返信 → agy)。`bot send` の有効判定は `claude` か `agy` のどちらかがあればよい (`bot::messaging_available`)。
+- **メッセージ**: 受信 (セッションへの `@file` 入力) は agy でも動くことを #121 で確認済み。送信は送信箱へのファイル書き込みだけなので、`bot send` の有効判定は `claude` か `agy` のどちらかがあればよい (`bot::messaging_available`)。
 - **`bot list`**: claude 以外の bot の行の末尾に `[agy]` を足す (claude の行は従来どおり)。
 
 ### agy bot の確認状況 (#124)
@@ -354,13 +255,4 @@ minimal-terminal team delete <name> [--yes]
 | `--continue` / `--conversation` と `-i` の併用 (`agy.resume_intro`) | **未確認** |
 | agy の hooks (`hooks.json`) で SessionStart 相当が使えるか・設置場所 | **未確認** (公式と第三者の記述が食い違う)。使えるなら intro の埋め込みを `bot context` フックへ置き換える余地がある |
 
-## サンドボックス (#15)
-
-`.run/<session>.settings.json` (`bot::settings_json` → `sandbox_json`) に Claude Code の `sandbox` を必ず入れる: `enabled: true`, `failIfUnavailable: true` (使えないとき制限なしで動かさず、コマンドを拒否), `allowUnsandboxedCommands: false`, `autoAllowBashIfSandboxed: true`。
-- `filesystem.allowWrite`: workdir / `<home>/{memory,MEMORY.md,peers.yaml,.run,inbox}` / 起動時に存在する全 bot の `inbox/` と `<bots ルート>/.panes/` (ペインへの返信の置き場。サンドボックスに許可させるため起動時に作る。#111) (`bot send` はアプリ外の CLI なのでサンドボックス内から書く。許可するパスは実在が必要なので、起動時に全 bot の `inbox/` を作る。起動後に作った bot 宛ては次の起動から。書き込みが拒否されたときは `bot send` が原因 (起動後に作られた bot) と対処 (再起動 / `claude.extra_write_paths`) を表示する。#128)
-- `permissions.allow`: `Bash(<exe> bot send --from <自分>:*)` を 1 件入れる (#128)。auto mode の分類器がこの規則を常に優先するかは実機確認待ち (設定だけで解決する保証は無い)。
-- **journal 追記は単独の Bash コマンド** (intro の記録のルール。#129): `gh` や `bot send` と `&&` / `;` で連結すると、危険側の操作に引きずられて追記ごと拒否される。開始行 → 作業 → 完了/中断行を別々のコマンドにする。 / `~/.claude` / `/tmp` 等 / `claude.extra_write_paths` (`~` 展開)。
-- `filesystem.denyWrite`: `<home>/bot.yaml` (実機で allow 外に加え deny も効くことを確認)。`denyRead`: `~/.ssh ~/.aws ~/.gnupg ~/.netrc`。`~/.config/gh` は gh を使う bot が動くよう読み取りを許可している (gh のトークンは bot から読める)。
-- ネットワーク: `network.allowedDomains: ["*"]` で全許可 (実機で `*` が効くことを確認。既定は全拒否)。macOS で `gh` の TLS 検証が失敗するため `enableWeakerNetworkIsolation: true`。
-- IPC: `bot send` はアプリの unix ソケット (`~/.config/minimal-terminal/run`, `$XDG_RUNTIME_DIR/minimal-terminal`) に繋ぐので `network.allowUnixSockets` に入れる (実機で、無いと connect が Operation not permitted になることを確認)。
-- 既知の限界: `.run/` 内 (`.settings.json` など) は bot から書けるが、実行中のセッションの設定は変わらない。`bot.yaml` の `claude.extra_args` に `--dangerously-skip-permissions` 等を入れる/`--settings` を足すのは持ち主の操作。
+サンドボックス(書き込みと認証情報の読み取りの制限)は [bot-units.md](bot-units.md)「サンドボックスと認証情報」。

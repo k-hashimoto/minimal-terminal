@@ -8,12 +8,11 @@ bot は「役割 (ROLE.md) と記憶 (MEMORY.md) を持たせた Claude Code セ
 
 | ファイル | 内容 |
 |---|---|
-| `bot.yaml` | `name`、`workdir` (絶対パス)、任意で `agent:` (`claude` (既定) / `agy`)、`claude:` (`model` / `permission_mode` / `extra_args` / `extra_write_paths`)、`agy:` (`sandbox`) |
+| `bot.yaml` | `name`、`workdir` (絶対パス)、`fs`(置き場)、`profiles`、`grants`、`links`、任意で `agent:` (`claude` (既定) / `agy`)、`claude:` (`model` / `permission_mode` / `extra_args` / `extra_write_paths`)、`agy:` (`sandbox`) |
 | `ROLE.md` | 役割。自分で書く (作成後にエディタで開く) |
 | `MEMORY.md` | 長期記憶。「持ち主の指示」(bot は勝手に変えない) と「学んだこと」(bot が書く) |
 | `AGENTS.md` | 環境の説明。作成時に生成 |
 | `memory/` `memory/journal/` | 詳細メモ / 日ごとの作業記録 |
-| `peers.yaml` | メッセージを送れる相手の bot (任意) |
 
 名前は英数字・`-`・`_` のみ (先頭は `-` 不可、64 文字まで)。
 
@@ -27,11 +26,12 @@ bot は「役割 (ROLE.md) と記憶 (MEMORY.md) を持たせた Claude Code セ
 | `bot run <name> [--continue \| --resume ID]` | workdir で新しいペインを開き、bot の文脈つきで `claude` を起動する。`--resume ID` は `sessions` に出る過去セッションを再開 |
 | `bot list` | bot と workdir、`ROLE.md` の 1 行目 |
 | `bot sessions <name>` | その bot の過去の Claude セッション (id・経過時間・要約)。新しい順 |
-| `bot copy <name> <new-name> [--workdir DIR] [--with-peers] [--no-owner-notes] [--yes]` | bot をコピーして別名の bot を作る。`bot.yaml` と `ROLE.md` (先頭に「<元> のコピー」の 1 行) を引き継ぎ、`AGENTS.md` と `MEMORY.md` は新しい名前で作り直す (「持ち主の指示」は元から取り込む。`--no-owner-notes` で外す)。inbox・`.run`・journal・過去の記録は引き継がない。workdir は新規に割り当て、`--workdir` で既存ディレクトリを指定できる (他の bot と共有になるときは確認)。`--with-peers` で `peers.yaml` も引き継ぎ、元を peer に加える。サイドバーの bot 行にホバーで出る `⧉` でも同じコピーができる (workdir は新規、peers なし) |
+| `bot copy <name> <new-name> [--workdir DIR] [--with-peers] [--no-owner-notes] [--yes]` | bot をコピーして別名の bot を作る。`bot.yaml` と `ROLE.md` (先頭に「<元> のコピー」の 1 行) を引き継ぎ、`AGENTS.md` と `MEMORY.md` は新しい名前で作り直す (「持ち主の指示」は元から取り込む。`--no-owner-notes` で外す)。inbox・`.run`・journal・過去の記録は引き継がない。workdir は新規に割り当て、`--workdir` で既存ディレクトリを指定できる (他の bot と共有になるときは確認)。サイドバーの bot 行にホバーで出る `⧉` でも同じコピーができる (workdir は新規) |
 | `bot cleanup <name> [--dry-run] [--older-than 30d] [--clear-learned] [--permanent] [--yes]` | bot に溜まったものを片付ける。その bot の古いセッション、workdir 直下の成果物・一時ファイル、`memory/journal/` と `memory/*.md` を、`--older-than` (既定 30 日) より古いものだけ一覧表示し、番号で選んで確認してから**ゴミ箱へ移す** (`--permanent` で完全削除)。`--dry-run` は一覧のみで何も変えない。起動中のセッション、git リポジトリ (workdir 自体が git のときは workdir 全体)、`MEMORY.md` の「持ち主の指示」、`bot.yaml` / `ROLE.md` / `peers.yaml` / `inbox/` は対象外。`--clear-learned` で「学んだこと」を空にする項目も出す |
 | `bot delete <name> [--yes]` | bot のホームをゴミ箱へ移す (確認あり)。workdir には触れない |
-| `bot send --from NAME <to> <message...>` | `NAME` の `peers.yaml` にある相手の開いているセッションへメッセージを送る (`-` で標準入力) |
-| `bot peers add FROM TO [--alias A]... [--description D]` / `peers remove FROM TO` / `peers <name>` | 送信先の登録・削除・一覧 |
+| `bot send --from NAME <to> <message...>` | 送信箱に書き、アプリが `NAME` の `links` を確かめて相手の受信箱へ配送する (`-` で標準入力)。結果(配送・拒否の理由)を表示する。`--from` なしでペインから送ると、持ち主の指示として任意の bot に送れる |
+| `bot inbox [--all]` | bot からペインへの返信のうち、まだペインに入力されていないものを受け取る |
+| `bot create/rename/delete`・`bot doctor [--write]`・`bot profiles [init]`・`bot settings` | ユニットの作成・改名・削除(持ち主だけ)、manifest・権限の検査と実効権限の生成、標準プロファイルの作成、セッションの設定の確認。詳しくは [bot-units.md](../bot-units.md) |
 | `bot migrate` | 旧 `/tmp/minimal-terminal/bots/` 配下の workdir を `~/.minimal-terminal/workdirs/` へ移す |
 
 ### Antigravity CLI (`agy`) で動かす
@@ -55,12 +55,11 @@ agy:
 
 ### 通常のペインの Claude Code から bot に送る
 
-bot ではない普通のペインで動かしている Claude Code からも、スキル `minimal-terminal-bot-send` を入れておけば「mt-dev にこれをやらせて」と頼むだけで bot にメッセージを送れます (送信専用。返信はそのペインには戻りません)。
+bot ではない普通のペインで動かしている Claude Code からも、スキル `minimal-terminal-bot-send` を入れておけば「mt-dev にこれをやらせて」と頼むだけで bot にメッセージを送れます。ペインは持ち主の代理なので、**どの bot にも送れ**(登録は要りません)、bot の返信は**同じペインに入力されます**。
 
 - 入れ方は `minimal-terminal-config` と同じです。`ai.claude_skill.install` が `ask` (既定) なら起動時にインストーラのタブで 1 回聞かれ、`always` なら黙って入り、`never` なら入りません。後から入れるには `minimal-terminal config skill install --skill minimal-terminal-bot-send`、外すには `uninstall`。自分で消したスキルは勝手には戻りません。
-- 送り元は `pane` という名前の bot です。初めて使うとき、スキルが確認の上で `bot create pane` を実行し、宛先は `bot peers add pane <宛先>` で登録します (どちらも手でやっても同じです)。
-- 宛先の bot は、サイドバーの BOTS から起動して開いておく必要があります。
-- 返信は `pane` bot のセッション側に届きます (ペインには戻りません)。
+- bot が返信できるのは、そのペインが先に送った bot だけです。ペインを閉じていた場合、返信は保留され、`minimal-terminal bot inbox --all` で受け取れます。
+- 宛先の bot は、サイドバーの BOTS から起動して開いておくと、届いた時点でセッションに知らされます。開いていなければ、次に開いたときに読まれます。
 
 `bot context` と `bot state` は `bot run` が claude の hook から呼ぶ内部用です。
 
@@ -105,19 +104,15 @@ bot ではない普通のペインで動かしている Claude Code からも、
 
 ## サンプル bot
 
-初回起動時に `mt-pdm` (プロダクトマネージャー役) と `mt-dev` (開発者役) が 1 回だけ配置されます。互いの `peers.yaml` が設定済みで、すぐ `bot send` で送り合えます。削除しても復活しません (配置済みマーカー `~/.minimal-terminal/bots/.samples-seeded`。消すと再配置)。同名の既存 bot は上書きされません。
+初回起動時に `mt-pdm` (プロダクトマネージャー役) と `mt-dev` (開発者役) が 1 回だけ配置されます。互いに `links` が設定済みで、すぐ `bot send` で送り合えます。削除しても復活しません (配置済みマーカー `~/.minimal-terminal/bots/.samples-seeded`。消すと再配置)。同名の既存 bot は上書きされません。
 
-## 書き込みの制限 (サンドボックス)
+## 権限・認証情報・サンドボックス
 
-bot の Bash は OS サンドボックスの中で動き、書き込めるのは次だけです (読み取り・ネットワークは制限しません。`~/.ssh` `~/.aws` `~/.gnupg` `~/.netrc` は読めません。gh が動くよう `~/.config/gh` は読めるため、gh のトークンは bot から読めます)。
+bot の Bash は OS サンドボックスの中で動きます。書き込めるのは、自分の workdir と記憶、送信箱、持ち主が `grants` やプロファイルで与えた場所だけです。`bot.yaml` と他の bot のホーム・受信箱は書き換えられません。
 
-- `workdir`、bot home の `memory/` `MEMORY.md` `peers.yaml` `.run/` `inbox/`、各 bot の `inbox/` (`bot send` 用。起動時にある bot のみ)、`~/.claude`、一時ディレクトリ
-- `bot.yaml` は書き換えられません (`workdir` の書き換えで制限を外されないため)
-- 足したいパスは `bot.yaml` の `claude.extra_write_paths` に書きます (`~` 可。次の起動から有効)
+- **認証情報**: bot の既定のプロファイル(`base` `git-read` `gh-read`)では、`~/.ssh` `~/.aws` `~/.gnupg` `~/.netrc` `~/.config/gh` に加えて**キーチェーン(`~/Library/Keychains`)も読めません**。このため、`gh` の認証や https の `git push` はできません。`gh-write` / `git-write` を付けた bot だけが、`gh` の書き込みや https の push に必要な認証情報を読めます。キーチェーンは分けられないので、`git-write` の bot もキーチェーン内の `gh` のトークンを取れます。付ける bot は必要なものに絞ってください。
+- **止めるコマンド**: どのプロファイルでも `git push --force` `git reset --hard` `gh pr merge` などの破壊的な操作は拒否されます(ただしコマンドのルールだけでは完全な境界にならないため、重要なものはファイルの権限で守っています)。
+- **権限が足りないとき**: bot は自分で権限を足さず、`owner`(あなた)に依頼します。依頼を受けたら、`bot.yaml` の `grants` / `profiles` / `links` を足し、`bot doctor --write` で反映します。実行中のセッションのサンドボックスと権限は、再起動するまで古いままです(`links` はすぐ効きます)。
+- 持ち主の許可なしに、bot は `bot create` / `rename` / `delete` を実行できません。
 
-```yaml
-claude:
-  extra_write_paths: [~/work/shared]
-```
-
-サンドボックスが使えない環境では、コマンドは実行されず拒否されます (`failIfUnavailable`)。
+仕様の全体は [bot-units.md](../bot-units.md) を参照してください。
