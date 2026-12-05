@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use crate::bot;
 use crate::delivery;
 use crate::profiles;
+use crate::shared;
 use crate::unit;
 use crate::unit_ops;
 use crate::unit_settings;
@@ -55,6 +56,15 @@ commands:
                                   seen, moved to delivered/. --all: every one, answers to earlier panes included
   profiles [init] [--root DIR]    list the standard profiles (base, git-read, git-write, gh-read, gh-write) and whether their files
                                   exist; init writes the missing ones (never overwrites)
+  system init [--root DIR]        make the system unit (system/bot.yaml with the shared places locks, tasks, conversations); never overwrites
+  lock acquire|renew|release|status RESOURCE [--as BOT] [--ttl SECS] [--token T] [--root DIR]
+                                  advisory locks in locks/ (needs a `lock` grant on `locks`). acquire prints the token (exit 1 if
+                                  held: who and until when); an expired lock is taken over by exactly one caller
+  task add TITLE [BODY...] | list [--state S] | move ID todo|doing|done  [--as BOT] [--root DIR]
+                                  tasks in tasks/<state>/<id>.md; moving into doing assigns it to --as; exactly one of several
+                                  concurrent claims wins (needs `create` / `write` / `read` grants on `tasks`)
+  conversation append NAME TEXT... | show NAME [--tail N]  [--as BOT] [--root DIR]
+                                  an append-only file in conversations/ (needs `append` / `read` grants on `conversations`)
   settings --bot NAME [--session S] [--root DIR]
                                   print the claude --settings JSON generated for NAME from the manifests (sandbox, permission
                                   rules, hooks); refuses if the manifests have errors that concern NAME
@@ -84,6 +94,10 @@ pub fn run(args: &[String]) -> i32 {
         Some("unread") => return unread_cmd(&args[1..]),
         Some("inbox") => return inbox_cmd(&args[1..]),
         Some("profiles") => return profiles_cmd(&args[1..]),
+        Some("system") => return shared_cmd("system", &args[1..]),
+        Some("lock") => return shared_cmd("lock", &args[1..]),
+        Some("task") => return shared_cmd("task", &args[1..]),
+        Some("conversation") => return shared_cmd("conversation", &args[1..]),
         Some("settings") => return settings_cmd(&args[1..]),
         Some("create") => return finish("create", create_cmd(&args[1..])),
         Some("rename") => return finish("rename", rename_cmd(&args[1..])),
@@ -779,6 +793,109 @@ fn profiles_cmd(args: &[String]) -> i32 {
         println!("{n}\t{state}{default}");
     }
     0
+}
+
+/// `bot system init | lock | task | conversation ...`: the system unit's shared places (#145). `--as BOT` names the bot
+/// acting (checked against its grants); without it the caller is the owner, which a bot session may not be.
+fn shared_cmd(group: &str, args: &[String]) -> i32 {
+    match shared_run(group, args) {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("minimal-terminal bot {group}: {e}");
+            2
+        }
+    }
+}
+
+fn shared_run(group: &str, args: &[String]) -> Result<i32, String> {
+    use crate::unit::Verb;
+    let (mut pos, mut root, mut who, mut ttl, mut token, mut state, mut tail) = (Vec::new(), None, None, shared::DEFAULT_TTL_SECS, None, None, None);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut val = |what: &str| it.next().cloned().ok_or(format!("{what} needs a value"));
+        match a.as_str() {
+            "--root" => root = Some(PathBuf::from(val("--root")?)),
+            "--as" => who = Some(val("--as")?),
+            "--ttl" => ttl = val("--ttl")?.parse().map_err(|_| "--ttl: seconds as a number".to_string())?,
+            "--token" => token = Some(val("--token")?),
+            "--state" => state = Some(val("--state")?),
+            "--tail" => tail = Some(val("--tail")?.parse::<usize>().map_err(|_| "--tail: a number".to_string())?),
+            s if s.starts_with("--") => return Err(format!("unknown option `{s}`")),
+            _ => pos.push(a.clone()),
+        }
+    }
+    let root = unit_root(root)?;
+    let who = match who {
+        Some(w) => w,
+        None if std::env::var_os(bot::ENV_BOT_SESSION).is_some() => return Err("--as BOT is needed inside a bot session".into()),
+        None => unit::OWNER.to_string(),
+    };
+    let home = user_home();
+    let need = |place: &str, verb: Verb| shared::authorize(&root, home.as_deref(), &who, place, verb);
+    let now = delivery::now_ms();
+    let sub = pos.first().map(String::as_str).unwrap_or("");
+    let arg = |i: usize, what: &str| pos.get(i).cloned().ok_or(format!("{what} is missing"));
+    match (group, sub) {
+        ("system", "init") => {
+            let wrote = shared::ensure_system(&root)?;
+            println!("{}", if wrote { "wrote system/bot.yaml and made the shared places" } else { "system/bot.yaml exists; shared places checked" });
+        }
+        ("lock", "acquire") => {
+            need(shared::LOCKS, Verb::Lock)?;
+            match shared::lock_acquire(&root, &arg(1, "RESOURCE")?, &who, u128::from(ttl) * 1000, now)? {
+                shared::Acquire::Got(l) => println!("acquired {} (generation {}) until {}\ntoken: {}", l.resource, l.generation, delivery::iso8601(l.expires_ms), l.token),
+                shared::Acquire::Held(l) => {
+                    eprintln!("held by {} until {}", l.owner, delivery::iso8601(l.expires_ms));
+                    return Ok(1);
+                }
+            }
+        }
+        ("lock", "renew") => {
+            need(shared::LOCKS, Verb::Lock)?;
+            let l = shared::lock_renew(&root, &arg(1, "RESOURCE")?, token.as_deref().ok_or("--token is needed")?, u128::from(ttl) * 1000, now)?;
+            println!("renewed {} until {}", l.resource, delivery::iso8601(l.expires_ms));
+        }
+        ("lock", "release") => {
+            need(shared::LOCKS, Verb::Lock)?;
+            shared::lock_release(&root, &arg(1, "RESOURCE")?, token.as_deref().ok_or("--token is needed")?)?;
+            println!("released");
+        }
+        ("lock", "status") => {
+            need(shared::LOCKS, Verb::Read)?;
+            match shared::lock_status(&root, &arg(1, "RESOURCE")?)? {
+                Some(l) if l.live(now) => println!("held by {} until {} (generation {})", l.owner, delivery::iso8601(l.expires_ms), l.generation),
+                Some(l) => println!("free (last held by {}, generation {})", l.owner, l.generation),
+                None => println!("free"),
+            }
+        }
+        ("task", "add") => {
+            need(shared::TASKS, Verb::Create)?;
+            let id = shared::task_add(&root, &who, &arg(1, "TITLE")?, &pos[2..].join(" "), now)?;
+            println!("{id}");
+        }
+        ("task", "list") => {
+            need(shared::TASKS, Verb::Read)?;
+            for t in shared::task_list(&root, state.as_deref()) {
+                println!("{}\t{}\t{}\t{}", t.id, t.state, if t.assignee.is_empty() { "-" } else { &t.assignee }, t.title);
+            }
+        }
+        ("task", "move") => {
+            need(shared::TASKS, Verb::Write)?;
+            let t = shared::task_move(&root, &arg(1, "ID")?, &arg(2, "STATE")?, &who)?;
+            println!("{} is now {}{}", t.id, t.state, if t.assignee.is_empty() { String::new() } else { format!(" ({})", t.assignee) });
+        }
+        ("conversation", "append") => {
+            need(shared::CONVERSATIONS, Verb::Append)?;
+            shared::conversation_append(&root, &arg(1, "NAME")?, &who, &pos[2..].join(" "), now)?;
+            println!("appended");
+        }
+        ("conversation", "show") => {
+            need(shared::CONVERSATIONS, Verb::Read)?;
+            print!("{}", shared::conversation_read(&root, &arg(1, "NAME")?, tail)?);
+        }
+        _ => return Err(format!("usage: bot {group} <subcommand> (see `minimal-terminal bot`)")),
+    }
+    Ok(0)
 }
 
 /// `bot settings --bot NAME [--session S] [--root DIR]`: the generated `--settings` JSON (#140).

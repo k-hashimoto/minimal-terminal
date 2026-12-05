@@ -13,6 +13,7 @@ use serde_yaml_ng::{Mapping, Value};
 
 use crate::bot;
 use crate::profiles;
+use crate::shared;
 use crate::unit::{self, Grant, Manifest};
 
 pub const AGENT_KINDS: [&str; 2] = ["claude", "agy"];
@@ -282,6 +283,14 @@ pub fn create(root: &Path, user_home: Option<&Path>, o: &CreateOpts) -> Result<C
         let name = o.name.as_str();
         for d in ["bots", "outbox", "mailbox"] {
             std::fs::create_dir_all(root.join(d)).map_err(|e| format!("cannot create {}: {e}", root.join(d).display()))?;
+        }
+        // The system unit (shared places) exists from the first bot on.
+        if !root.join("system/bot.yaml").exists() {
+            tx.mkdir_p(&root.join("system"))?;
+            tx.write(&root.join("system/bot.yaml"), shared::SYSTEM_YAML)?;
+        }
+        for d in ["locks", "conversations", "tasks/todo", "tasks/doing", "tasks/done"] {
+            tx.mkdir_p(&root.join(d))?;
         }
         // The standard profiles a new bot refers to must exist (existing files are never touched).
         tx.mkdir_p(&root.join("system/profiles"))?;
