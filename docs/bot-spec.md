@@ -315,6 +315,16 @@ minimal-terminal team delete <name> [--yes]
 
 常駐。startup から bot を単独ペイン (シェルを挟まない) で起動したくなった場合は、startup に bot 専用の指定 (例 `bot: <name>`) を足す必要がある。
 
+## agy (Antigravity CLI) bot とサンドボックスの方針 (#122, 親 #82)
+
+> `agent: agy` による bot の起動切替は未実装 (#123)。ここは方針の記録で、実装は #123 に含める。
+
+- **上の「サンドボックス (#15)」は Claude Code 固有**: `claude` の `--settings` の `sandbox` キーで、**claude が実行する Bash ツールのコマンド**を包むもの。minimal-terminal が bot プロセス自体を包んでいるわけではない。agy にはこの仕組みが掛からない。
+- **既定は何も足さない**: agy bot はペインのシェルから `agy` を直接起動する。minimal-terminal のサンドボックスは掛からず、`~/.gemini` への書き込みやローカルの listen (言語サーバ) は通常ペインの agy と同じに動く。起動に必要な許可を足す必要はなく、`~/.gemini` 向けの `extra_write_paths` 相当も作らない。代わりに、**claude bot にある書き込み制限 (他 bot の memory / peers.yaml を壊さない等) は agy bot には無い**。
+- **制限したい場合は agy 自身の `--sandbox`**: bot.yaml の agy 設定で `sandbox: true` のとき `agy --sandbox` を付けて起動する (#123 で実装)。`--sandbox` 付きでも `bot send` (アプリの IPC ソケットへの接続、他 bot の `inbox/` への書き込み) が通るかは実機確認が必要 (確認手順は #123)。確認が済むまでは「動く」と書かない。
+- **確認で分かった落とし穴**: claude bot のサンドボックス内 (Bash ツール) から `agy` を起動すると、`~/.gemini/antigravity-cli/{log,crashes}/` への書き込みと `127.0.0.1` の bind が拒否されて起動できない (#121)。agy を bot のシェルから試すときは、サンドボックスの外 (通常ペイン) で行う。
+- **認証情報 (OAuth トークン等、`~/.gemini` 配下) の扱い**: minimal-terminal は agy の認証ファイルを**読まない・コピーしない・ログや通知に出さない**。agy bot は agy 自身の動作として `~/.gemini` を使えるので、agy が実行するコマンドがそれに触れうる点は、claude bot が `~/.claude` を書き込み許可にしているのと同じ性質で避けられない。許可を `antigravity-cli/` 配下に絞る設計は、agy を包む仕組みが無いため対象外。
+
 ## サンドボックス (#15)
 
 `.run/<session>.settings.json` (`bot::settings_json` → `sandbox_json`) に Claude Code の `sandbox` を必ず入れる: `enabled: true`, `failIfUnavailable: true` (使えないとき制限なしで動かさず、コマンドを拒否), `allowUnsandboxedCommands: false`, `autoAllowBashIfSandboxed: true`。
