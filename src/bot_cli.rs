@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::bot;
 use crate::delivery;
+use crate::profiles;
 use crate::unit;
 use crate::unit_ops;
 use crate::unit_settings;
@@ -15,10 +16,12 @@ const USAGE: &str = "\
 usage: minimal-terminal bot <command>
 
 commands:
-  create [NAME] [--workdir DIR] [--agent claude|agy] [--model M] [--profile P]... [--link BOT]... [--root DIR] [--no-open]
+  create [NAME] [--workdir DIR] [--agent claude|agy] [--model M] [--profile P]... [--no-profiles] [--link BOT]... [--root DIR] [--no-open]
                                   make a bot unit: home, outbox, mailbox and manifest together (asks for what is not given;
                                   an empty workdir = a new one under the root's workdirs/). --link also adds the new bot to
-                                  the other side's links. Then opens ROLE.md and bot.yaml in the running app. Owner only
+                                  the other side's links; profiles default to base, git-read and gh-read (--profile replaces them,
+                                  --no-profiles gives none; missing standard profile files are written). Then opens ROLE.md and
+                                  bot.yaml in the running app. Owner only
   run <name> [--continue | --resume ID]
                                   open a pane in the bot's workdir and start `claude` with the bot's context
                                   (--resume ID: pick up one of the sessions shown by `sessions`)
@@ -50,6 +53,8 @@ commands:
                                   to it first. `owner` is the human owner (needs `owner` in the bot's links)
   inbox [--all] [--root DIR]      the owner's messages from bots (answers to this pane and notes to the owner) not yet
                                   seen, moved to delivered/. --all: every one, answers to earlier panes included
+  profiles [init] [--root DIR]    list the standard profiles (base, git-read, git-write, gh-read, gh-write) and whether their files
+                                  exist; init writes the missing ones (never overwrites)
   settings --bot NAME [--session S] [--root DIR]
                                   print the claude --settings JSON generated for NAME from the manifests (sandbox, permission
                                   rules, hooks); refuses if the manifests have errors that concern NAME
@@ -78,6 +83,7 @@ pub fn run(args: &[String]) -> i32 {
         Some("send") => return send_cmd(&args[1..]),
         Some("unread") => return unread_cmd(&args[1..]),
         Some("inbox") => return inbox_cmd(&args[1..]),
+        Some("profiles") => return profiles_cmd(&args[1..]),
         Some("settings") => return settings_cmd(&args[1..]),
         Some("create") => return finish("create", create_cmd(&args[1..])),
         Some("rename") => return finish("rename", rename_cmd(&args[1..])),
@@ -151,8 +157,8 @@ fn doctor_cmd(args: &[String]) -> i32 {
         return 2;
     };
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    let (report, wrote) = if write {
-        match unit::regenerate(&root, home.as_deref()) {
+    let (report, wrote, old_text) = if write {
+        match unit::regenerate_reporting(&root, home.as_deref()) {
             Ok(x) => x,
             Err(e) => {
                 eprintln!("minimal-terminal bot doctor: {e}");
@@ -160,7 +166,7 @@ fn doctor_cmd(args: &[String]) -> i32 {
             }
         }
     } else {
-        (unit::check(&root, home.as_deref()), false)
+        (unit::check(&root, home.as_deref()), false, None)
     };
     for d in &report.diags {
         eprintln!("{d}");
@@ -169,6 +175,7 @@ fn doctor_cmd(args: &[String]) -> i32 {
     println!("{}: {bots} bot(s), {} error(s), {} warning(s)", root.display(), report.errors(), report.warnings());
     if wrote {
         println!("wrote {}", unit::effective_path(&root).display());
+        print_changes(&profiles::diff_effective(old_text.as_deref(), &report.effective));
     } else if write {
         println!("not written: fix the errors first (the previous effective-grants.yaml is kept)");
     }
@@ -593,7 +600,8 @@ fn create_cmd(args: &[String]) -> Result<(), String> {
             "--workdir" => workdir = Some(it.next().ok_or("--workdir needs a value")?.clone()),
             "--agent" => opts.agent_kind = it.next().ok_or("--agent needs a value")?.clone(),
             "--model" => opts.model = Some(it.next().ok_or("--model needs a value")?.clone()),
-            "--profile" => opts.profiles.push(it.next().ok_or("--profile needs a value")?.clone()),
+            "--profile" => opts.profiles.get_or_insert_with(Vec::new).push(it.next().ok_or("--profile needs a value")?.clone()),
+            "--no-profiles" => opts.profiles = Some(Vec::new()),
             "--link" => opts.links.push(it.next().ok_or("--link needs a value")?.clone()),
             "--root" => root = Some(PathBuf::from(it.next().ok_or("--root needs a value")?)),
             "--no-open" => open = false,
@@ -708,6 +716,69 @@ fn delete_cmd(args: &[String]) -> Result<(), String> {
         eprintln!("note: .run/effective-grants.yaml was not regenerated (run bot doctor)");
     }
     Ok(())
+}
+
+/// What a new effective list changes, per bot, and which running sessions must be restarted for it (#143).
+fn print_changes(changes: &[profiles::Change]) {
+    if changes.is_empty() {
+        return;
+    }
+    println!("changes since the last list:");
+    for c in changes {
+        println!("  {}{}", c.unit, if c.needs_restart { "  (running sessions keep the old sandbox and rules: restart to apply)" } else { "" });
+        for l in &c.lines {
+            println!("    {l}");
+        }
+    }
+    let restart: Vec<&str> = changes.iter().filter(|c| c.needs_restart).map(|c| c.unit.as_str()).collect();
+    if !restart.is_empty() {
+        println!("restart: {}", restart.join(", "));
+    }
+}
+
+/// `bot profiles [init] [--root DIR]`: list the standard profiles and whether their files exist; `init` writes the
+/// missing ones (never overwrites).
+fn profiles_cmd(args: &[String]) -> i32 {
+    const USAGE: &str = "usage: bot profiles [init] [--root DIR]";
+    let (mut init, mut root) = (false, None);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "init" => init = true,
+            "--root" => match it.next() {
+                Some(v) => root = Some(PathBuf::from(v)),
+                None => {
+                    eprintln!("{USAGE}");
+                    return 2;
+                }
+            },
+            _ => {
+                eprintln!("{USAGE}");
+                return 2;
+            }
+        }
+    }
+    let Some(root) = root.or_else(unit::default_root) else {
+        eprintln!("minimal-terminal bot profiles: $HOME is not set");
+        return 2;
+    };
+    if init {
+        match profiles::install_missing(&root) {
+            Ok(done) if done.is_empty() => println!("all standard profiles exist"),
+            Ok(done) => println!("wrote {} in {}", done.join(", "), root.join("system/profiles").display()),
+            Err(e) => {
+                eprintln!("minimal-terminal bot profiles: {e}");
+                return 1;
+            }
+        }
+        return 0;
+    }
+    for n in profiles::STANDARD {
+        let state = if profiles::profile_path(&root, n).exists() { "present" } else { "missing (bot profiles init)" };
+        let default = if profiles::DEFAULT_PROFILES.contains(&n) { " [default for new bots]" } else { "" };
+        println!("{n}\t{state}{default}");
+    }
+    0
 }
 
 /// `bot settings --bot NAME [--session S] [--root DIR]`: the generated `--settings` JSON (#140).

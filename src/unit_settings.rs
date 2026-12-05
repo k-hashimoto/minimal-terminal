@@ -19,9 +19,6 @@ use serde_json::{json, Value};
 use crate::bot;
 use crate::unit::{self, EffExec, EffUnit, Effective, Verb};
 
-/// Where credentials live. Denied for reading unless a read grant covers the path (#137: with only `~/.config/gh`
-/// denied, the token is still readable from the keychain through `git credential-osxkeychain` / `security`).
-pub const CREDENTIAL_PATHS: [&str; 6] = ["~/.ssh", "~/.aws", "~/.gnupg", "~/.netrc", "~/.config/gh", "~/Library/Keychains"];
 /// Paths every session needs to write (claude's own state, temp dirs).
 const ALWAYS_WRITABLE: [&str; 4] = ["~/.claude", "/tmp", "/private/tmp", "/private/var/folders"];
 /// `bot` subcommands only the owner runs.
@@ -74,7 +71,7 @@ pub fn deny_read(root: &Path, user_home: Option<&Path>, u: &EffUnit) -> Vec<Stri
             .filter(|g| g.verbs.contains(&Verb::Read))
             .any(|g| abs.starts_with(unit::glob_prefix(&abs_of(root, &g.path))))
     };
-    CREDENTIAL_PATHS.iter().filter(|c| !covered(c)).map(|c| c.to_string()).collect()
+    unit::CREDENTIAL_PATHS.iter().filter(|c| !covered(c)).map(|c| c.to_string()).collect()
 }
 
 fn expand_tilde(p: &str, home: Option<&Path>) -> Option<PathBuf> {
@@ -314,7 +311,7 @@ mod tests {
     fn credentials_are_denied_unless_a_read_grant_covers_them() {
         let u = standard();
         let d = deny_read(Path::new("/r"), Some(Path::new(HOME)), &u);
-        assert_eq!(d, CREDENTIAL_PATHS.to_vec());
+        assert_eq!(d, unit::CREDENTIAL_PATHS.to_vec());
         assert!(d.contains(&"~/Library/Keychains".to_string()) && d.contains(&"~/.config/gh".to_string()));
         let mut u = standard();
         u.grants.push(EffGrant { path: "/Users/me/Library/Keychains".into(), verbs: vec![Verb::Read], source: "profile:gh-write".into() });

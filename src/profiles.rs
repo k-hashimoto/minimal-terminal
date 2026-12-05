@@ -1,0 +1,455 @@
+//! The standard profiles (#136 design chapter 14, #143): named sets of grants shared by bots, in
+//! `system/profiles/<name>.yaml`, and the report of what a change of the effective grants means for running bots.
+//!
+//! A profile is composed with the others by union; one `deny` anywhere wins for the whole bot; there is no
+//! inheritance (a profile cannot name another one). Command rules are guard rails, not a boundary
+//! (`git -C . push` does not match `git push*`): what must not happen is stopped by the sandbox, here by keeping the
+//! credential stores (`unit::CREDENTIAL_PATHS`) unreadable for every bot whose profiles do not grant them.
+//!
+//! The credential grants are what separate the write profiles from the read ones: a bot with only `gh-read`
+//! cannot authenticate `gh` (the token is in the keychain, which stays closed); the owner decides per bot which
+//! write profile to add.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use serde_yaml_ng::{Mapping, Value};
+
+use crate::unit::{ExecRule, Grant, Profile, ProfileGrant, Verb};
+use crate::unit::{Effective, EffUnit};
+
+/// Every standard profile, in the order they are listed.
+pub const STANDARD: [&str; 5] = ["base", "git-read", "git-write", "gh-read", "gh-write"];
+/// What a new bot gets (design chapter 14: the common ones are `base` and the read-only `git-read` / `gh-read`).
+pub const DEFAULT_PROFILES: [&str; 3] = ["base", "git-read", "gh-read"];
+
+fn exec(cmd: &str, args: &[&str]) -> ProfileGrant {
+    ProfileGrant::Exec(ExecRule { exec: cmd.to_string(), args: args.iter().map(|a| a.to_string()).collect() })
+}
+
+fn rule(cmd: &str, args: &[&str]) -> ExecRule {
+    ExecRule { exec: cmd.to_string(), args: args.iter().map(|a| a.to_string()).collect() }
+}
+
+fn read(path: &str) -> ProfileGrant {
+    ProfileGrant::Path(Grant { path: path.to_string(), verbs: vec![Verb::Read] })
+}
+
+/// What no profile lets through (design chapter 14, "破壊的な操作"): in every profile's `deny`.
+fn destructive() -> Vec<ExecRule> {
+    vec![
+        rule("git", &["push --force*", "push -f*", "reset --hard*", "clean*", "branch -D*"]),
+        rule("gh", &["pr merge*", "repo delete*", "release delete*"]),
+    ]
+}
+
+/// The standard profile `name`, if there is one.
+pub fn standard(name: &str) -> Option<Profile> {
+    let mut deny = destructive();
+    let grants = match name {
+        // The bot's own home, outbox, mailbox and workdir come from its manifest; this is the read-only toolbox.
+        "base" => ["ls", "cat", "head", "tail", "wc", "grep", "rg", "pwd", "echo", "sort", "uniq", "diff", "stat", "file", "which", "date"]
+            .iter()
+            .map(|c| exec(c, &[]))
+            .collect(),
+        "git-read" => {
+            // Every push, not only the destructive ones.
+            deny.push(rule("git", &["push*"]));
+            vec![exec("git", &["status*", "diff*", "log*", "show*", "branch", "rev-parse*", "ls-files*"])]
+        }
+        // `push` is deliberately not here: it needs its own profile, which the owner has not asked for yet.
+        "git-write" => vec![exec("git", &["add*", "commit*", "switch*", "fetch*", "pull*"]), read("~/Library/Keychains")],
+        "gh-read" => vec![exec(
+            "gh",
+            &["pr view*", "pr list*", "pr diff*", "pr checks*", "issue view*", "issue list*", "repo view*", "run list*", "run view*"],
+        )],
+        "gh-write" => vec![
+            exec("gh", &["issue create*", "issue edit*", "issue comment*", "pr create*", "pr edit*", "pr comment*"]),
+            // gh reads its config from ~/.config/gh and the token from the keychain.
+            read("~/.config/gh"),
+            read("~/Library/Keychains"),
+        ],
+        _ => return None,
+    };
+    Some(Profile { name: name.to_string(), grants, deny })
+}
+
+fn s(v: &str) -> Value {
+    Value::String(v.to_string())
+}
+
+fn rule_value(r: &ExecRule) -> Value {
+    let mut m = Mapping::new();
+    m.insert(s("exec"), s(&r.exec));
+    if !r.args.is_empty() {
+        m.insert(s("args"), Value::Sequence(r.args.iter().map(|a| s(a)).collect()));
+    }
+    Value::Mapping(m)
+}
+
+/// The profile as YAML (the file a profile is saved as).
+pub fn profile_yaml(p: &Profile) -> String {
+    let mut top = Mapping::new();
+    top.insert(s("name"), s(&p.name));
+    let grants: Vec<Value> = p
+        .grants
+        .iter()
+        .map(|g| match g {
+            ProfileGrant::Exec(r) => rule_value(r),
+            ProfileGrant::Path(g) => {
+                let mut m = Mapping::new();
+                m.insert(s("path"), s(&g.path));
+                m.insert(s("verbs"), serde_yaml_ng::to_value(&g.verbs).unwrap_or(Value::Null));
+                Value::Mapping(m)
+            }
+        })
+        .collect();
+    if !grants.is_empty() {
+        top.insert(s("grants"), Value::Sequence(grants));
+    }
+    if !p.deny.is_empty() {
+        top.insert(s("deny"), Value::Sequence(p.deny.iter().map(rule_value).collect()));
+    }
+    serde_yaml_ng::to_string(&Value::Mapping(top)).unwrap_or_default()
+}
+
+pub fn profile_path(root: &Path, name: &str) -> std::path::PathBuf {
+    root.join("system/profiles").join(format!("{name}.yaml"))
+}
+
+/// The standard profiles that have no file yet, as `(name, yaml)`.
+pub fn missing(root: &Path) -> Vec<(String, String)> {
+    STANDARD
+        .iter()
+        .filter(|n| !profile_path(root, n).exists())
+        .filter_map(|n| standard(n).map(|p| (n.to_string(), profile_yaml(&p))))
+        .collect()
+}
+
+/// Write the standard profiles that are missing (never overwrites a file: the owner may have changed it).
+/// Returns the names written.
+pub fn install_missing(root: &Path) -> Result<Vec<String>, String> {
+    let dir = root.join("system/profiles");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut done = Vec::new();
+    for (name, yaml) in missing(root) {
+        std::fs::write(profile_path(root, &name), yaml).map_err(|e| format!("{}: {e}", profile_path(root, &name).display()))?;
+        done.push(name);
+    }
+    Ok(done)
+}
+
+// ------------------------------------------------------------------ changes
+
+/// What changed for one unit between two effective-grants lists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Change {
+    pub unit: String,
+    /// `+ ...` / `- ...` lines.
+    pub lines: Vec<String>,
+    /// A running session of this bot keeps its old sandbox and permission rules until restarted. (Its links apply at
+    /// once: the delivery check reads the current ones every time.)
+    pub needs_restart: bool,
+}
+
+/// One line per entry of `list` (a YAML sequence of maps) of `unit.key`, without the `source`, plus the source for
+/// the display.
+fn entries(unit: &Value, key: &str) -> Vec<(String, String)> {
+    let Some(seq) = unit.get(key).and_then(Value::as_sequence) else { return vec![] };
+    seq.iter()
+        .filter_map(|e| {
+            let get = |k: &str| e.get(k);
+            let strs = |k: &str| get(k).and_then(Value::as_sequence).map(|v| v.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(",")).unwrap_or_default();
+            let source = get("source").and_then(Value::as_str).unwrap_or("");
+            let body = match (get("path").and_then(Value::as_str), get("exec").and_then(Value::as_str)) {
+                (Some(p), _) => format!("{p} [{}]", strs("verbs")),
+                (_, Some(c)) => format!("{c} {}", strs("args")).trim().to_string(),
+                _ => return None,
+            };
+            Some((body, source.to_string()))
+        })
+        .collect()
+}
+
+fn set_diff(label: &str, old: &[(String, String)], new: &[(String, String)], out: &mut Vec<String>) -> bool {
+    let (o, n): (BTreeSet<&str>, BTreeSet<&str>) = (old.iter().map(|x| x.0.as_str()).collect(), new.iter().map(|x| x.0.as_str()).collect());
+    let mut changed = false;
+    for (body, src) in old.iter().filter(|x| !n.contains(x.0.as_str())) {
+        out.push(format!("- {label}: {body}{}", if src.is_empty() { String::new() } else { format!(" ({src})") }));
+        changed = true;
+    }
+    for (body, src) in new.iter().filter(|x| !o.contains(x.0.as_str())) {
+        out.push(format!("+ {label}: {body}{}", if src.is_empty() { String::new() } else { format!(" ({src})") }));
+        changed = true;
+    }
+    changed
+}
+
+/// What the new effective list changes for the bots, compared with the text of the previous file (`None`: there was
+/// none: every bot is new). Sandbox-relevant changes (grants, command rules, agent) need a restart of the running
+/// session; links do not.
+pub fn diff_effective(old_yaml: Option<&str>, new: &Effective) -> Vec<Change> {
+    let new_v = serde_yaml_ng::to_value(new).unwrap_or(Value::Null);
+    let old_v: Value = old_yaml.and_then(|t| serde_yaml_ng::from_str(t).ok()).unwrap_or(Value::Null);
+    let units = |v: &Value| -> Vec<(String, Value)> {
+        v.get("units")
+            .and_then(Value::as_mapping)
+            .map(|m| m.iter().filter_map(|(k, v)| Some((k.as_str()?.to_string(), v.clone()))).collect())
+            .unwrap_or_default()
+    };
+    let (old_units, new_units) = (units(&old_v), units(&new_v));
+    let find = |l: &[(String, Value)], n: &str| l.iter().find(|x| x.0 == n).map(|x| x.1.clone());
+    let mut out = Vec::new();
+    let mut names: Vec<&String> = old_units.iter().map(|x| &x.0).chain(new_units.iter().map(|x| &x.0)).collect();
+    names.sort();
+    names.dedup();
+    for name in names {
+        let (o, n) = (find(&old_units, name), find(&new_units, name));
+        let kind = n.as_ref().or(o.as_ref()).and_then(|u| u.get("kind")).and_then(Value::as_str).unwrap_or("bot").to_string();
+        match (o, n) {
+            (None, Some(_)) => {
+                if old_yaml.is_some() {
+                    out.push(Change { unit: name.clone(), lines: vec![format!("+ new {kind}")], needs_restart: false });
+                }
+            }
+            (Some(_), None) => out.push(Change { unit: name.clone(), lines: vec![format!("- removed {kind}")], needs_restart: false }),
+            (Some(o), Some(n)) => {
+                let mut lines = Vec::new();
+                let mut restart = false;
+                for key in ["grants", "exec", "deny"] {
+                    restart |= set_diff(key, &entries(&o, key), &entries(&n, key), &mut lines);
+                }
+                if o.get("agent") != n.get("agent") {
+                    let show = |v: &Value| v.get("agent").map(|a| format!("{}/{}", a.get("kind").and_then(Value::as_str).unwrap_or("?"), a.get("model").and_then(Value::as_str).unwrap_or("-"))).unwrap_or_else(|| "none".into());
+                    lines.push(format!("~ agent: {} -> {}", show(&o), show(&n)));
+                    restart = true;
+                }
+                let links = |v: &Value| -> Vec<(String, String)> { v.get("links").and_then(Value::as_sequence).map(|l| l.iter().filter_map(Value::as_str).map(|x| (x.to_string(), String::new())).collect()).unwrap_or_default() };
+                set_diff("links", &links(&o), &links(&n), &mut lines);
+                if !lines.is_empty() {
+                    out.push(Change { unit: name.clone(), lines, needs_restart: restart });
+                }
+            }
+            (None, None) => {}
+        }
+    }
+    out
+}
+
+/// The bots whose grants or rules come from `source` (`profile:gh-write`, ...).
+#[cfg(test)]
+pub fn units_using(eff: &Effective, source: &str) -> Vec<String> {
+    eff.units
+        .iter()
+        .filter(|(_, u): &(&String, &EffUnit)| u.grants.iter().any(|g| g.source == source) || u.exec.iter().chain(u.deny.iter()).any(|e| e.source == source))
+        .map(|(n, _)| n.clone())
+        .collect()
+}
+
+// ------------------------------------------------------------------- tests
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::unit;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Fx(std::path::PathBuf);
+
+    impl Fx {
+        fn new() -> Fx {
+            static N: AtomicUsize = AtomicUsize::new(0);
+            let root = std::env::temp_dir().join(format!("mt-prof-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).unwrap();
+            let fx = Fx(root);
+            fx.write("system/bot.yaml", "version: 1\nname: system\nfs:\n  shared: [locks]\n");
+            std::fs::create_dir_all(fx.0.join("locks")).unwrap();
+            fx
+        }
+        fn write(&self, rel: &str, text: &str) {
+            let p = self.0.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        fn bot(&self, name: &str, extra: &str) {
+            self.write(
+                &format!("bots/{name}/bot.yaml"),
+                &format!("version: 1\nname: {name}\nagent: {{ kind: claude }}\nfs:\n  home: bots/{name}\n  outbox: outbox/{name}\n  mailbox: mailbox/{name}\n{extra}\n"),
+            );
+            std::fs::create_dir_all(self.0.join(format!("outbox/{name}"))).unwrap();
+            std::fs::create_dir_all(self.0.join(format!("mailbox/{name}"))).unwrap();
+        }
+        fn check(&self) -> unit::Report {
+            unit::check(&self.0, Some(Path::new("/Users/me")))
+        }
+    }
+
+    impl Drop for Fx {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn all_deny(p: &Profile) -> Vec<String> {
+        p.deny.iter().flat_map(|r| r.args.iter().map(move |a| format!("{} {a}", r.exec))).collect()
+    }
+
+    #[test]
+    fn every_standard_profile_exists_denies_the_destructive_and_round_trips() {
+        for n in STANDARD {
+            let p = standard(n).unwrap_or_else(|| panic!("{n}"));
+            assert_eq!(p.name, n);
+            let d = all_deny(&p);
+            for must in ["git push --force*", "git reset --hard*", "gh pr merge*", "git clean*", "git branch -D*"] {
+                assert!(d.contains(&must.to_string()), "{n}: {must} in {d:?}");
+            }
+            assert_eq!(serde_yaml_ng::from_str::<Profile>(&profile_yaml(&p)).unwrap(), p, "{n}");
+        }
+        assert!(standard("nope").is_none());
+        // Every default is a standard profile; the read-only ones close the door on pushing.
+        assert!(DEFAULT_PROFILES.iter().all(|d| STANDARD.contains(d)));
+        assert!(all_deny(&standard("git-read").unwrap()).contains(&"git push*".to_string()));
+    }
+
+    #[test]
+    fn only_the_write_profiles_open_credentials() {
+        let reads = |n: &str| -> Vec<String> {
+            standard(n)
+                .unwrap()
+                .grants
+                .iter()
+                .filter_map(|g| match g {
+                    ProfileGrant::Path(g) => Some(g.path.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        for n in ["base", "git-read", "gh-read"] {
+            assert!(reads(n).is_empty(), "{n}");
+        }
+        assert_eq!(reads("git-write"), vec!["~/Library/Keychains"]);
+        assert_eq!(reads("gh-write"), vec!["~/.config/gh", "~/Library/Keychains"]);
+        // No profile pushes: `git push` is not granted anywhere.
+        for n in STANDARD {
+            let p = standard(n).unwrap();
+            assert!(!p.grants.iter().any(|g| matches!(g, ProfileGrant::Exec(r) if r.exec == "git" && r.args.iter().any(|a| a.starts_with("push")))), "{n}");
+        }
+    }
+
+    #[test]
+    fn install_missing_writes_only_what_is_absent() {
+        let fx = Fx::new();
+        fx.write("system/profiles/base.yaml", "name: base\ngrants:\n  - { exec: ls }\n");
+        let done = install_missing(&fx.0).unwrap();
+        assert_eq!(done, vec!["git-read", "git-write", "gh-read", "gh-write"]);
+        assert_eq!(std::fs::read_to_string(profile_path(&fx.0, "base")).unwrap(), "name: base\ngrants:\n  - { exec: ls }\n", "the owner's file is kept");
+        assert!(install_missing(&fx.0).unwrap().is_empty());
+        assert!(missing(&fx.0).is_empty());
+        // The installed files are valid for doctor.
+        fx.bot("a", "profiles: [base, git-read, git-write, gh-read, gh-write]");
+        let r = fx.check();
+        assert_eq!((r.errors(), r.warnings()), (0, 0), "{:?}", r.diags.iter().map(|d| d.to_string()).collect::<Vec<_>>());
+    }
+
+    fn effective_of(fx: &Fx, bot: &str) -> EffUnit {
+        fx.check().effective.units.remove(bot).unwrap()
+    }
+
+    #[test]
+    fn credential_grants_come_from_the_write_profiles_with_their_source() {
+        let fx = Fx::new();
+        install_missing(&fx.0).unwrap();
+        fx.bot("reader", "profiles: [base, git-read, gh-read]");
+        fx.bot("writer", "profiles: [base, git-read, gh-write, git-write]");
+        let r = fx.check();
+        assert_eq!(r.errors(), 0, "{:?}", r.diags.iter().map(|d| d.to_string()).collect::<Vec<_>>());
+        let reader = &r.effective.units["reader"];
+        let writer = &r.effective.units["writer"];
+        assert!(!reader.grants.iter().any(|g| g.path.contains("Keychains") || g.path.contains(".config/gh")));
+        let cred: Vec<(&str, &str)> = writer.grants.iter().filter(|g| g.source.starts_with("profile:")).map(|g| (g.path.as_str(), g.source.as_str())).collect();
+        assert!(cred.contains(&("/Users/me/Library/Keychains", "profile:gh-write")), "{cred:?}");
+        assert!(cred.contains(&("/Users/me/.config/gh", "profile:gh-write")));
+        assert!(cred.contains(&("/Users/me/Library/Keychains", "profile:git-write")));
+        // The composition is a union: the writer has the reader's rules too, and the destructive deny from every profile.
+        assert!(writer.exec.iter().any(|e| e.exec == "git" && e.args.contains(&"status*".to_string()) && e.source == "profile:git-read"));
+        assert!(writer.deny.iter().filter(|d| d.exec == "gh" && d.args.contains(&"pr merge*".to_string())).count() >= 4);
+        // That reaches the sandbox: the reader keeps every credential store closed, the writer opens exactly those.
+        let sb = |u: &EffUnit| crate::unit_settings::deny_read(Path::new("/r"), Some(Path::new("/Users/me")), u);
+        assert_eq!(sb(&effective_of(&fx, "reader")).len(), 6);
+        assert_eq!(sb(&effective_of(&fx, "writer")), vec!["~/.ssh", "~/.aws", "~/.gnupg", "~/.netrc"]);
+        assert_eq!(units_using(&r.effective, "profile:gh-write"), vec!["writer"]);
+    }
+
+    #[test]
+    fn credentials_can_be_granted_for_reading_only_and_only_exactly() {
+        let fx = Fx::new();
+        fx.write("system/profiles/p.yaml", "name: p\ngrants:\n  - { path: ~/.ssh, verbs: [write] }\n  - { path: ~/.config, verbs: [read] }\n  - { path: ~/.aws/credentials, verbs: [read] }\n");
+        fx.bot("a", "profiles: [p]\ngrants:\n  - { path: ~/.netrc, verbs: [read] }");
+        let r = fx.check();
+        let codes: Vec<&str> = r.diags.iter().map(|d| d.code).collect();
+        assert!(codes.contains(&"grant-credential"), "{codes:?}");
+        // `~/.config` is the parent of a credential store, not one: nobody owns it.
+        assert!(codes.contains(&"grant-ownerless"), "{codes:?}");
+        // A single file inside a store and a store itself (in the manifest) are fine.
+        assert_eq!(codes.iter().filter(|c| c.starts_with("grant-")).count(), 2, "{codes:?}");
+        let a = &r.effective.units["a"];
+        assert!(a.grants.iter().any(|g| g.path == "/Users/me/.netrc" && g.source == "manifest"));
+        // Without $HOME a `~` path cannot be resolved at all.
+        let no_home = unit::check(&fx.0, None);
+        assert!(no_home.diags.iter().any(|d| d.code == "grant-path" && d.message.contains("$HOME")), "{:?}", no_home.diags);
+    }
+
+    #[test]
+    fn a_profile_cannot_name_another_profile() {
+        let fx = Fx::new();
+        fx.write("system/profiles/outer.yaml", "name: outer\nprofiles: [base]\n");
+        fx.bot("a", "");
+        assert!(fx.check().diags.iter().any(|d| d.code == "manifest-parse" && d.message.contains("outer.yaml")));
+    }
+
+    #[test]
+    fn diff_lists_changes_per_bot_and_says_what_needs_a_restart() {
+        let fx = Fx::new();
+        install_missing(&fx.0).unwrap();
+        fx.bot("a", "profiles: [base]\nlinks: [b]");
+        fx.bot("b", "links: [a]");
+        let old = fx.check().effective;
+        let old_yaml = old.to_yaml();
+        // Nothing changed: no changes.
+        assert!(diff_effective(Some(&old_yaml), &old).is_empty());
+        // A first list: every bot is new, which is not worth a message.
+        assert!(diff_effective(None, &old).is_empty());
+        // a gets gh-write, b gets a link to owner, c is new.
+        fx.bot("a", "profiles: [base, gh-write]\nlinks: [b]");
+        fx.bot("b", "links: [a, owner]");
+        fx.bot("c", "");
+        let new = fx.check().effective;
+        let ch = diff_effective(Some(&old_yaml), &new);
+        let by = |u: &str| ch.iter().find(|c| c.unit == u).unwrap_or_else(|| panic!("{u} in {ch:?}"));
+        assert!(by("a").needs_restart);
+        assert!(by("a").lines.iter().any(|l| l.starts_with("+ grants: /Users/me/Library/Keychains [read] (profile:gh-write)") || l.starts_with("+ grants: ") && l.contains("Keychains")), "{:?}", by("a").lines);
+        assert!(by("a").lines.iter().any(|l| l.starts_with("+ exec: gh issue create*")));
+        // gh-write's destructive deny is the same set `base` already has: nothing new to say.
+        assert!(!by("a").lines.iter().any(|l| l.starts_with("+ deny:")), "{:?}", by("a").lines);
+        // b only gained a link: applies at once, no restart.
+        assert_eq!(by("b").lines, vec!["+ links: owner"]);
+        assert!(!by("b").needs_restart);
+        assert_eq!(by("c").lines, vec!["+ new bot"]);
+        assert!(!by("c").needs_restart);
+        // Removing a bot and changing an agent.
+        fx.bot("a", "profiles: [base]\nlinks: [b]");
+        std::fs::remove_dir_all(fx.0.join("bots/c")).unwrap();
+        std::fs::remove_dir_all(fx.0.join("outbox/c")).unwrap();
+        std::fs::remove_dir_all(fx.0.join("mailbox/c")).unwrap();
+        let text = std::fs::read_to_string(fx.0.join("bots/b/bot.yaml")).unwrap().replace("kind: claude", "kind: claude, model: opus");
+        fx.write("bots/b/bot.yaml", &text);
+        let newer = fx.check().effective;
+        let ch = diff_effective(Some(&new.to_yaml()), &newer);
+        assert!(ch.iter().any(|c| c.unit == "c" && c.lines == vec!["- removed bot"]));
+        let b = ch.iter().find(|c| c.unit == "b").unwrap();
+        assert!(b.needs_restart && b.lines.iter().any(|l| l == "~ agent: claude/- -> claude/opus"), "{:?}", b.lines);
+        let a = ch.iter().find(|c| c.unit == "a").unwrap();
+        assert!(a.lines.iter().any(|l| l.starts_with("- grants: ")) && a.needs_restart);
+    }
+}

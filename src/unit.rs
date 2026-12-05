@@ -28,6 +28,10 @@ pub const SYSTEM: &str = "system";
 /// A destination in `links` that is not a bot: the human owner (panes included).
 pub const OWNER: &str = "owner";
 const AGENT_KINDS: [&str; 2] = ["claude", "agy"];
+/// Where credentials live. They are places of the system unit that can only be granted for reading (the profiles of
+/// bots that need a token do that), and are denied for reading to every other bot (#137: with only `~/.config/gh`
+/// denied, the token is still readable from the keychain through `git credential-osxkeychain` / `security`).
+pub const CREDENTIAL_PATHS: [&str; 6] = ["~/.ssh", "~/.aws", "~/.gnupg", "~/.netrc", "~/.config/gh", "~/Library/Keychains"];
 
 /// `$MINIMAL_TERMINAL_ROOT` (absolute), else `<home>/.minimal-terminal`.
 pub fn root_dir(env_dir: Option<&Path>, home: Option<&Path>) -> Option<PathBuf> {
@@ -242,6 +246,8 @@ enum Kind {
     Mailbox,
     Workdir,
     Shared,
+    /// A credential store (`CREDENTIAL_PATHS`): grantable for reading only.
+    Credential,
 }
 
 impl Kind {
@@ -252,6 +258,7 @@ impl Kind {
             Kind::Mailbox => "mailbox",
             Kind::Workdir => "workdir",
             Kind::Shared => "shared",
+            Kind::Credential => "credential",
         }
     }
     fn auto_verbs(self) -> Vec<Verb> {
@@ -259,7 +266,7 @@ impl Kind {
             Kind::Home | Kind::Workdir => vec![Verb::Read, Verb::Write],
             Kind::Outbox => vec![Verb::Create, Verb::Write, Verb::Read],
             Kind::Mailbox => vec![Verb::Read],
-            Kind::Shared => vec![],
+            Kind::Shared | Kind::Credential => vec![],
         }
     }
 }
@@ -572,6 +579,10 @@ fn check_grant(ctx: &Ctx, places: &[Place], grantee: Option<&str>, g: &Grant, or
         );
         return None;
     }
+    if owner.kind == Kind::Credential && g.verbs.iter().any(|v| *v != Verb::Read) {
+        d.error("grant-credential", u, format!("{origin}: `{}` is a credential store; it can only be granted for reading", g.path));
+        return None;
+    }
     if matches!(owner.kind, Kind::Outbox | Kind::Mailbox) {
         d.error(
             "grant-channel",
@@ -661,6 +672,14 @@ pub fn check(root: &Path, home: Option<&Path>) -> Report {
         places.extend(ps.iter().cloned());
         own.insert((*name).to_string(), ps);
     }
+    // Credential stores can be granted (read) but are no unit's own places: not checked for overlap or existence.
+    let mut grant_places = places.clone();
+    if let Some(h) = home {
+        for c in CREDENTIAL_PATHS {
+            let abs = h.join(c.trim_start_matches("~/"));
+            grant_places.push(Place { owner: SYSTEM.to_string(), kind: Kind::Credential, disp: abs.to_string_lossy().into_owned(), abs });
+        }
+    }
     check_overlaps(&places, &mut d);
     check_on_disk(&places, &mut d);
     check_orphan_boxes(root, &loaded, &mut d);
@@ -671,7 +690,7 @@ pub fn check(root: &Path, home: Option<&Path>) -> Report {
         let mut v = Vec::new();
         for g in &p.grants {
             if let ProfileGrant::Path(g) = g {
-                if let Some(disp) = check_grant(&ctx, &places, None, g, &format!("profile `{pname}`"), &mut d) {
+                if let Some(disp) = check_grant(&ctx, &grant_places, None, g, &format!("profile `{pname}`"), &mut d) {
                     v.push((disp, g.verbs.clone()));
                 }
             }
@@ -713,7 +732,7 @@ pub fn check(root: &Path, home: Option<&Path>) -> Report {
                 }
             }
             for g in &m.grants {
-                if let Some(disp) = check_grant(&ctx, &places, Some(name), g, "grants", &mut d) {
+                if let Some(disp) = check_grant(&ctx, &grant_places, Some(name), g, "grants", &mut d) {
                     grants.push(EffGrant { path: disp, verbs: g.verbs.clone(), source: "manifest".into() });
                 }
             }
@@ -747,11 +766,18 @@ pub fn check(root: &Path, home: Option<&Path>) -> Report {
 /// [`check`], then write `.run/effective-grants.yaml` (read-only, replaced atomically) if there are no errors.
 /// With errors nothing is written and the previous file stays. Returns the report and whether the file was written.
 pub fn regenerate(root: &Path, home: Option<&Path>) -> Result<(Report, bool), String> {
+    regenerate_reporting(root, home).map(|(r, wrote, _)| (r, wrote))
+}
+
+/// [`regenerate`], also returning the text of the file it replaced (`None`: there was none, or nothing was written),
+/// so that the caller can show what changed (`profiles::diff_effective`).
+pub fn regenerate_reporting(root: &Path, home: Option<&Path>) -> Result<(Report, bool, Option<String>), String> {
     let report = check(root, home);
     if report.has_errors() {
-        return Ok((report, false));
+        return Ok((report, false, None));
     }
     let path = effective_path(root);
+    let old = std::fs::read_to_string(&path).ok();
     let dir = path.parent().ok_or("no parent")?;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let tmp = dir.join(".effective-grants.yaml.tmp");
@@ -763,7 +789,7 @@ pub fn regenerate(root: &Path, home: Option<&Path>) -> Result<(Report, bool), St
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o444)).map_err(|e| format!("{}: {e}", tmp.display()))?;
     }
     std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok((report, true))
+    Ok((report, true, old))
 }
 
 // ------------------------------------------------------------------- tests
