@@ -1,0 +1,92 @@
+# Bot の構成(ユニット・ファイルシステム・権限) 仕様
+
+設計書は issue #136。Bot を「ユニット」(Bot の持ち物)・「ファイルシステム」(置き場と配送)・「権限」(誰が何をしてよいか)の3つに分けた構成。`minimal-terminal bot create` などのコマンド、`bot doctor`、`bot settings`、配送(`src/delivery.rs`)がこの仕様に従う。起動・セッション名・作業状況・agy・チームなど、ここに書かないことは [bot-spec.md](bot-spec.md)。
+
+## ルートと置き場
+
+ルートは `~/.minimal-terminal`(`$MINIMAL_TERMINAL_ROOT` で変更。`--root DIR` でコマンドごとに指定)。
+
+```
+<root>/
+  bots/<name>/            ホーム: bot.yaml, ROLE.md, MEMORY.md, AGENTS.md, memory/, .run/
+  outbox/<name>/          送信箱(bot が書く。配送の結果は .results/<id>.json)
+  mailbox/<name>/         受信箱(アプリだけが書く。pending/ と delivered/)
+  mailbox/owner/          持ち主宛て
+  outbox/pane-<n>/        ペインからの送信箱(持ち主の代理。ペインは bot ではない)
+  system/bot.yaml         システムユニット(共有の置き場だけを持つ)
+  system/profiles/<名前>.yaml
+  .run/effective-grants.yaml   実効権限(読み取り専用の生成物)
+```
+
+置き場は名前で決まる固定の配置(`bots/<name>`、`outbox/<name>`、`mailbox/<name>`)。送り主はディレクトリ名で識別するので、メッセージに書かれた `from` は信用しない。
+
+## マニフェスト `bots/<name>/bot.yaml`
+
+```yaml
+version: 1
+name: reviewer
+agent: { kind: claude, model: opus }   # kind: claude | agy
+fs:
+  home: bots/reviewer
+  outbox: outbox/reviewer
+  mailbox: mailbox/reviewer
+  workdir: ~/.minimal-terminal/workdirs/ab12cd34
+  shared: [tasks]                      # システムユニットの共有の置き場の名前
+profiles: [base, git-read, gh-read]    # 新しい bot の既定
+grants:                                # 個別の権限(path + verbs)
+  - { path: ~/work/shared, verbs: [read, write] }
+links: [mt-dev, owner]                 # 送ってよい相手
+```
+
+- `grants` の `verbs` は `read` / `write` / `create`。**どの bot の送信箱・受信箱・ホームに対する権限も書けない**(`grant-channel`、`grant-own-place`)。所有者のいない場所も書けない(`grant-ownerless`)。
+- `links` は双方向のときだけ成立する(自分が相手を、相手が自分を持つ)。片側だけだと `link-one-sided`。`owner` は持ち主宛てで、`bot create` の既定には入らない(`--link owner` か manifest に足す)。
+- 検査は `bot doctor [--write]`。`--write` で、エラーが無いときに `.run/effective-grants.yaml`(各権限の出どころつき)を作り直し、前回からの変更を bot ごとに表示する。サンドボックスや権限ルールが変わった bot は、実行中のセッションを再起動するまで古いまま。`links` は次の配送から効く。
+
+## bot の操作(持ち主だけ)
+
+`bot create` / `rename` / `delete` はユニット(ホーム・送信箱・受信箱・manifest)を1つの操作で作る・直す・消す。途中で失敗すると元に戻り、`bot doctor` のエラーが増える変更も戻す。bot のセッションからは実行できず(`MINIMAL_TERMINAL_BOT_SESSION` を見て拒否し、権限ルールでも deny)、削除はゴミ箱へ移す。
+
+## 配送
+
+`bot send --from <自分> <宛先> '<本文>'` は、`outbox/<自分>/<id>.md`(ヘッダ `to:`、任意で `reply-to:`)を一時ファイル+rename で書くだけ。アプリが次を検査して配送する。
+
+- 送り主のディレクトリがユニットである / 宛先が存在する / 自分の `links` に宛先がある(双方向) / 256 KiB 以下 / ヘッダが正しい。
+- 通れば `mailbox/<宛先>/pending/<送り主>__<id>.md` に、アプリが組み立てたヘッダ(`from`、`from-kind`、`delivered-at`)で書く。結果は `outbox/<自分>/.results/<id>.json`。拒否されたら理由が入り、`bot send` はそれを表示して終了コード 1 になる。
+- 監視は ファイル監視 + 起動時 + 5 秒ごとの走査。大量に届いたときも、最大 5 秒ほどで配送される。同じファイルを2回配送しない。
+- 宛先の bot にセッションが開いていれば、アプリが `pending/` → `delivered/` に移し、`bot X からメッセージが届きました: @<ファイル>` の1行をそのセッションに入力する。開いていなければ `pending/` に残り、次のセッション開始時に `bot unread` が表示する。
+- `from-kind`: `owner`(持ち主またはペインの指示)/ `bot`(同僚の依頼)。受け取った bot は区別して扱う。
+
+bot は自分の送信箱以外には書けない(サンドボックスの `allowWrite`)。受信箱へ書けるのはアプリだけ。`bot send` を他のコマンドとつないで実行する呼び出しは `bot guard-send`(PreToolUse フック)が止める。
+
+## 持ち主・ペイン
+
+通常のターミナルペインは「作業中の持ち主」。
+
+- ペインから bot へ: `bot send <bot> '<本文>'`(`--from` なし)。送信箱は `outbox/pane-<n>/`(`$MINIMAL_TERMINAL_PANE`)。どの bot にも送れ、`from-kind` は `owner`。別のペインを名乗ることは CLI が拒否する。
+- bot からペインへ: `bot send --from <bot> pane-<n> '<本文>'`。`to: owner` + `reply-to: pane-<n>` に写され、**そのペインが先にその bot へ送った記録**(`mailbox/<bot>/{pending,delivered}/pane-<n>__*`)があるときだけ配送する。無ければ拒否。返信は `owner` の link が無くても通る。
+- 返信が届いたとき、そのペインが開いていれば「bot X からの返信が届きました: @<ファイル>」を入力する。閉じていれば `mailbox/owner/pending/` に残り、トーストで知らせる。`bot inbox [--all]` で受け取る。ペイン番号はアプリの再起動でリセットされるため、起動前の記録への返信はペインに入力せず `bot inbox --all` に回す。
+- bot から持ち主への依頼(`to: owner`、`reply-to` なし)は、`links` に `owner` があるときだけ。権限が足りないとき、bot は自分で権限を足さず、持ち主に依頼する。
+
+## プロファイル(`system/profiles/<名前>.yaml`)
+
+名前つきの権限セット。`grants` は `exec`(コマンド+引数パターン。Claude Code の `Bash(...)` ルールに展開)か `path`+`verbs`、`deny` は実行を止めるコマンド。合成は和集合、`deny` は1か所にあれば全体に効く。プロファイルが別のプロファイルを参照する継承は無い。
+
+標準は `base`(読み取り系コマンド)/ `git-read` / `git-write` / `gh-read` / `gh-write`。すべての `deny` に破壊的操作(`git push --force`、`reset --hard`、`clean`、`branch -D`、`gh pr merge`、`repo delete` など)が入る。`bot profiles [init]` で一覧と不足分の作成(既存のファイルは上書きしない)。`bot create` の既定は `base` `git-read` `gh-read`。
+
+コマンドのルールは境界ではない(`git -C . push` は `git push*` に当たらない)。止めたいものはサンドボックス(次節)で止める。
+
+## サンドボックスと認証情報
+
+`bot settings --bot NAME` は、manifest と実効権限から claude の `--settings` JSON を作る。
+
+- `allowWrite`: `write` 系の権限の置き場、自分の送信箱、ホームの記憶、workdir など。`denyWrite`: 自分の `bot.yaml`、`.run/`、ルートの `.run/`。`allowUnixSockets` は無い(アプリの IPC ソケットは閉じたまま)。
+- **認証情報の置き場**は既定で `denyRead`: `~/.ssh` `~/.aws` `~/.gnupg` `~/.netrc` `~/.config/gh` `~/Library/Keychains`。持ち主がその置き場の `read` を権限として与えた bot(`git-write` は `~/Library/Keychains`、`gh-write` は `~/.config/gh` と `~/Library/Keychains`)だけが読める。認証情報の置き場に付けられるのは `read` だけ。
+- 実機の確認: 既定のプロファイルの bot は、`gh auth token`、`git credential-osxkeychain get`、`security find-generic-password` のいずれでもトークンを取れない。`gh-write` の bot は `gh` が動く。`~/Library/Keychains` は分割できないため、`git-write` の bot も `security` でキーチェーン内の gh のトークンを取れる(`git-write` と `gh-write` は実質同じ強さ)。
+- 副作用: 書き込み系のプロファイルを持たない bot は、https の `git push` も `gh` の認証もできない。
+- 権限ルール: プロファイルの `exec` を許可、`deny` を拒否。持ち主だけの `bot create|rename|delete`、manifest・システム・`.run/` の編集も拒否する。ファイルの拒否は `Edit(...)` 規則だけが有効(Claude Code は `Write(...)` を受け付けない)。
+- フック: SessionStart で ROLE/MEMORY/AGENTS の注入と `bot unread`、作業状況、`bot guard-send`。
+- 未確認: `ssh-agent` のソケットと Linux の keyring。
+
+## 持ち主向けのコマンド一覧
+
+`bot create` / `rename` / `delete` / `doctor` / `profiles` / `settings` / `send` / `inbox` / `unread` / `guard-send`。使い方は `minimal-terminal bot` の出力。
