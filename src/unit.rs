@@ -329,7 +329,7 @@ fn reserved_name(n: &str) -> bool {
 }
 
 /// The leading components of a grant path before the first glob character.
-fn glob_prefix(norm: &Path) -> PathBuf {
+pub(crate) fn glob_prefix(norm: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for c in norm.components() {
         let s = c.as_os_str().to_string_lossy();
