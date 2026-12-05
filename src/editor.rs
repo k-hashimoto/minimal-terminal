@@ -44,7 +44,8 @@ actions!(
         ToggleRegex,
         ToggleWord,
         ReplaceAll,
-        TogglePreview
+        TogglePreview,
+        ToggleSplit
     ]
 );
 
@@ -124,7 +125,11 @@ const SB_W: f32 = 8.0;
 /// buttons (fold / maximize, right, drawn over the pane) live here, so the text starts below them (issue #57).
 /// Everything that positions the text (rows, scrollbar tracks, mouse hit-testing, IME) goes through `banner_h`.
 const TOOLBAR_H: f32 = 28.0;
+/// Left edge (px) of the Split button, right of the Preview / Edit button.
+const SPLIT_BTN_X: f32 = 76.0;
 const SB_MIN: f32 = 24.0;
+/// Narrowest pane (px) that still shows the editor and the preview side by side; narrower falls back to the editor alone.
+const SPLIT_MIN_W: f32 = 640.0;
 /// Columns of empty space allowed after the longest line.
 const H_MARGIN: usize = 2;
 
@@ -231,6 +236,8 @@ pub struct EditorPane {
     large_size: u64,
     /// Markdown preview shown in place of the text (the buffer, cursor and scroll state are left as they are).
     preview: bool,
+    /// Side-by-side mode (issue #46): editor on the left, live preview on the right. Exclusive with `preview`.
+    split: bool,
     preview_scroll: gpui_kit::ScrollHandle,
     /// Selectable text of the preview and the selection over it (copy only: the preview is read-only).
     preview_runs: std::rc::Rc<std::cell::RefCell<crate::markdown_view::Runs>>,
@@ -276,6 +283,7 @@ impl EditorPane {
             search: SearchModel::default(),
             syntax: None,
             preview: false,
+            split: false,
             preview_scroll: gpui_kit::ScrollHandle::new(),
             preview_runs: Default::default(),
             preview_drag: false,
@@ -296,6 +304,7 @@ impl EditorPane {
             return;
         }
         self.preview = !self.preview;
+        self.split = false;
         self.preview_runs.borrow_mut().sel = None;
         self.preview_drag = false;
         self.marked = None;
@@ -304,8 +313,41 @@ impl EditorPane {
         cx.notify();
     }
 
+    /// Side-by-side on/off. Only the view changes (buffer, cursor, scroll, undo untouched). Too narrow a pane
+    /// shows the editor alone (the choice is kept, so widening the pane brings the preview back).
+    fn toggle_split(&mut self, cx: &mut Context<Self>) {
+        if !self.is_markdown() {
+            cx.emit(PaneEvent::Notice("Split preview: only Markdown files (.md / .markdown / .mdx)".into()));
+            return;
+        }
+        self.split = !self.split;
+        self.preview = false;
+        self.preview_runs.borrow_mut().sel = None;
+        self.preview_drag = false;
+        self.marked = None;
+        self.drag = None;
+        self.sb_drag = None;
+        self.reveal_cursor();
+        cx.notify();
+    }
+
+    /// Split view is on and the pane is wide enough for it.
+    fn split_active(&self) -> bool {
+        self.split && !self.preview && f32::from(self.view.width) >= SPLIT_MIN_W && self.is_markdown()
+    }
+
+    /// Width of the editing half (the whole pane unless split).
+    fn edit_w(&self) -> Pixels {
+        if self.split_active() { self.view.width * 0.5 } else { self.view.width }
+    }
+
+    /// The point is over the preview half of a split pane.
+    fn in_split_preview(&self, p: gpui_kit::Point<Pixels>) -> bool {
+        self.split_active() && p.x >= self.origin.x + self.edit_w() && p.y >= self.origin.y + px(TOOLBAR_H)
+    }
+
     /// The preview: the current buffer (saved or not) as formatted blocks in a scroll container of its own.
-    fn render_preview(&mut self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+    fn render_preview(&mut self, split: bool, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let rev = self.buf.revision();
         if self.preview_blocks.as_ref().is_none_or(|(r, _)| *r != rev) {
             self.preview_blocks = Some((rev, std::rc::Rc::new(crate::markdown_preview::parse(&self.buf.contents()))));
@@ -344,13 +386,20 @@ impl EditorPane {
             })
             .detach();
         }
+        let (top, left, bottom) = if split { (self.banner_h(), self.edit_w(), self.bar_h()) } else { (px(TOOLBAR_H), px(0.0), px(0.0)) };
+        let th = config::get().theme.clone();
         div()
             .id("md-preview")
             .absolute()
-            .top(px(TOOLBAR_H))
-            .left_0()
+            .top(top)
+            .left(left)
             .right_0()
-            .bottom_0()
+            .bottom(bottom)
+            .when(split, |d| {
+                d.bg(crate::terminal::bg_alpha(th.background))
+                    .border_l_1()
+                    .border_color(hsla(crate::config::mix_rgb(th.background, th.foreground, 0.2)))
+            })
             .overflow_y_scroll()
             .track_scroll(&self.preview_scroll)
             .child(div().w_full().max_w(px(860.0)).mx_auto().px(px(28.0)).py(px(20.0)).child(body))
@@ -509,6 +558,7 @@ impl EditorPane {
         self.preview_scroll.set_offset(point(px(0.0), px(0.0)));
         if !self.is_markdown() {
             self.preview = false;
+            self.split = false;
         }
     }
 
@@ -767,7 +817,7 @@ impl EditorPane {
     }
 
     fn text_cols(&self) -> usize {
-        let w = f32::from(self.view.width - self.text_x0()) / f32::from(self.cw);
+        let w = f32::from(self.edit_w() - self.text_x0()) / f32::from(self.cw);
         (w.floor() as usize).max(2)
     }
 
@@ -893,7 +943,7 @@ impl EditorPane {
 
     /// Track rectangles `(x, y, w, h)` in pane coordinates for the vertical / horizontal bars.
     fn tracks(&self) -> ((f32, f32, f32, f32), (f32, f32, f32, f32)) {
-        let (w, th, by) = (f32::from(self.view.width), f32::from(self.text_h()), f32::from(self.banner_h()));
+        let (w, th, by) = (f32::from(self.edit_w()), f32::from(self.text_h()), f32::from(self.banner_h()));
         let x0 = f32::from(self.text_x0());
         let v_on = self.max_top() > 0;
         let v = (w - SB_W, by, SB_W, th);
@@ -969,9 +1019,12 @@ impl EditorPane {
     fn on_mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle, cx);
         cx.emit(PaneEvent::Focused);
-        if self.preview {
+        if self.preview || self.in_split_preview(e.position) {
             self.preview_press(e, cx);
             return;
+        }
+        if self.split_active() {
+            self.preview_runs.borrow_mut().sel = None;
         }
         if self.scrollbar_press(e.position) {
             self.changed(cx);
@@ -996,7 +1049,7 @@ impl EditorPane {
     }
 
     fn on_mouse_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.preview {
+        if self.preview || self.preview_drag {
             self.preview_move(e, cx);
             return;
         }
@@ -1032,8 +1085,8 @@ impl EditorPane {
     }
 
     fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.preview_drag = false;
         if self.preview {
-            self.preview_drag = false;
             return;
         }
         self.drag = None;
@@ -1043,7 +1096,8 @@ impl EditorPane {
     }
 
     fn on_wheel(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.preview {
+        // The preview scrolls itself (natively).
+        if self.preview || self.in_split_preview(e.position) {
             return;
         }
         let d = e.delta.pixel_delta(self.lh);
@@ -1873,7 +1927,7 @@ impl Render for EditorPane {
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
             .on_action(cx.listener(|this, _: &EditCopy, _, cx| {
-                if this.preview {
+                if this.preview || (this.split_active() && this.preview_runs.borrow().sel.is_some()) {
                     let t = this.preview_runs.borrow().selected_text();
                     if let Some(t) = t {
                         cx.write_to_clipboard(ClipboardItem::new_string(t));
@@ -1934,6 +1988,7 @@ impl Render for EditorPane {
             .on_action(cx.listener(|this, _: &ToggleWord, _, cx| this.toggle_opt(|o| o.word = !o.word, cx)))
             .on_action(cx.listener(|this, _: &ReplaceAll, _, cx| if !this.preview { this.do_replace_all(cx) }))
             .on_action(cx.listener(|this, _: &TogglePreview, _, cx| this.toggle_preview(cx)))
+            .on_action(cx.listener(|this, _: &ToggleSplit, _, cx| this.toggle_split(cx)))
             .on_action(cx.listener(|this, _: &Save, _, cx| this.do_save(cx)))
             .on_action(cx.listener(|this, _: &EditTab, _, cx| {
                 if this.preview {
@@ -2052,9 +2107,35 @@ impl Render for EditorPane {
                 })
                 .child(if on { "Edit" } else { "Preview" })
         });
+        // The Split button (next to Preview / Edit): side-by-side editor + live preview.
+        let split_button = self.is_markdown().then(|| {
+            let toggle = cx.entity();
+            let on = self.split;
+            div()
+                .id("md-split-toggle")
+                .absolute()
+                .top(px((TOOLBAR_H - 22.0) / 2.0))
+                .left(px(SPLIT_BTN_X))
+                .px(px(8.0))
+                .h(px(22.0))
+                .flex()
+                .items_center()
+                .rounded(px(5.0))
+                .text_size(px(11.0))
+                .text_color(fg)
+                .bg(hsla(crate::config::mix_rgb(th_bg, th_fg, if on { 0.2 } else { 0.1 })))
+                .when(!on, |d| d.opacity(0.85))
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    cx.stop_propagation();
+                    toggle.update(cx, |p, cx| p.toggle_split(cx));
+                })
+                .child("Split")
+        });
+        let too_narrow = self.split && !self.preview && !self.split_active();
         // The toolbar strip: the file name (left, after the Preview button for Markdown) and, over it, the
         // buttons; the text never enters it.
-        let name_x = if self.is_markdown() { 80.0 } else { 12.0 };
+        let name_x = if self.is_markdown() { SPLIT_BTN_X + 52.0 } else { 12.0 };
         let max_chars = (((f32::from(self.view.width) - name_x - 12.0) / 6.6).floor().max(8.0)) as usize;
         let shown = middle_ellipsis(&self.title(), max_chars);
         let full: SharedString = self.path.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "Untitled".into()).into();
@@ -2076,13 +2157,19 @@ impl Render for EditorPane {
             .whitespace_nowrap()
             .when(dirty, |d| d.child(div().text_color(hsla(th.attention)).child("●")))
             .child(shown)
+            .when(too_narrow, |d| d.child(div().opacity(0.6).child("· pane too narrow for split")))
             .tooltip(move |_, cx| cx.new(|_| PathTip(full.clone())).into());
         let root = root.child(div().flex_none().w_full().h(px(TOOLBAR_H))).child(name_el).children(banner);
         if self.preview {
-            let p = self.render_preview(cx);
-            root.child(p).children(button)
+            let p = self.render_preview(false, cx);
+            root.child(p).children(button).children(split_button)
         } else {
-            root.children(row_els).children(bar).children(bars).children(button)
+            let mut root = root.children(row_els).children(bar).children(bars);
+            if self.split_active() {
+                let p = self.render_preview(true, cx);
+                root = root.child(p);
+            }
+            root.children(button).children(split_button)
         }
     }
 }
