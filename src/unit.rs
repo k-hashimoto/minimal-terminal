@@ -317,14 +317,14 @@ impl Ctx<'_> {
     }
 }
 
-fn valid_name(n: &str) -> bool {
+pub(crate) fn valid_name(n: &str) -> bool {
     let mut cs = n.chars();
     matches!(cs.next(), Some(c) if c.is_ascii_alphanumeric())
         && cs.all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
         && n.len() <= 64
 }
 
-fn reserved_name(n: &str) -> bool {
+pub(crate) fn reserved_name(n: &str) -> bool {
     n == SYSTEM || n == OWNER || n.starts_with("pane-")
 }
 
