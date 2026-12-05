@@ -469,17 +469,19 @@ pub fn pending_of(root: &Path, bot: &str) -> Vec<PathBuf> {
     v
 }
 
-/// The one line typed into a bot's pane (and printed by `bot unread`).
+/// The one line typed into a bot's pane (and printed by `bot unread`). It must not end with the `@<path>`: claude
+/// opens its file-completion menu on a trailing `@path`, and the Enter that submits the line then only accepts the
+/// completion, leaving the line unsent in the input (#158).
 pub fn mention_line(from: &str, delivered: &Path) -> String {
     if pane_number(from).is_some() {
-        return format!("持ち主 ({from}) からメッセージが届きました: @{}", delivered.display());
+        return format!("持ち主 ({from}) からメッセージが届きました: @{} を読んで対応してください", delivered.display());
     }
-    format!("bot {from} からメッセージが届きました: @{}", delivered.display())
+    format!("bot {from} からメッセージが届きました: @{} を読んで対応してください", delivered.display())
 }
 
 /// The line typed into a pane when a bot answers it.
 pub fn reply_line(from: &str, delivered: &Path) -> String {
-    format!("bot {from} からの返信が届きました: @{}", delivered.display())
+    format!("bot {from} からの返信が届きました: @{} を読んでください", delivered.display())
 }
 
 /// `bot inbox`: the owner's messages (`mailbox/owner/pending/`): answers to `pane`, and what bots wrote to the owner
@@ -699,7 +701,7 @@ mod tests {
         assert!(fx.result("pane-7", "m2").reason.unwrap().contains("does not exist"));
         assert!(fx.result("pane-7", "m3").reason.unwrap().contains("is the owner"));
         assert!(!results_dir(&fx.root, "pane-x").exists(), "`pane-x` is nothing");
-        assert_eq!(mention_line("pane-7", Path::new("/f")), "持ち主 (pane-7) からメッセージが届きました: @/f");
+        assert_eq!(mention_line("pane-7", Path::new("/f")), "持ち主 (pane-7) からメッセージが届きました: @/f を読んで対応してください");
     }
 
     #[test]
@@ -726,8 +728,17 @@ mod tests {
         // Another pane did not ask.
         fx.write("outbox/c/r4.md", "---\nto: owner\nreply-to: pane-8\n---\nx\n");
         assert_eq!(fx.scan().rejected, 1);
-        assert_eq!(mention_line("c", Path::new("/f")), "bot c からメッセージが届きました: @/f");
-        assert_eq!(reply_line("c", Path::new("/f")), "bot c からの返信が届きました: @/f");
+        assert_eq!(mention_line("c", Path::new("/f")), "bot c からメッセージが届きました: @/f を読んで対応してください");
+        assert_eq!(reply_line("c", Path::new("/f")), "bot c からの返信が届きました: @/f を読んでください");
+    }
+
+    #[test]
+    fn typed_lines_do_not_end_with_the_path_mention() {
+        // A trailing `@path` opens claude's completion menu, which swallows the Enter (#158).
+        for line in [mention_line("c", Path::new("/f.md")), mention_line("pane-7", Path::new("/f.md")), reply_line("c", Path::new("/f.md"))] {
+            assert!(!line.rsplit(' ').next().unwrap().starts_with('@'), "{line}");
+            assert!(!line.ends_with(".md"), "{line}");
+        }
     }
 
     #[test]
@@ -895,7 +906,7 @@ mod tests {
         assert!(got[0].1.starts_with(fx.root.join("mailbox/b/delivered")));
         assert!(pending_of(&fx.root, "b").is_empty());
         assert!(take_unread(&fx.root, "b").is_empty());
-        assert_eq!(mention_line("a", &got[0].1), format!("bot a からメッセージが届きました: @{}", got[0].1.display()));
+        assert_eq!(mention_line("a", &got[0].1), format!("bot a からメッセージが届きました: @{} を読んで対応してください", got[0].1.display()));
     }
 
     #[test]
