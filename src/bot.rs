@@ -5,8 +5,6 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// Overrides the bots root (tests, sandboxes).
-pub const ENV_BOTS_DIR: &str = "MINIMAL_TERMINAL_BOTS_DIR";
 /// Overrides the workdirs root (tests, sandboxes).
 pub const ENV_WORKDIRS_DIR: &str = "MINIMAL_TERMINAL_WORKDIRS_DIR";
 const MAX_NAME: usize = 64;
@@ -80,14 +78,6 @@ impl AgyOpts {
     }
 }
 
-/// `$MINIMAL_TERMINAL_BOTS_DIR`, else `<home>/.minimal-terminal/bots`.
-pub fn bots_root(env_dir: Option<&Path>, home: Option<&Path>) -> Option<PathBuf> {
-    match env_dir.filter(|p| p.is_absolute()) {
-        Some(d) => Some(d.to_path_buf()),
-        None => Some(home?.join(".minimal-terminal/bots")),
-    }
-}
-
 /// The directory of the bot homes: `<root>/bots` of the unit root (`$MINIMAL_TERMINAL_ROOT`, else `~/.minimal-terminal`).
 pub fn default_root() -> Option<PathBuf> {
     crate::unit::default_root().map(|r| r.join("bots"))
@@ -139,24 +129,6 @@ pub fn pane_id(name: &str) -> Option<u64> {
     (!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then(|| n.parse().ok()).flatten()
 }
 
-/// Inbox of a pane (`<root>/.panes/pane-<id>/inbox/pending`): replies to it that could not be typed in (pane closed)
-/// stay here. Panes are not bots: no `bot.yaml`, never listed, nothing in peers.yaml.
-pub fn pane_pending_dir(root: &Path, pane: &str) -> PathBuf {
-    root.join(".panes").join(pane).join("inbox").join("pending")
-}
-
-/// Has `pane` (`pane-<id>`) sent something to `bot`? Replies to a pane are only allowed to answer such a request.
-pub fn pane_has_written_to(root: &Path, bot: &str, pane: &str) -> bool {
-    let suffix = format!("-{pane}.md");
-    ["delivered", "pending"].iter().any(|d| {
-        std::fs::read_dir(root.join(bot).join("inbox").join(d))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .any(|e| e.file_name().to_string_lossy().ends_with(&suffix))
-    })
-}
-
 /// A fresh, empty workdir `<base>/<random>` (what `bot copy` and the samples get; `bot create` with an empty answer).
 pub fn alloc_workdir(base: &Path) -> Result<PathBuf, String> {
     let w = base.join(random_suffix());
@@ -184,28 +156,11 @@ pub fn resolve_workdir(input: &str, home: Option<&Path>, cwd: &Path) -> Result<P
     Ok(p)
 }
 
-const AGENTS_MD: &str = "\
-# {name}
-
-You are {name}, a bot (Claude Code or Antigravity CLI). This folder is your home.
-
-- ROLE.md says who you are and how you work. Change it only when your owner asks.
-- Environment: write memory with absolute paths under this home, not under your working directory. Never store secrets (tokens, passwords, keys).
-- How to record memory (MEMORY.md, memory/, memory/journal/) is given in the intro your session starts with, which is regenerated at every run. If this file disagrees with the intro, the intro wins.
-
-minimal-terminal writes this file, CLAUDE.md and bot.yaml at create time; you may edit bot.yaml only when asked.
-";
-
 pub(crate) const MEMORY_MD: &str = "# Memory\n\n## 持ち主の指示\n\n<!-- 持ち主が書く欄。bot は勝手に変えない・消さない。矛盾したらこちらを優先 -->\n\n## 学んだこと\n\n<!-- bot が書く欄: `- YYYY-MM-DD 事実 (詳細は memory/<topic>.md)`。秘密は書かない -->\n";
 
 /// Create the bot directory and its files. Fails if the bot exists.
 pub fn create(root: &Path, name: &str, workdir: &Path) -> Result<PathBuf, String> {
     create_with(root, name, workdir, ClaudeOpts::default())
-}
-
-/// [`create`] for a bot that runs `agent` (`bot create --agent agy`).
-pub fn create_agent(root: &Path, name: &str, workdir: &Path, agent: Agent) -> Result<PathBuf, String> {
-    create_with_agent(root, name, workdir, ClaudeOpts::default(), agent)
 }
 
 /// [`create`] with the `claude:` section of bot.yaml given (shared with `team create`).
@@ -335,11 +290,11 @@ pub fn bots_sharing_workdir(root: &Path, dir: &Path) -> Vec<String> {
     list(root).into_iter().filter(|(c, _)| canon(Path::new(&c.workdir)) == want).map(|(c, _)| c.name).collect()
 }
 
-/// Copy bot `src` to a new bot `new_name`: bot.yaml (name and workdir replaced, claude options kept) and ROLE.md
-/// (with a first line saying whose copy it is); AGENTS.md / CLAUDE.md / MEMORY.md are made anew for the new name.
-/// inbox, `.run/`, the journal and past memory, and session history are not carried over, and nothing of the source
-/// is written. The home is built in a hidden temp directory and renamed into place, so a failure leaves no bot (and
-/// no workdir made for it) behind.
+/// Copy bot `src` to a new bot unit `new_name`: its own home, outbox, mailbox and manifest (agent, model, profiles
+/// and grants kept, links not) and ROLE.md (with a first line saying whose copy it is); AGENTS.md / CLAUDE.md /
+/// MEMORY.md are made anew for the new name. `.run/`, the journal and past memory, and session history are not carried
+/// over, and nothing of the source is written. The unit is made atomically (`unit_ops::create`); a failure afterwards
+/// removes the workdir made for the copy.
 pub fn copy_bot(root: &Path, src: &str, new_name: &str, opts: &CopyOpts) -> Result<Copied, String> {
     copy_bot_in(root, src, new_name, opts, &default_workdirs_root())
 }
@@ -832,9 +787,6 @@ pub const HOOK_CHARS: usize = 9000;
 /// the session starts, so a file that grows afterwards can only use the slots reserved here. MEMORY.md grows by
 /// appending, hence the most slots (4 x 9,000 = 36,000 chars; the bots measured in #60 were ~1,350 chars in total).
 pub const CONTEXT_SLOTS: [(&str, usize); 3] = [("AGENTS.md", 2), ("ROLE.md", 1), ("MEMORY.md", 4)];
-/// `--part` value of the hook that prints the unread messages.
-pub const UNREAD_PART: &str = "unread";
-
 /// `--part` value of the hook that prints the recent journal. Its own hook (not a MEMORY.md slot) so that its output
 /// never competes with the files for the 10,000-char cap (#62).
 pub const JOURNAL_PART: &str = "journal";
@@ -969,14 +921,11 @@ pub fn context_part(home: &Path, file: &str, part: usize, slots: usize) -> Strin
     out
 }
 
-/// What the SessionStart hook for `part` prints: `AGENTS.md:1`, `MEMORY.md:3`, ... or `unread`.
+/// What the SessionStart hook for `part` prints: `AGENTS.md:1`, `MEMORY.md:3`, ... or `journal`.
 /// `session` is the running session's name (`--session` of the hook), used only to mark its own journal lines.
 pub fn context_for(home: &Path, part: &str, session: Option<&str>) -> String {
     if part == JOURNAL_PART {
         return journal_context(home, session);
-    }
-    if part == UNREAD_PART {
-        return if messaging_available() { unread_section(home) } else { String::new() };
     }
     let Some((file, n)) = part.rsplit_once(':') else { return String::new() };
     let (Some((_, slots)), Ok(n)) = (CONTEXT_SLOTS.iter().find(|(f, _)| *f == file), n.parse::<usize>()) else { return String::new() };
@@ -992,7 +941,6 @@ pub fn context(home: &Path) -> String {
         }
     }
     out.push_str(&context_for(home, JOURNAL_PART, None));
-    out.push_str(&context_for(home, UNREAD_PART, None));
     out
 }
 
@@ -1000,198 +948,10 @@ pub fn context(home: &Path) -> String {
 pub fn context_parts() -> Vec<String> {
     let mut v: Vec<String> = CONTEXT_SLOTS.iter().flat_map(|(f, k)| (1..=*k).map(move |n| format!("{f}:{n}"))).collect();
     v.push(JOURNAL_PART.to_string());
-    v.push(UNREAD_PART.to_string());
     v
 }
 
 // ---- bot 間メッセージ (docs/bot-spec.md「bot 間メッセージ」) ----
-
-/// One destination a bot may send to (`peers.yaml` in the sender's bot home).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Peer {
-    /// The receiving bot's name.
-    pub bot: String,
-    /// Fixed session name (`mt-bot-<bot>-NN`); absent = the receiver's most recently used open session.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session: Option<String>,
-    /// Other names the user may call it ("レビュアーにやらせて").
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub alias: Vec<String>,
-    /// What it is good for; shown to the sender's claude so it can pick.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PeersFile {
-    #[serde(default)]
-    peers: Vec<Peer>,
-}
-
-/// `<home>/peers.yaml`. A missing file = no peers = messaging is off for this bot.
-pub fn load_peers(home: &Path) -> Result<Vec<Peer>, String> {
-    let p = home.join("peers.yaml");
-    let text = match std::fs::read_to_string(&p) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(format!("{}: {e}", p.display())),
-    };
-    let f: PeersFile = serde_yaml_ng::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))?;
-    for peer in &f.peers {
-        validate_name(&peer.bot).map_err(|e| format!("{}: {e}", p.display()))?;
-    }
-    Ok(f.peers)
-}
-
-/// Serialize one peer as a block-list item under `peers:`, indented like the file's existing items.
-fn peer_item(p: &Peer, existing: &str) -> Result<String, String> {
-    let y = serde_yaml_ng::to_string(&vec![p.clone()]).map_err(|e| e.to_string())?;
-    let indent: String = existing
-        .lines()
-        .find(|l| l.trim_start().starts_with("- "))
-        .map(|l| l.chars().take_while(|c| c.is_whitespace()).collect())
-        .unwrap_or_default();
-    Ok(y.lines().map(|l| format!("{indent}{l}\n")).collect())
-}
-
-fn write_peers(home: &Path, peers: &[Peer]) -> Result<(), String> {
-    #[derive(Serialize)]
-    struct Out<'a> {
-        peers: &'a [Peer],
-    }
-    let y = serde_yaml_ng::to_string(&Out { peers }).map_err(|e| e.to_string())?;
-    let p = home.join("peers.yaml");
-    write_atomic(&p, &y).map_err(|e| format!("cannot write {}: {e}", p.display()))
-}
-
-/// Replace `path` with `text` atomically: write a temp file in the same directory, then rename it over `path`, so a
-/// reader sees the old or the new content, never a half-written file. (Concurrent read-modify-write cycles can still
-/// lose an update; peers.yaml is rarely edited and a lost entry is re-added by the next `send` / `peers add`.)
-fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let tmp = path.with_file_name(format!(".{name}.tmp-{}", std::process::id()));
-    match std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, path)) {
-        Ok(()) => Ok(()),
-        Err(_) => {
-            // No temp file can be made next to it (a bot's sandbox allows writing `peers.yaml` itself, not its
-            // directory): write in place, as before.
-            let _ = std::fs::remove_file(&tmp);
-            std::fs::write(path, text)
-        }
-    }
-}
-
-/// What `add_peer` did.
-#[derive(Debug, PartialEq, Eq)]
-pub enum PeerChange {
-    Added,
-    Updated,
-}
-
-/// Register `peer` in `<root>/<from>/peers.yaml`. Checks: both bots exist, not itself, valid names.
-/// A destination already registered is *updated* (aliases are merged, `description`/`session` replaced when given), not duplicated.
-/// A new destination is appended as text, so comments and layout of the file survive; an update (or a file that is
-/// not a plain `peers:` block list, e.g. `peers: []`) rewrites the whole file, which drops its comments.
-pub fn add_peer(root: &Path, from: &str, peer: Peer) -> Result<PeerChange, String> {
-    load(root, from)?;
-    validate_name(&peer.bot)?;
-    if peer.bot == from {
-        return Err("a bot cannot be its own peer".into());
-    }
-    load(root, &peer.bot).map_err(|e| format!("peer: {e}"))?;
-    if let Some(s) = &peer.session {
-        let ok = s.starts_with(&format!("mt-bot-{}", peer.bot)) && !s.contains(|c: char| c.is_control() || c.is_whitespace());
-        if !ok {
-            return Err(format!("session must be a session name of `{}` (mt-bot-{}-NN)", peer.bot, peer.bot));
-        }
-    }
-    if peer.alias.iter().any(|a| a.trim().is_empty() || a.contains(|c: char| c.is_control())) {
-        return Err("invalid alias".into());
-    }
-    let home = root.join(from);
-    let mut peers = load_peers(&home)?;
-    for a in &peer.alias {
-        if find_peer(&peers, a).is_some_and(|o| o.bot != peer.bot) {
-            return Err(format!("alias `{a}` is already used by another peer"));
-        }
-    }
-    if let Some(cur) = peers.iter_mut().find(|p| p.bot == peer.bot) {
-        for a in peer.alias {
-            if !cur.alias.iter().any(|x| x.to_lowercase() == a.to_lowercase()) {
-                cur.alias.push(a);
-            }
-        }
-        if peer.description.is_some() {
-            cur.description = peer.description;
-        }
-        if peer.session.is_some() {
-            cur.session = peer.session;
-        }
-        write_peers(&home, &peers)?;
-        return Ok(PeerChange::Updated);
-    }
-    let path = home.join("peers.yaml");
-    let text = std::fs::read_to_string(&path).unwrap_or_default();
-    let plain_block = text.lines().any(|l| l.trim_end() == "peers:") && !peers.is_empty();
-    if plain_block {
-        let mut t = text;
-        if !t.ends_with('\n') {
-            t.push('\n');
-        }
-        let item = peer_item(&peer, &t)?;
-        t.push_str(&item);
-        std::fs::write(&path, t).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-    } else {
-        peers.push(peer);
-        write_peers(&home, &peers)?;
-    }
-    Ok(PeerChange::Added)
-}
-
-/// Remove the destination `bot` from peers.yaml (rewrites the file; comments are dropped). Returns whether it was there.
-pub fn remove_peer(root: &Path, from: &str, bot: &str) -> Result<bool, String> {
-    load(root, from)?;
-    let home = root.join(from);
-    let mut peers = load_peers(&home)?;
-    let n = peers.len();
-    peers.retain(|p| p.bot != bot);
-    if peers.len() == n {
-        return Ok(false);
-    }
-    write_peers(&home, &peers)?;
-    Ok(true)
-}
-
-/// The peer the user (or claude) means by `query`: bot name or alias, case-insensitive, exact.
-pub fn find_peer<'a>(peers: &'a [Peer], query: &str) -> Option<&'a Peer> {
-    let q = query.trim().to_lowercase();
-    peers.iter().find(|p| p.bot.to_lowercase() == q || p.alias.iter().any(|a| a.trim().to_lowercase() == q))
-}
-
-/// Error text for `bot send` when `to` matches no peer of `from`: lists the current destinations (name, aliases,
-/// description) and how to register one, so the sending claude can fix it by itself.
-pub fn unknown_peer_message(from: &str, to: &str, peers: &[Peer]) -> String {
-    let mut s = format!("`{to}` は `{from}` の宛先 (peers.yaml) に無い。");
-    if peers.is_empty() {
-        s.push_str("宛先が未登録。");
-    } else {
-        s.push_str("現在の宛先:");
-        for p in peers {
-            s.push_str(&format!("\n  - {}", p.bot));
-            if !p.alias.is_empty() {
-                s.push_str(&format!(" (alias: {})", p.alias.join(", ")));
-            }
-            if let Some(d) = p.description.as_deref().filter(|d| !d.trim().is_empty()) {
-                s.push_str(&format!(" -- {}", d.trim()));
-            }
-        }
-        s.push_str("\n上の bot 名か alias で指定し直す。");
-    }
-    s.push_str(&format!("\n登録: `bot peers add {from} {to} [--alias A] [--description D]` (`{to}` は実在する bot 名)"));
-    s
-}
 
 /// The tracked settings-tab pane if it is still alive; otherwise the stale id is dropped (`None`).
 pub fn live_tracked<T: Copy>(tracked: &mut Option<T>, alive: impl Fn(T) -> bool) -> Option<T> {
@@ -1279,192 +1039,6 @@ pub const ENV_BOT_SESSION: &str = "MINIMAL_TERMINAL_BOT_SESSION";
 /// The bot a session runs as (`bot send`, `bot unread`, ... use it when `--from` / `--bot` is left out). Not a proof of
 /// identity, only a shorthand: what a bot may do is what the sandbox and its grants allow.
 pub const ENV_BOT: &str = "MINIMAL_TERMINAL_BOT";
-
-/// The sender's session name for bot `from`: `$MINIMAL_TERMINAL_BOT_SESSION` when it belongs to that bot.
-pub fn sender_session(from: &str, env: Option<String>) -> Option<String> {
-    env.filter(|s| s.starts_with(&format!("mt-bot-{from}-")))
-}
-
-/// Longest message body accepted (bytes); it goes into a file, only a one-line pointer is typed into the receiver.
-pub const MAX_MESSAGE: usize = 64 * 1024;
-
-pub fn pending_dir(root: &Path, to: &str) -> PathBuf {
-    root.join(to).join("inbox").join("pending")
-}
-
-/// Write a message for bot `to` into its `inbox/pending/` as `<unix-ms>-<from>.md`. Returns the file.
-pub fn write_message(root: &Path, from: &str, to: &str, body: &str, unix_ms: u128) -> Result<PathBuf, String> {
-    write_message_from(root, from, None, to, body, unix_ms)
-}
-
-/// `write_message` that also records the sender's session name in the header (`from` bots only).
-pub fn write_message_from(root: &Path, from: &str, from_session: Option<&str>, to: &str, body: &str, unix_ms: u128) -> Result<PathBuf, String> {
-    if pane_id(from).is_none() {
-        validate_name(from)?;
-    }
-    validate_name(to)?;
-    write_message_in_from(&pending_dir(root, to), from, from_session, to, body, unix_ms)
-}
-
-/// `write_message` into an explicit pending directory (a pane's, see `pane_pending_dir`); names are not checked.
-pub fn write_message_in(dir: &Path, from: &str, to: &str, body: &str, unix_ms: u128) -> Result<PathBuf, String> {
-    write_message_in_from(dir, from, None, to, body, unix_ms)
-}
-
-fn write_message_in_from(dir: &Path, from: &str, from_session: Option<&str>, to: &str, body: &str, unix_ms: u128) -> Result<PathBuf, String> {
-    use std::io::Write;
-    if body.trim().is_empty() {
-        return Err("empty message".into());
-    }
-    if body.len() > MAX_MESSAGE {
-        return Err(format!("message too long (max {MAX_MESSAGE} bytes)"));
-    }
-    std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    for n in 0..1000 {
-        // Same millisecond: `<ms>.<n>-<from>.md` still sorts after `<ms>-<from>.md`.
-        let ms = if n == 0 { unix_ms.to_string() } else { format!("{unix_ms}.{n}") };
-        let path = dir.join(format!("{ms}-{from}.md"));
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(mut f) => {
-                let who = from_session.map(|s| format!("{from} (session {s})")).unwrap_or_else(|| from.to_string());
-                let text = format!("# メッセージ from {who} to {to}\n\n{}\n", body.trim_end());
-                f.write_all(text.as_bytes()).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-                return Ok(path);
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(format!("cannot write {}: {e}", path.display())),
-        }
-    }
-    Err("cannot pick a free message file name".into())
-}
-
-/// Adds the cause and the fix to a write error that is the sandbox refusing (`Operation not permitted` /
-/// `Permission denied`) when `bot send` writes into `to`'s inbox (#128). Other errors pass through unchanged.
-pub fn explain_write_denied(err: String, root: &Path, to: &str) -> String {
-    if !(err.contains("Operation not permitted") || err.contains("Permission denied")) {
-        return err;
-    }
-    let dir = pending_dir(root, to);
-    format!(
-        "{err}\nsandbox がこの書き込みを許可していない可能性が高い。許可は bot の起動時に固定され、その時点で存在した bot の inbox だけが入る。`{to}` が起動後に作られた bot なら、このセッションを開き直す (再起動) と通る。再起動できないときは bot.yaml の claude.extra_write_paths に {} を足す。"
-        , dir.parent().unwrap_or(&dir).display()
-    )
-}
-
-/// Move a pending message to `inbox/delivered/` (same file name). Returns the new path.
-pub fn mark_delivered(pending: &Path) -> Result<PathBuf, String> {
-    let name = pending.file_name().ok_or("bad message path")?;
-    let dir = pending.parent().and_then(Path::parent).ok_or("bad message path")?.join("delivered");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    let to = dir.join(name);
-    std::fs::rename(pending, &to).map_err(|e| format!("cannot move {}: {e}", pending.display()))?;
-    Ok(to)
-}
-
-/// Pending messages of a bot, oldest first.
-pub fn unread(home: &Path) -> Vec<PathBuf> {
-    let mut v: Vec<PathBuf> = std::fs::read_dir(home.join("inbox").join("pending"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "md"))
-        .collect();
-    v.sort();
-    v
-}
-
-/// The line typed into the receiver: a Claude Code `@file` mention (claude loads the file as context), the ask, and
-/// how to reply (`to` is the receiving bot, `exe` the binary). The sender is registered as a peer of the receiver
-/// by `bot send`, so the reply command works as is.
-pub fn mention_line(file: &Path, from: &str, to: &str, exe: &Path) -> String {
-    mention_line_from(file, from, None, to, exe)
-}
-
-/// `mention_line` naming the sender's session too (`from_session`), so the receiver can tell which of the
-/// sender's sessions asked. The reply still goes to the bot (its most recently focused session).
-pub fn mention_line_from(file: &Path, from: &str, from_session: Option<&str>, to: &str, exe: &Path) -> String {
-    let f = file.display().to_string();
-    // `@path` ends at whitespace, so a path with spaces cannot be mentioned; fall back to a plain path.
-    let at = if f.contains(char::is_whitespace) { f } else { format!("@{f}") };
-    let e = shell_quote(&exe.to_string_lossy());
-    if pane_id(from).is_some() {
-        // A plain pane is no peer: nothing to register, reply straight to `pane-<id>`.
-        return format!(
-            "通常ペイン {from} (bot ではない Claude Code) からメッセージが届きました: {at} を読んで、依頼内容に対応してください。返信が必要なら Bash で `{e} bot send --from {to} {from} '<内容>'` を実行する (返信はそのペインに @ メンション行として入力される)。"
-        );
-    }
-    let who = from_session.map(|s| format!("{from} (セッション {s})")).unwrap_or_else(|| from.to_string());
-    format!(
-        "bot {who} からメッセージが届きました: {at} を読んで、依頼内容に対応してください。返信が必要なら Bash で `{e} bot send --from {to} {from} '<内容>'` を実行する (送れなければ先に `{e} bot peers add {to} {from}`)。"
-    )
-}
-
-/// The line typed into a pane that asked a bot something: the bot's reply as an `@file` mention.
-pub fn reply_line(file: &Path, from: &str) -> String {
-    let f = file.display().to_string();
-    let at = if f.contains(char::is_whitespace) { f } else { format!("@{f}") };
-    format!("bot {from} から返信が届きました: {at} を読んで、内容に対応してください (ユーザーが頼んだ件の返事なら、結果をユーザーに伝える)。")
-}
-
-/// Make sure `to` can reply to `from`: register `from` as a peer of `to` unless it already is (existing entries,
-/// aliases and sessions are left alone). Errors (e.g. `from` is not a bot) are returned for the caller to report.
-pub fn ensure_reply_peer(root: &Path, to: &str, from: &str) -> Result<bool, String> {
-    if load_peers(&root.join(to))?.iter().any(|p| p.bot == from) {
-        return Ok(false);
-    }
-    add_peer(root, to, Peer { bot: from.to_string(), session: None, alias: Vec::new(), description: None })?;
-    Ok(true)
-}
-
-/// Appended to the bot's system prompt, whether or not `claude` is on the app's PATH (the bot's own PATH is what `send`
-/// checks): how to message other bots and register destinations.
-/// `peers` may be empty. The list is the state at launch; `send` reads peers.yaml at send time.
-pub fn peers_intro(name: &str, peers: &[Peer], exe: &Path) -> String {
-    let e = shell_quote(&exe.to_string_lossy());
-    let list: Vec<String> = peers
-        .iter()
-        .map(|p| {
-            let mut s = p.bot.clone();
-            if !p.alias.is_empty() {
-                s.push_str(&format!(" (呼び名: {})", p.alias.join(", ")));
-            }
-            if let Some(d) = &p.description {
-                s.push_str(&format!(" — {d}"));
-            }
-            s
-        })
-        .collect();
-    let now = if list.is_empty() { "登録済みの宛先は無い".to_string() } else { format!("起動時の宛先: {}", list.join(" / ")) };
-    format!(
-        "他 bot への依頼: 「XXX にこれをやらせて」と言われたら Bash で `{e} bot send --from {name} <宛先> '<自己完結の依頼内容>'` を実行する。他 bot への依頼は必ず `{e} bot send --from {name}` で行う。相手の inbox/pending に直接ファイルを置いても届かない (配信は send が相手のセッションへ入力することで行う)。宛先は事前登録制で、未登録なら先に `{e} bot peers add {name} <宛先bot> [--alias 呼び名]` を実行する (「送信先に XXX を追加して」も同じ)。登録は開いたままのセッションでも send 時に読まれる。確認は `{e} bot peers {name}`。{now}。"
-    )
-}
-
-/// What a bot sees at session start about messages that arrived while it had no open session.
-/// Each listed message is moved to `inbox/delivered/` as it is listed (the list names the new path), so the
-/// next session does not show it again. A message that cannot be moved stays in `pending` and is listed there
-/// (never dropped); one that is already gone (another session took it) is skipped.
-fn unread_section(home: &Path) -> String {
-    let files = unread(home);
-    let mut items = Vec::new();
-    for f in files {
-        match mark_delivered(&f) {
-            Ok(to) => items.push(to),
-            Err(_) if !f.exists() => {}
-            Err(_) => items.push(f),
-        }
-    }
-    if items.is_empty() {
-        return String::new();
-    }
-    let mut out = String::from("# 未読メッセージ (他の bot から。読んで対応すること)\n\n");
-    for f in items {
-        out.push_str(&format!("- @{}\n", f.display()));
-    }
-    out.push('\n');
-    out
-}
 
 /// What a bot session is doing, as written by the activity hooks (`bot state`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1556,15 +1130,6 @@ pub fn aggregate(sessions: impl IntoIterator<Item = Option<Activity>>) -> Option
     sessions.into_iter().flatten().max_by_key(|a| rank(*a))
 }
 
-/// Expand a leading `~` / `~/` with `$HOME`.
-fn expand_tilde(p: &str) -> String {
-    match (p.strip_prefix("~/"), std::env::var("HOME")) {
-        (Some(rest), Ok(h)) => format!("{}/{rest}", h.trim_end_matches('/')),
-        (None, Ok(h)) if p == "~" => h,
-        _ => p.to_string(),
-    }
-}
-
 /// Which earlier conversation `run_command` picks up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Resume<'a> {
@@ -1636,21 +1201,38 @@ fn full_intro(cfg: &BotConfig, home: &Path, exe: &Path, session: &str, rules: bo
 /// agy-specific paragraph of the intro file. The files claude gets through SessionStart hooks are embedded below
 /// it (`agy_context`), so there is nothing more to read at start; the paragraph says what the embedded part is.
 fn agy_addendum() -> String {
-    " 【agy 向け】agy には SessionStart フックも `--append-system-prompt` も無いので、claude の bot なら起動時に会話へ注入される内容 (AGENTS.md・ROLE.md・MEMORY.md・直近の journal・未読メッセージ) を、このファイルの末尾「起動時のコンテキスト」に埋め込んである。起動時点のスナップショットなので、MEMORY.md や journal に書く前には該当ファイルを読み直すこと。未読メッセージはこの起動で `inbox/delivered/` へ移し済み (一覧の @ のパスを読んで対応する)。".to_string()
+    " 【agy 向け】agy には SessionStart フックも `--append-system-prompt` も無いので、claude の bot なら起動時に会話へ注入される内容 (AGENTS.md・ROLE.md・MEMORY.md・直近の journal・未読メッセージ) を、このファイルの末尾「起動時のコンテキスト」に埋め込んである。起動時点のスナップショットなので、MEMORY.md や journal に書く前には該当ファイルを読み直すこと。未読メッセージはこの起動で `mailbox/<自分>/delivered/` へ移し済み (一覧の @ のパスを読んで対応する)。".to_string()
 }
 
 /// What an agy bot has to read itself when the intro file cannot be written (the short inline prompt only).
 fn agy_read_list(home: &Path) -> String {
     let h = home.display();
     format!(
-        " 【agy 向け】SessionStart フックが無いので、最初に自分で次を読むこと: {h}/AGENTS.md・{h}/ROLE.md・{h}/MEMORY.md、{h}/memory/journal/ の直近のファイル (前のセッションの作業の記録。`[開始]`/`[途中]` のまま終わった作業は持ち主に確認せずに引き継がない)、{h}/inbox/pending/ の未読メッセージ (読んだら対応し、`inbox/delivered/` へ移す)。"
+        " 【agy 向け】SessionStart フックが無いので、最初に自分で次を読むこと: {h}/AGENTS.md・{h}/ROLE.md・{h}/MEMORY.md、{h}/memory/journal/ の直近のファイル (前のセッションの作業の記録。`[開始]`/`[途中]` のまま終わった作業は持ち主に確認せずに引き継がない)、`bot unread` の出力 (未読メッセージ。`@` のパスを読んで対応する)。"
     )
 }
 
 /// The SessionStart hook output of claude bots (every `bot context` part, in hook order), for the intro file.
 fn agy_context(home: &Path, session: &str) -> String {
-    let body: String = context_parts().iter().map(|p| context_for(home, p, Some(session))).collect();
+    let mut body: String = context_parts().iter().map(|p| context_for(home, p, Some(session))).collect();
+    body.push_str(&unread_text(home));
     format!("\n\n---\n# 起動時のコンテキスト (セッション {session})\n\n{body}")
+}
+
+/// The messages waiting in the bot's mailbox (what `bot unread` prints for a claude bot's SessionStart hook), moved
+/// to `delivered/` as they are listed. Empty when there are none.
+fn unread_text(home: &Path) -> String {
+    let (Some(name), Some(root)) = (home.file_name().and_then(|n| n.to_str()), home.parent().and_then(Path::parent)) else { return String::new() };
+    let got = crate::delivery::take_unread(root, name);
+    if got.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("# 未読メッセージ (他の bot・持ち主から。読んで対応すること)\n\n");
+    for (_, f) in got {
+        out.push_str(&format!("- @{}\n", f.display()));
+    }
+    out.push('\n');
+    out
 }
 
 /// The command line of an `agent: agy` bot: `agy -i "<first prompt>"` (the intro, with the recording rules and the
@@ -1686,7 +1268,7 @@ fn agy_command(cfg: &BotConfig, home: &Path, exe: &Path, resume: Resume, session
         let prompt = if files_ok {
             format!("{resumed}`{}` を読み、その指示に従ってください (あなたは bot {}、セッション名 {session_name}。記録の `[…]` には以後この名前を使う)。", intro_file.display(), cfg.name)
         } else {
-            // The rules and peers paragraph would overflow the line: the short intro only.
+            // The rules would overflow the line: the short intro only.
             format!("{}{}", intro(&cfg.name, session_name, home), agy_read_list(home))
         };
         parts.extend(["-i".into(), shell_quote(&prompt)]);
@@ -1799,11 +1381,6 @@ impl<T: Copy + PartialEq> PaneTracker<T> {
         Some(e.1)
     }
 
-    /// The pane running session `name`, if open, without changing the order.
-    pub fn find(&self, bot: &str, name: &str, alive: impl Fn(T) -> bool) -> Option<T> {
-        self.panes.get(bot)?.iter().find(|(n, id)| n == name && alive(*id)).map(|(_, id)| *id)
-    }
-
     /// The pane `id` was focused: if it runs a bot session, that session becomes the most recent of its bot.
     /// Returns whether the order changed.
     pub fn touch(&mut self, id: T) -> bool {
@@ -1853,14 +1430,6 @@ mod tests {
     fn config_view_command_quotes_the_root() {
         assert_eq!(config_view_command(Path::new("/home/u/.minimal-terminal/bots")), "cd '/home/u/.minimal-terminal/bots' && ls */");
         assert_eq!(config_view_command(Path::new("/a b/it's")), r"cd '/a b/it'\''s' && ls */");
-    }
-
-    #[test]
-    fn config_view_command_follows_env_root() {
-        let root = super::bots_root(Some(Path::new("/tmp/x bots")), Some(Path::new("/home/u"))).unwrap();
-        assert_eq!(config_view_command(&root), "cd '/tmp/x bots' && ls */");
-        let root = super::bots_root(None, Some(Path::new("/home/u"))).unwrap();
-        assert_eq!(config_view_command(&root), "cd '/home/u/.minimal-terminal/bots' && ls */");
     }
 
     #[test]
@@ -2041,15 +1610,6 @@ mod tests {
         for bad in ["", "-x", "a b", "a/b", "..", "日本", "a.b", &"x".repeat(65)] {
             assert!(validate_name(bad).is_err(), "{bad}");
         }
-    }
-
-    #[test]
-    fn root_selection() {
-        let h = Path::new("/Users/me");
-        assert_eq!(bots_root(None, Some(h)), Some(PathBuf::from("/Users/me/.minimal-terminal/bots")));
-        assert_eq!(bots_root(Some(Path::new("/t")), Some(h)), Some(PathBuf::from("/t")));
-        assert_eq!(bots_root(Some(Path::new("rel")), Some(h)), bots_root(None, Some(h)));
-        assert_eq!(bots_root(None, None), None);
     }
 
     #[test]
@@ -2254,14 +1814,6 @@ mod tests {
     }
 
     #[test]
-    fn write_denied_error_names_cause_and_fix() {
-        let root = Path::new("/r");
-        let m = explain_write_denied("cannot write /r/x/inbox/pending/1.md: Operation not permitted (os error 1)".into(), root, "x");
-        assert!(m.contains("再起動") && m.contains("extra_write_paths") && m.contains("/r/x/inbox"), "{m}");
-        assert_eq!(explain_write_denied("empty message".into(), root, "x"), "empty message");
-    }
-
-    #[test]
     fn record_rules_say_journal_is_a_standalone_command() {
         let r = record_rules("s", Path::new("/h"));
         assert!(r.contains("単独の Bash コマンド") && r.contains("連結しない"));
@@ -2314,10 +1866,10 @@ mod tests {
     }
 
     #[test]
-    fn journal_part_is_a_hook_between_memory_and_unread() {
+    fn journal_part_is_the_last_hook_after_memory() {
         let parts = context_parts();
-        assert_eq!(parts[parts.len() - 2..], ["journal".to_string(), "unread".to_string()]);
-        assert_eq!(parts.len(), 9);
+        assert_eq!(parts[parts.len() - 2..], ["MEMORY.md:4".to_string(), "journal".to_string()]);
+        assert_eq!(parts.len(), 8);
     }
 
     #[test]
@@ -2383,6 +1935,18 @@ mod tests {
         std::fs::write(d.join("AGENTS.md"), "\n").unwrap();
         assert!(!context(&d).contains("AGENTS.md"));
         assert!(c.contains("Reviewer") && c.contains("- 2026-01-01 fact"));
+    }
+
+    #[test]
+    fn claude_is_found_only_as_an_executable_on_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tmp("path");
+        assert!(!claude_on_path(None));
+        assert!(!claude_on_path(Some(d.as_os_str())));
+        std::fs::write(d.join("claude"), "#!/bin/sh\n").unwrap();
+        assert!(!claude_on_path(Some(d.as_os_str())), "not executable");
+        std::fs::set_permissions(d.join("claude"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(claude_on_path(Some(d.as_os_str())));
     }
 
     #[test]
@@ -2588,62 +2152,6 @@ mod tests {
     }
 
     #[test]
-    fn peers_load_and_find() {
-        let home = tmp("peers");
-        assert!(load_peers(&home).unwrap().is_empty());
-        std::fs::write(
-            home.join("peers.yaml"),
-            "peers:\n  - bot: reviewer\n    alias: [レビュアー, Review]\n    description: コードレビュー\n  - bot: ops\n    session: mt-bot-ops-02\n",
-        )
-        .unwrap();
-        let p = load_peers(&home).unwrap();
-        assert_eq!(p.len(), 2);
-        assert_eq!(find_peer(&p, "レビュアー").unwrap().bot, "reviewer");
-        assert_eq!(find_peer(&p, "REVIEW").unwrap().bot, "reviewer");
-        assert_eq!(find_peer(&p, "ops").unwrap().session.as_deref(), Some("mt-bot-ops-02"));
-        assert!(find_peer(&p, "nobody").is_none());
-        std::fs::write(home.join("peers.yaml"), "peers:\n  - bot: ../x\n").unwrap();
-        assert!(load_peers(&home).is_err());
-        std::fs::write(home.join("peers.yaml"), "peers:\n  - bot: a\n    typo: 1\n").unwrap();
-        assert!(load_peers(&home).is_err());
-        std::fs::remove_dir_all(&home).unwrap();
-    }
-
-    #[test]
-    fn unread_section_moves_listed_messages_to_delivered() {
-        let root = tmp("unread-move");
-        let home = root.join("b");
-        std::fs::create_dir_all(&home).unwrap();
-        assert_eq!(unread_section(&home), "");
-        let f1 = write_message(&root, "a", "b", "one", 100).unwrap();
-        let f2 = write_message(&root, "a", "b", "two", 100).unwrap();
-        let body = std::fs::read_to_string(&f1).unwrap();
-        let out = unread_section(&home);
-        let d1 = home.join("inbox/delivered").join(f1.file_name().unwrap());
-        let d2 = home.join("inbox/delivered").join(f2.file_name().unwrap());
-        assert!(out.contains(&format!("@{}", d1.display())) && out.contains(&format!("@{}", d2.display())), "{out}");
-        assert!(!out.contains("inbox/pending"));
-        assert!(unread(&home).is_empty() && !f1.exists() && !f2.exists());
-        assert_eq!(std::fs::read_to_string(&d1).unwrap(), body, "content unchanged");
-        assert_eq!(unread_section(&home), "", "not shown again");
-        std::fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
-    fn unread_section_keeps_listing_when_the_move_fails() {
-        let root = tmp("unread-fail");
-        let home = root.join("b");
-        std::fs::create_dir_all(&home).unwrap();
-        let f = write_message(&root, "a", "b", "one", 100).unwrap();
-        // `delivered` exists as a file, so the move cannot succeed.
-        std::fs::write(home.join("inbox/delivered"), "x").unwrap();
-        let out = unread_section(&home);
-        assert!(out.contains(&format!("@{}", f.display())), "{out}");
-        assert!(f.exists(), "stays pending");
-        std::fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
     fn focusing_a_pane_makes_its_session_the_most_recent() {
         let mut t = PaneTracker::<u32>::default();
         t.add("b", "b-01", 1);
@@ -2664,45 +2172,6 @@ mod tests {
     }
 
     #[test]
-    fn message_lifecycle() {
-        let root = tmp("msg");
-        std::fs::create_dir_all(root.join("b")).unwrap();
-        assert!(write_message(&root, "a", "b", "  ", 1).is_err());
-        assert!(write_message(&root, "../a", "b", "x", 1).is_err());
-        let f1 = write_message(&root, "a", "b", "やって", 100).unwrap();
-        let f2 = write_message(&root, "a", "b", "again", 100).unwrap();
-        assert_ne!(f1, f2);
-        assert!(std::fs::read_to_string(&f1).unwrap().contains("やって"));
-        assert_eq!(unread(&root.join("b")), vec![f1.clone(), f2.clone()]);
-        let d = mark_delivered(&f1).unwrap();
-        assert!(d.starts_with(root.join("b/inbox/delivered")) && d.is_file() && !f1.exists());
-        assert_eq!(unread(&root.join("b")), vec![f2]);
-        let line = mention_line(&d, "a", "b", Path::new("/x/mt"));
-        assert!(line.contains(&format!("@{}", d.display())) && !line.contains('\n'));
-        assert!(line.contains("bot send --from b a ") && line.contains("bot peers add b a"));
-        std::fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
-    fn claude_detection_and_intro() {
-        use std::os::unix::fs::PermissionsExt;
-        let d = tmp("path");
-        assert!(!claude_on_path(None));
-        assert!(!claude_on_path(Some(d.as_os_str())));
-        std::fs::write(d.join("claude"), "#!/bin/sh\n").unwrap();
-        assert!(!claude_on_path(Some(d.as_os_str())), "not executable");
-        std::fs::set_permissions(d.join("claude"), std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(claude_on_path(Some(d.as_os_str())));
-        let peers = vec![Peer { bot: "rev".into(), session: None, alias: vec!["レビュアー".into()], description: Some("review".into()) }];
-        let t = peers_intro("me", &peers, Path::new("/app/mt"));
-        assert!(t.contains("bot send --from me") && t.contains("bot peers add me") && t.contains("rev (呼び名: レビュアー) — review"));
-        let t = peers_intro("me", &[], Path::new("/app/mt"));
-        assert!(t.contains("bot peers add me") && t.contains("登録済みの宛先は無い"));
-        assert!(t.contains("inbox/pending に直接ファイルを置いても届かない") && t.contains("bot send --from me"));
-        std::fs::remove_dir_all(&d).unwrap();
-    }
-
-    #[test]
     fn pane_ids_are_reserved_and_not_bot_names() {
         assert_eq!(pane_id("pane-30064771105"), Some(30064771105));
         for n in ["pane", "pane-", "pane-x", "pane-1a", "mt-pane-1", "Pane-1"] {
@@ -2714,30 +2183,6 @@ mod tests {
     }
 
     #[test]
-    fn pane_messages_reply_straight_to_the_pane_without_peers() {
-        let line = mention_line(Path::new("/m/1-pane-7.md"), "pane-7", "mt-pdm", Path::new("/x/mt"));
-        assert!(line.contains("@/m/1-pane-7.md") && line.contains("bot send --from mt-pdm pane-7 '"), "{line}");
-        assert!(!line.contains("peers add"), "{line}");
-        assert!(reply_line(Path::new("/p/2-mt-pdm.md"), "mt-pdm").contains("@/p/2-mt-pdm.md"));
-    }
-
-    #[test]
-    fn replies_to_a_pane_need_a_request_from_that_pane() {
-        let root = std::env::temp_dir().join(format!("mt-pane-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        assert!(!pane_has_written_to(&root, "b", "pane-7"));
-        let d = write_message(&root, "pane-7", "b", "hi", 1).unwrap();
-        assert!(pane_has_written_to(&root, "b", "pane-7"), "pending counts");
-        mark_delivered(&d).unwrap();
-        assert!(pane_has_written_to(&root, "b", "pane-7"), "delivered counts");
-        assert!(!pane_has_written_to(&root, "b", "pane-8"));
-        assert!(!pane_has_written_to(&root, "b", "pane-77"), "suffix match must not mix ids");
-        let p = write_message_in(&pane_pending_dir(&root, "pane-7"), "b", "pane-7", "re", 2).unwrap();
-        assert!(p.starts_with(root.join(".panes/pane-7/inbox/pending")));
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
     fn full_intro_always_tells_where_the_command_really_is() {
         // Whatever the PATH of the app, the real binary path and the bot name are in, with the rules or without.
         let d = tmp("intro-send");
@@ -2746,20 +2191,7 @@ mod tests {
         for rules in [true, false] {
             let t = full_intro(&cfg, &d, exe, "mt-bot-me-01", rules);
             assert!(t.contains("`/Applications/x y/MinimalTerminal`") && t.contains("bot 名は me"), "{t}");
-            assert!(!t.contains("peers"), "{t}");
         }
-    }
-
-    #[test]
-    fn unknown_peer_message_lists_peers_and_how_to_register() {
-        let peers = vec![
-            Peer { bot: "rev".into(), session: None, alias: vec!["レビュアー".into()], description: Some("review".into()) },
-            Peer { bot: "dev".into(), session: None, alias: vec![], description: None },
-        ];
-        let m = unknown_peer_message("me", "zzz", &peers);
-        assert!(m.contains("- rev (alias: レビュアー) -- review") && m.contains("- dev") && m.contains("bot peers add me zzz"));
-        let m = unknown_peer_message("me", "zzz", &[]);
-        assert!(m.contains("未登録") && m.contains("bot peers add me zzz") && !m.contains("現在の宛先"));
     }
 
     #[test]
@@ -2843,21 +2275,21 @@ mod tests {
 
     #[test]
     fn agy_intro_file_embeds_the_session_start_context() {
-        let root = tmp("agy-ctx");
-        let home = root.join("b");
+        let (root, home, _) = unit_bot("agy-ctx");
+        let mailbox = root.parent().unwrap().join("mailbox/b");
         std::fs::create_dir_all(home.join("memory/journal")).unwrap();
-        std::fs::create_dir_all(home.join("inbox/pending")).unwrap();
+        std::fs::create_dir_all(mailbox.join("pending")).unwrap();
         std::fs::write(home.join("AGENTS.md"), "AGENTS-BODY").unwrap();
         std::fs::write(home.join("ROLE.md"), "ROLE-BODY").unwrap();
         std::fs::write(home.join("MEMORY.md"), "MEMORY-BODY").unwrap();
         std::fs::write(home.join("memory/journal/2026-01-02.md"), "- 10:00 [mt-bot-b-00] 開始 JOURNAL-BODY / x / y\n").unwrap();
-        std::fs::write(home.join("inbox/pending/1-a.md"), "# メッセージ from a to b\n\nUNREAD-BODY\n").unwrap();
+        std::fs::write(mailbox.join("pending/a__1.md"), "---\nfrom: a\n---\nUNREAD-BODY\n").unwrap();
         let mut cfg = BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default(), agent: Agent::Agy, agy: AgyOpts::default() };
         let intro_path = home.join(".run/mt-bot-b-01.intro.md");
         // resume without `resume_intro`: nothing is built, the unread message stays where it is
         let c = agy_command(&cfg, &home, Path::new("/app/mt"), Resume::Last, "mt-bot-b-01", "agy");
         assert!(c.ends_with("agy --continue") && !intro_path.exists(), "{c}");
-        assert!(home.join("inbox/pending/1-a.md").exists());
+        assert!(mailbox.join("pending/a__1.md").exists());
         // a new session: the intro file carries the files, the journal and the unread list
         let c = agy_command(&cfg, &home, Path::new("/app/mt"), Resume::New, "mt-bot-b-01", "agy");
         assert!(c.contains(" -i '") && c.len() < 900, "{c}");
@@ -2865,7 +2297,7 @@ mod tests {
         for w in ["AGENTS-BODY", "ROLE-BODY", "MEMORY-BODY", "JOURNAL-BODY", "起動時のコンテキスト", "セッション mt-bot-b-01"] {
             assert!(t.contains(w), "{w} missing in {t}");
         }
-        assert!(t.contains("1-a.md") && !home.join("inbox/pending/1-a.md").exists() && home.join("inbox/delivered/1-a.md").exists());
+        assert!(t.contains("a__1.md") && !mailbox.join("pending/a__1.md").exists() && mailbox.join("delivered/a__1.md").exists());
         // opt-in: resuming also gets the prompt (with the new session name)
         cfg.agy.resume_intro = true;
         let c = agy_command(&cfg, &home, Path::new("/app/mt"), Resume::Id("abc-1"), "mt-bot-b-02", "agy");
@@ -2908,47 +2340,6 @@ mod tests {
     }
 
     #[test]
-    fn pane_tracker_find_does_not_reorder() {
-        let mut t: PaneTracker<u32> = PaneTracker::default();
-        t.add("a", "mt-bot-a-01", 1);
-        t.add("a", "mt-bot-a-02", 2);
-        assert_eq!(t.find("a", "mt-bot-a-01", |_| true), Some(1));
-        assert_eq!(t.find("a", "mt-bot-a-01", |id| id == 2), None);
-        assert_eq!(t.find("a", "mt-bot-a-09", |_| true), None);
-        assert_eq!(t.latest("a", |_| true), Some(2));
-    }
-
-    #[test]
-    fn sender_session_shows_in_header_and_mention_line() {
-        assert_eq!(sender_session("dev", Some("mt-bot-dev-02".into())).as_deref(), Some("mt-bot-dev-02"));
-        assert_eq!(sender_session("dev", Some("mt-bot-pdm-02".into())), None);
-        assert_eq!(sender_session("dev", None), None);
-        let d = std::env::temp_dir().join(format!("mt-sess-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        let p = write_message_in_from(&d, "dev", Some("mt-bot-dev-02"), "pdm", "hi", 1).unwrap();
-        assert!(std::fs::read_to_string(&p).unwrap().starts_with("# メッセージ from dev (session mt-bot-dev-02) to pdm\n"));
-        let q = write_message_in_from(&d, "dev", None, "pdm", "hi", 2).unwrap();
-        assert!(std::fs::read_to_string(&q).unwrap().starts_with("# メッセージ from dev to pdm\n"));
-        let l = mention_line_from(Path::new("/m/1.md"), "dev", Some("mt-bot-dev-02"), "pdm", Path::new("/x/mt"));
-        assert!(l.starts_with("bot dev (セッション mt-bot-dev-02) からメッセージが届きました: @/m/1.md"), "{l}");
-        assert!(l.contains("bot send --from pdm dev "), "{l}");
-        let _ = std::fs::remove_dir_all(&d);
-    }
-
-    #[test]
-    fn peers_write_leaves_no_temp_file() {
-        let d = std::env::temp_dir().join(format!("mt-peers-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        write_peers(&d, &[Peer { bot: "x".into(), session: None, alias: vec![], description: None }]).unwrap();
-        write_peers(&d, &[]).unwrap();
-        let names: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-        assert_eq!(names, ["peers.yaml"]);
-        let _ = std::fs::remove_dir_all(&d);
-    }
-
-    #[test]
     fn pane_tracker_activates_by_session_name() {
         let mut t = PaneTracker::<u32>::default();
         assert_eq!(t.latest("a", |_| true), None);
@@ -2984,10 +2375,10 @@ mod tests {
         let home = root.join("mt-dev");
         std::fs::write(home.join("ROLE.md"), "# dev\n実装担当\n").unwrap();
         std::fs::write(home.join("MEMORY.md"), "# Memory\n\n## 持ち主の指示\n\n- 日本語で答える\n\n## 学んだこと\n\n- 2026-01-01 秘密の学び\n").unwrap();
-        for d in ["inbox/pending", "inbox/delivered", ".run", "memory/journal"] {
+        for d in [".run", "memory/journal"] {
             std::fs::create_dir_all(home.join(d)).unwrap();
         }
-        std::fs::write(home.join("inbox/pending/1.md"), "依頼").unwrap();
+        std::fs::write(home.join(".run/other.md"), "依頼").unwrap();
         std::fs::write(home.join(".run/.state"), "x").unwrap();
         std::fs::write(home.join("memory/journal/2026-01-01.md"), "- 作業").unwrap();
         std::fs::write(home.join("memory/topic.md"), "past").unwrap();
@@ -3017,11 +2408,11 @@ mod tests {
         let mem = std::fs::read_to_string(h.join("MEMORY.md")).unwrap();
         assert!(mem.contains("日本語で答える") && !mem.contains("秘密の学び"), "{mem}");
         assert!(mem.contains("## 学んだこと"));
-        for gone in ["inbox", ".run", "memory/topic.md", "memory/journal/2026-01-01.md", "peers.yaml"] {
+        for gone in [".run", "memory/topic.md", "memory/journal/2026-01-01.md"] {
             assert!(!h.join(gone).exists(), "{gone} must not be copied");
         }
         // The source is untouched.
-        assert!(root.join("mt-dev/inbox/pending/1.md").exists());
+        assert!(root.join("mt-dev/.run/other.md").exists());
         assert!(list(&root).iter().any(|(c, _)| c.name == "mt-dev2"));
     }
 

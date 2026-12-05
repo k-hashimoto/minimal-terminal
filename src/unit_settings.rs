@@ -133,8 +133,7 @@ pub fn build(eff: &Effective, p: &Params) -> Result<Value, String> {
     let state = |st: &str| format!("{exe_q} bot state --home {home_q} --session {session_q} {st}");
     let mut session_start: Vec<Value> = bot::context_parts()
         .iter()
-        // The old inbox's unread part is replaced by `bot unread` (the mailbox).
-        .filter(|part| part.as_str() != bot::UNREAD_PART)
+        // The unread messages come from `bot unread` (the mailbox), below.
         .map(|part| json!({ "type": "command", "command": format!("{exe_q} bot context --home {home_q} --session {session_q} --part {part}") }))
         .collect();
     session_start.push(json!({ "type": "command", "command": format!("{exe_q} bot unread --bot {} --root {root_q}", bot::shell_quote(p.unit)) }));
@@ -388,7 +387,6 @@ mod tests {
         assert_eq!(h["PreToolUse"][0]["hooks"][0]["command"], "'/app/mt' bot guard-send");
         let start: Vec<String> = h["SessionStart"][0]["hooks"].as_array().unwrap().iter().map(|x| x["command"].as_str().unwrap().to_string()).collect();
         assert!(start.iter().any(|c| c.contains("bot context --home '/r/bots/a' --session 'mt-bot-a-01' --part AGENTS.md:1")));
-        assert!(!start.iter().any(|c| c.ends_with("--part unread")), "the old inbox part is gone");
         assert_eq!(start.last().unwrap(), "'/app/mt' bot unread --bot 'a' --root '/r'");
         assert!(h["UserPromptSubmit"][0]["hooks"][0]["command"].as_str().unwrap().ends_with("bot state --home '/r/bots/a' --session 'mt-bot-a-01' working"));
         assert_eq!(h["SessionEnd"][0]["hooks"][0]["command"].as_str().unwrap().rsplit(' ').next(), Some("idle"));

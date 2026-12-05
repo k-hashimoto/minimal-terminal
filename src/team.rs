@@ -14,7 +14,7 @@ usage: minimal-terminal team <command>
 commands:
   create <name>
                          make the lead bot `<name>-lead` and the worker bot `<name>-w1`, wired to each other
-                         (peers.yaml, ROLE.md); each gets its own workdir
+                         (links, ROLE.md); each gets its own workdir
   list                   teams with their lead and worker bots
   delete <name> [--yes]  delete the team file and both bots' homes (asks first); workdirs are never touched
 
@@ -362,10 +362,8 @@ mod tests {
 
     #[test]
     fn teams_root_is_next_to_bots_root() {
-        let r = bot::bots_root(Some(Path::new("/tmp/x/bots")), None).unwrap();
-        assert_eq!(teams_root(&r), Some(PathBuf::from("/tmp/x/teams")));
-        let r = bot::bots_root(None, Some(Path::new("/home/u"))).unwrap();
-        assert_eq!(teams_root(&r), Some(PathBuf::from("/home/u/.minimal-terminal/teams")));
+        assert_eq!(teams_root(Path::new("/tmp/x/bots")), Some(PathBuf::from("/tmp/x/teams")));
+        assert_eq!(teams_root(Path::new("/home/u/.minimal-terminal/bots")), Some(PathBuf::from("/home/u/.minimal-terminal/teams")));
     }
 
     #[test]

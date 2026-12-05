@@ -29,7 +29,7 @@ commands:
   sessions <name>                 the bot's past Claude sessions (id, age, summary), newest first
   copy <name> <new-name> [--workdir DIR] [--no-owner-notes] [--yes]
                                   copy a bot under a new name: bot.yaml and ROLE.md (marked as a copy); AGENTS.md and MEMORY.md
-                                  are made anew; inbox, .run and the journal are not carried over. A new workdir is made unless
+                                  are made anew; .run and the journal are not carried over. A new workdir is made unless
                                   --workdir names an existing directory (sharing one asks first; --yes skips). The copy keeps
                                   the profiles and grants but has no links; --no-owner-notes leaves out its 持ち主の指示
   cleanup <name> [--dry-run] [--older-than 30d] [--clear-learned] [--permanent] [--yes]
@@ -70,11 +70,6 @@ commands:
                                   rules, hooks); refuses if the manifests have errors that concern NAME
   guard-send                      PreToolUse hook: reads the tool call from stdin, exit 2 if it chains `bot send` with other commands
   unread --bot NAME [--root DIR]  print the messages waiting for NAME and move them to delivered/ (SessionStart hook)
-  peers add FROM TO [--alias A]... [--description D] [--session S]
-                                  register TO as a destination of FROM in FROM's peers.yaml (created if absent; an
-                                  existing TO is updated: aliases merged); needs `claude` on PATH
-  peers remove FROM TO            drop a destination from FROM's peers.yaml
-  peers <name>                    the destinations in the bot's peers.yaml and whether each has an open session
   migrate                         move workdirs under /tmp/minimal-terminal/bots/ to ~/.minimal-terminal/workdirs/
                                   ($MINIMAL_TERMINAL_WORKDIRS_DIR) and update bot.yaml; your own workdirs are untouched
   list                            bots with their workdir and the first line of ROLE.md
@@ -125,7 +120,6 @@ pub fn run(args: &[String]) -> i32 {
         Some("copy") => copy_cmd(&root, rest),
         Some("cleanup") => cleanup_cmd(&root, rest),
         Some("migrate") => migrate_cmd(&root),
-        Some("peers") => peers_cmd(&root, rest),
         Some("context") => return context_cmd(rest),
         Some("help" | "--help" | "-h") => {
             print!("{USAGE}");
@@ -260,7 +254,7 @@ fn copy_cmd(root: &Path, args: &[String]) -> Result<(), String> {
         eprintln!("warning: still mentions `{src}` (not rewritten) at {w}");
     }
     println!("edit its ROLE.md, then: minimal-terminal bot run {new_name}");
-    println!("{}", copy_peers_hint(new_name));
+    println!("to let it message others, add `links` in its bot.yaml (both sides) and run: minimal-terminal bot doctor --write");
     Ok(())
 }
 
@@ -327,11 +321,6 @@ fn cleanup_cmd(root: &Path, args: &[String]) -> Result<(), String> {
         None => println!("deleted {} items ({})", out.done, cl::human_bytes(out.bytes)),
     }
     if out.failed.is_empty() { Ok(()) } else { Err(format!("could not remove:\n{}", out.failed.join("\n"))) }
-}
-
-/// Shown after `bot copy`: nobody else knows the copy until it is registered as their peer.
-fn copy_peers_hint(new_name: &str) -> String {
-    format!("to let another bot send to it: minimal-terminal bot peers add <bot> {new_name} --alias <name>")
 }
 
 fn run_cmd(root: &Path, args: &[String]) -> Result<(), String> {
@@ -455,31 +444,7 @@ fn list_cmd(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn peers_cmd(root: &Path, args: &[String]) -> Result<(), String> {
-    match args.first().map(String::as_str) {
-        Some("add") => return peers_add(root, &args[1..]),
-        Some("remove") => return peers_remove(root, &args[1..]),
-        _ => {}
-    }
-    let [name] = args else { return Err("usage: bot peers <name>".into()) };
-    bot::load(root, name)?;
-    if !bot::messaging_available() {
-        println!("messaging is disabled: neither `claude` (Claude Code) nor `agy` (Antigravity CLI) is on PATH");
-    }
-    let peers = bot::load_peers(&root.join(name))?;
-    if peers.is_empty() {
-        println!("bot `{name}` has no peers (register one: bot peers add {name} <to>; see docs/bot-spec.md)");
-    }
-    for p in peers {
-        let exists = if root.join(&p.bot).join("bot.yaml").is_file() { "" } else { "  [no such bot]" };
-        println!("{}\t{}\t{}{exists}", p.bot, p.session.as_deref().unwrap_or("(latest open session)"), p.alias.join(","));
-    }
-    Ok(())
-}
 
-/// `bot send [--from NAME] [--reply-to ADDR] [--root DIR] [--no-wait] <to> <message...|->`: put the message in
-/// `outbox/<from>/` and wait a few seconds for the app's result (`.results/<id>.json`). No IPC: the app finds the file
-/// (#139). Exit 0 delivered or queued (the app has not answered yet), 1 rejected or not sent, 2 usage.
 fn send_cmd(args: &[String]) -> i32 {
     const USAGE: &str = "usage: bot send [--from NAME] [--reply-to ADDR] [--root DIR] [--no-wait] <to> <message...>  (`-` as message = read stdin; without --from: the pane this runs in; to a pane: `pane-<n>`)";
     let (mut from, mut reply_to, mut root, mut wait) = (None, None, None, true);
@@ -1020,56 +985,3 @@ fn unread_cmd(args: &[String]) -> i32 {
     0
 }
 
-fn require_claude() -> Result<(), String> {
-    if bot::messaging_available() {
-        Ok(())
-    } else {
-        Err("bot messaging is disabled: `claude` (Claude Code) is not installed / not on PATH".into())
-    }
-}
-
-fn peers_add(root: &Path, args: &[String]) -> Result<(), String> {
-    const USAGE: &str = "usage: bot peers add <from> <to> [--alias A]... [--description D] [--session S]";
-    let (mut pos, mut alias, mut description, mut session) = (Vec::new(), Vec::new(), None, None);
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        match a.as_str() {
-            "--alias" => alias.push(it.next().ok_or("--alias needs a value")?.clone()),
-            "--description" => description = Some(it.next().ok_or("--description needs a value")?.clone()),
-            "--session" => session = Some(it.next().ok_or("--session needs a value")?.clone()),
-            s if s.starts_with('-') => return Err(format!("unknown option `{s}`")),
-            s => pos.push(s.to_string()),
-        }
-    }
-    let [from, to] = pos.as_slice() else { return Err(USAGE.into()) };
-    require_claude()?;
-    let peer = bot::Peer { bot: to.clone(), session, alias, description };
-    let verb = match bot::add_peer(root, from, peer)? {
-        bot::PeerChange::Added => "added",
-        bot::PeerChange::Updated => "updated",
-    };
-    println!("{verb} peer `{to}` of `{from}` ({}/{from}/peers.yaml); `bot send --from {from} {to} ...` works now", root.display());
-    Ok(())
-}
-
-fn peers_remove(root: &Path, args: &[String]) -> Result<(), String> {
-    let [from, to] = args else { return Err("usage: bot peers remove <from> <to>".into()) };
-    require_claude()?;
-    if bot::remove_peer(root, from, to)? {
-        println!("removed peer `{to}` of `{from}`");
-    } else {
-        println!("`{to}` was not a peer of `{from}`");
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn copy_hint_names_the_copy_and_the_peers_command() {
-        let h = copy_peers_hint("mt-dev2");
-        assert!(h.contains("bot peers add <bot> mt-dev2 --alias"), "{h}");
-    }
-}

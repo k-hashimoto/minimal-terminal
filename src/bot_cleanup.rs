@@ -1,7 +1,7 @@
 //! `bot cleanup <bot>`: list what has piled up for a bot (old sessions, workdir leftovers, memory notes), let the
 //! user pick, and move it to the Trash (or delete it for good). Nothing is touched without a confirmation
 //! (`--dry-run` only lists). Protected, always: sessions that are running, git repositories in the workdir (and a
-//! workdir that is one itself), MEMORY.md's "持ち主の指示" section, bot.yaml / ROLE.md / peers.yaml / inbox.
+//! workdir that is one itself), MEMORY.md's "持ち主の指示" section, bot.yaml / ROLE.md.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
