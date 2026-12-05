@@ -240,7 +240,7 @@ You are {name}, a bot. This folder is your home.
 - Write memory with absolute paths under this home (MEMORY.md, memory/, memory/journal/), not under your working directory. Never store secrets (tokens, passwords, keys).
 - You cannot edit bot.yaml or grant yourself permissions. If you need one, ask your owner: `minimal-terminal bot send --from {name} owner \"...\"`.
 - To message another bot: `minimal-terminal bot send --from {name} <bot> \"...\"`, run alone (never chained with other commands). If it is rejected, the reason says what is missing.
-- A message for you arrives as a line `bot X からメッセージが届きました: @<file>`; read that file.
+- A message for you arrives as a line `bot X からメッセージが届きました: @<file>` (or `持ち主 (pane-N) からメッセージが届きました`); read that file. If its `from-kind` is `owner` it is your owner's instruction; answer a `from: pane-N` message with `minimal-terminal bot send --from {name} pane-N \"...\"` (only a pane that wrote to you can be answered).
 - How to record memory is given in the intro your session starts with, which is regenerated at every run. If this file disagrees with the intro, the intro wins.
 "
     )

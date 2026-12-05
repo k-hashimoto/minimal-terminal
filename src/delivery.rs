@@ -35,20 +35,27 @@ pub const WAIT_RESULT: Duration = Duration::from_secs(5);
 pub struct Options {
     pub max_bytes: u64,
     pub settle: Duration,
+    /// Panes that wrote to a bot before this time (unix ms; the app's start) are not answered by typing into the pane:
+    /// pane numbers restart with the app, so an old record may now be another pane. The reply waits for `bot inbox`.
+    pub pane_since_ms: u128,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { max_bytes: MAX_BYTES, settle: SETTLE }
+        Options { max_bytes: MAX_BYTES, settle: SETTLE, pane_since_ms: 0 }
     }
 }
 
 /// A message that was delivered to a bot's `pending/` and should be announced to its open session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notice {
+    /// A bot, or `owner` (a reply to a pane, or a request to the owner).
     pub to: String,
     pub from: String,
     pub pending: PathBuf,
+    /// For a message to `owner` that answers a terminal pane: that pane, if the pane asked in this app run (the
+    /// panes of an earlier run have other numbers now).
+    pub reply_pane: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,6 +123,11 @@ pub fn new_id(now_ms: u128) -> String {
 
 fn valid_id(s: &str) -> bool {
     !s.is_empty() && s.len() <= 128 && !s.starts_with('.') && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// `pane-<n>`: a terminal pane, the owner at work (not a bot unit).
+pub fn pane_number(s: &str) -> Option<u64> {
+    s.strip_prefix("pane-").filter(|n| !n.is_empty() && n.len() <= 18 && n.bytes().all(|b| b.is_ascii_digit()))?.parse().ok()
 }
 
 /// A bot name, `owner` or `pane-<n>`: what may appear in `to` / `reply-to`.
@@ -191,8 +203,13 @@ pub fn send(root: &Path, from: &str, to: &str, reply_to: Option<&str>, body: &st
     if body.trim().is_empty() {
         return Err("the message is empty".into());
     }
+    // A reply to a pane is a message to the owner that names the pane.
+    let (to, reply_to) = if pane_number(to).is_some() { (unit::OWNER, Some(to)) } else { (to, reply_to) };
     let dir = root.join("outbox").join(from);
-    if !dir.is_dir() {
+    if pane_number(from).is_some() {
+        // A pane's outbox is made on first use.
+        std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    } else if !dir.is_dir() {
         return Err(format!("{} does not exist: `{from}` is not a bot unit of this root (bot doctor)", dir.display()));
     }
     let id = new_id(now_ms);
@@ -250,7 +267,7 @@ fn pending_dir(root: &Path, to: &str) -> PathBuf {
 
 /// Write the delivered file (header rebuilt from what the app knows) unless it is already there, pending or
 /// delivered (a crash between delivery and result must not duplicate). Returns the path and whether it is new.
-fn deliver(root: &Path, from: &str, id: &str, p: &Parsed, now_ms: u128) -> Result<(PathBuf, bool), String> {
+fn deliver(root: &Path, from: &str, id: &str, p: &Parsed, from_kind: &str, now_ms: u128) -> Result<(PathBuf, bool), String> {
     let name = format!("{from}__{id}.md");
     let pending = pending_dir(root, &p.to).join(&name);
     let delivered = root.join("mailbox").join(&p.to).join("delivered").join(&name);
@@ -260,7 +277,7 @@ fn deliver(root: &Path, from: &str, id: &str, p: &Parsed, now_ms: u128) -> Resul
     if pending.exists() {
         return Ok((pending, false));
     }
-    let mut text = format!("---\nid: {id}\nfrom: {from}\nfrom-kind: bot\nto: {}\n", p.to);
+    let mut text = format!("---\nid: {id}\nfrom: {from}\nfrom-kind: {from_kind}\nto: {}\n", p.to);
     if let Some(r) = &p.reply_to {
         text.push_str(&format!("reply-to: {r}\n"));
     }
@@ -286,27 +303,62 @@ fn handle(root: &Path, eff: &unit::Effective, from: &str, id: &str, path: &Path,
         Err(e) => return reject(None, e),
     };
     let to = parsed.to.as_str();
-    let Some(sender) = eff.units.get(from).filter(|u| u.kind == "bot") else {
-        return reject(Some(to), format!("`{from}` is not a bot unit"));
+    // A pane is the owner at work: it may address any bot. A bot is held to its links.
+    let pane_sender = pane_number(from).is_some();
+    let links = if pane_sender {
+        None
+    } else {
+        match eff.units.get(from).filter(|u| u.kind == "bot") {
+            Some(u) => Some(&u.links),
+            None => return reject(Some(to), format!("`{from}` is not a bot unit")),
+        }
     };
     if to == from {
         return reject(Some(to), "a bot cannot send to itself".into());
     }
+    if pane_sender && to == unit::OWNER {
+        return reject(Some(to), "a pane is the owner: it cannot send to `owner`".into());
+    }
     if to != unit::OWNER && !eff.units.get(to).is_some_and(|u| u.kind == "bot") {
         return reject(Some(to), format!("`{to}` does not exist"));
     }
-    if !sender.links.iter().any(|l| l == to) {
-        let hint = if to == unit::OWNER { "`owner` is not in its links" } else { "not in its links" };
-        return reject(Some(to), format!("`{from}` may not send to `{to}` ({hint}); ask the owner to add the link"));
+    // A bot answers a pane only if that pane wrote to it first (the delivered file is the record).
+    let (mut answered, mut reply_pane) = (false, None);
+    if let (true, Some(pane)) = (to == unit::OWNER, parsed.reply_to.as_deref().filter(|r| pane_number(r).is_some())) {
+        match pane_record_ms(root, from, pane) {
+            None => return reject(Some(to), format!("`{pane}` has not sent anything to `{from}`: a bot can only reply to a pane that asked it")),
+            Some(at) => {
+                answered = true;
+                reply_pane = pane_number(pane).filter(|_| at >= opts.pane_since_ms);
+            }
+        }
     }
-    match deliver(root, from, id, &parsed, now_ms) {
+    if let Some(links) = links {
+        if !answered && !links.iter().any(|l| l == to) {
+            let hint = if to == unit::OWNER { "`owner` is not in its links" } else { "not in its links" };
+            return reject(Some(to), format!("`{from}` may not send to `{to}` ({hint}); ask the owner to add the link"));
+        }
+    }
+    match deliver(root, from, id, &parsed, if pane_sender { "owner" } else { "bot" }, now_ms) {
         Ok((path, fresh)) => {
-            let notice = (fresh && to != unit::OWNER).then(|| Notice { to: to.to_string(), from: from.to_string(), pending: path.clone() });
+            let notice = fresh.then(|| Notice { to: to.to_string(), from: from.to_string(), pending: path.clone(), reply_pane });
             let file = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().into_owned();
             (outcome(id, Status::Delivered, Some(to), None, Some(file), now_ms), notice)
         }
         Err(e) => reject(Some(to), e),
     }
+}
+
+/// When `pane` (`pane-<n>`) last wrote to `bot`, from the delivered file `mailbox/<bot>/{pending,delivered}/<pane>__*`
+/// (unix ms). The files are the record, so it survives a restart of the app.
+fn pane_record_ms(root: &Path, bot: &str, pane: &str) -> Option<u128> {
+    let prefix = format!("{pane}__");
+    ["pending", "delivered"]
+        .iter()
+        .flat_map(|d| std::fs::read_dir(root.join("mailbox").join(bot).join(d)).into_iter().flatten().flatten())
+        .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+        .filter_map(|e| e.metadata().ok()?.modified().ok()?.duration_since(UNIX_EPOCH).ok().map(|d| d.as_millis()))
+        .max()
 }
 
 fn subdirs(dir: &Path) -> Vec<String> {
@@ -322,14 +374,14 @@ fn subdirs(dir: &Path) -> Vec<String> {
     v
 }
 
-/// Process every message in every outbox that has no result yet. Idempotent. Panes' outboxes (`pane-<n>`) are
-/// not handled here (#142).
+/// Process every message in every outbox (bots' and panes') that has no result yet. Idempotent.
 pub fn scan(root: &Path, home: Option<&Path>, opts: &Options, now_ms: u128) -> ScanReport {
     let mut rep = ScanReport::default();
     // Pass 1: what is waiting (cheap: names only), so that an idle scan reads no manifest.
     let mut waiting: Vec<(String, Vec<(String, PathBuf)>)> = Vec::new();
     for sender in subdirs(&root.join("outbox")) {
-        if sender.starts_with("pane-") {
+        // `pane-<n>` is a terminal pane; any other `pane-…` name is not an outbox of anything.
+        if sender.starts_with("pane-") && pane_number(&sender).is_none() {
             continue;
         }
         let dir = root.join("outbox").join(&sender);
@@ -419,7 +471,33 @@ pub fn pending_of(root: &Path, bot: &str) -> Vec<PathBuf> {
 
 /// The one line typed into a bot's pane (and printed by `bot unread`).
 pub fn mention_line(from: &str, delivered: &Path) -> String {
+    if pane_number(from).is_some() {
+        return format!("持ち主 ({from}) からメッセージが届きました: @{}", delivered.display());
+    }
     format!("bot {from} からメッセージが届きました: @{}", delivered.display())
+}
+
+/// The line typed into a pane when a bot answers it.
+pub fn reply_line(from: &str, delivered: &Path) -> String {
+    format!("bot {from} からの返信が届きました: @{}", delivered.display())
+}
+
+/// `bot inbox`: the owner's messages (`mailbox/owner/pending/`): answers to `pane`, and what bots wrote to the owner
+/// without naming a pane; `all` takes every one (answers to panes of an earlier run included). They move to
+/// `delivered/`. Returns `(from, path)`.
+pub fn owner_inbox(root: &Path, pane: Option<u64>, all: bool) -> Vec<(String, PathBuf)> {
+    pending_of(root, unit::OWNER)
+        .into_iter()
+        .filter_map(|p| {
+            let from = p.file_name()?.to_str()?.split_once("__")?.0.to_string();
+            let mine = all
+                || match parse(&std::fs::read_to_string(&p).ok()?).ok()?.reply_to {
+                    None => true,
+                    Some(r) => pane.is_some_and(|n| r == format!("pane-{n}")),
+                };
+            mine.then(|| Some((from, mark_delivered(&p).ok()?))).flatten()
+        })
+        .collect()
 }
 
 /// `bot unread`: take every pending message of `bot` (move it to `delivered/`) and return `(from, delivered path)`.
@@ -443,7 +521,8 @@ pub fn spawn_watcher(root: PathBuf, home: Option<PathBuf>, tx: smol::channel::Se
     let _ = std::thread::Builder::new().name("outbox-delivery".into()).spawn(move || {
         let (ev_tx, ev_rx) = std::sync::mpsc::channel();
         let mut watcher: Option<notify::RecommendedWatcher> = None;
-        let opts = Options::default();
+        // Panes that wrote to a bot before this run have other numbers now (see `Options::pane_since_ms`).
+        let opts = Options { pane_since_ms: now_ms(), ..Options::default() };
         loop {
             // The watcher is (re)started here because `outbox/` may not exist yet when the app starts.
             if watcher.is_none() && root.join("outbox").is_dir() {
@@ -561,7 +640,7 @@ mod tests {
         let rep = fx.scan();
         assert_eq!((rep.delivered, rep.rejected), (1, 0));
         let pending = fx.root.join("mailbox/b/pending/a__m1.md");
-        assert_eq!(rep.notices, vec![Notice { to: "b".into(), from: "a".into(), pending: pending.clone() }]);
+        assert_eq!(rep.notices, vec![Notice { to: "b".into(), from: "a".into(), pending: pending.clone(), reply_pane: None }]);
         let text = std::fs::read_to_string(&pending).unwrap();
         assert_eq!(text, "---\nid: m1\nfrom: a\nfrom-kind: bot\nto: b\ndelivered-at: 2025-12-06T05:46:40Z\n---\nhi b\n");
         let out = fx.result("a", "m1");
@@ -592,14 +671,105 @@ mod tests {
     }
 
     #[test]
-    fn owner_messages_wait_in_the_owner_mailbox_without_a_notice() {
+    fn a_note_to_the_owner_needs_the_owner_link_and_waits_in_the_owner_mailbox() {
         let fx = Fx::new();
-        fx.write("outbox/a/ask.md", "---\nto: owner\nreply-to: pane-2\n---\nplease grant me X\n");
+        fx.write("outbox/a/ask.md", "---\nto: owner\n---\nplease grant me X\n");
+        fx.write("outbox/c/ask.md", "---\nto: owner\n---\nme too\n");
         let rep = fx.scan();
-        assert_eq!(rep.delivered, 1);
-        assert!(rep.notices.is_empty());
-        let text = std::fs::read_to_string(fx.root.join("mailbox/owner/pending/a__ask.md")).unwrap();
-        assert!(text.contains("from: a\nfrom-kind: bot\nto: owner\nreply-to: pane-2\n"));
+        assert_eq!((rep.delivered, rep.rejected), (1, 1));
+        assert!(fx.result("c", "ask").reason.unwrap().contains("owner"));
+        let pending = fx.root.join("mailbox/owner/pending/a__ask.md");
+        assert_eq!(rep.notices, vec![Notice { to: "owner".into(), from: "a".into(), pending: pending.clone(), reply_pane: None }]);
+        assert!(std::fs::read_to_string(pending).unwrap().contains("from: a\nfrom-kind: bot\nto: owner\n"));
+    }
+
+    #[test]
+    fn a_pane_may_address_any_bot_and_is_the_owner() {
+        let fx = Fx::new();
+        // c has no links at all and the pane has no outbox unit: neither matters.
+        fx.write("outbox/pane-7/m1.md", "---\nid: m1\nfrom: a\nfrom-kind: bot\nto: c\n---\nplease look at the build\n");
+        fx.write("outbox/pane-7/m2.md", "---\nto: ghost\n---\nx\n");
+        fx.write("outbox/pane-7/m3.md", "---\nto: owner\n---\nx\n");
+        fx.write("outbox/pane-x/m4.md", "---\nto: c\n---\nnot a pane\n");
+        let rep = fx.scan();
+        assert_eq!((rep.delivered, rep.rejected), (1, 2));
+        let pending = fx.root.join("mailbox/c/pending/pane-7__m1.md");
+        assert_eq!(rep.notices, vec![Notice { to: "c".into(), from: "pane-7".into(), pending: pending.clone(), reply_pane: None }]);
+        assert_eq!(std::fs::read_to_string(pending).unwrap().lines().take(5).collect::<Vec<_>>(), ["---", "id: m1", "from: pane-7", "from-kind: owner", "to: c"]);
+        assert!(fx.result("pane-7", "m2").reason.unwrap().contains("does not exist"));
+        assert!(fx.result("pane-7", "m3").reason.unwrap().contains("is the owner"));
+        assert!(!results_dir(&fx.root, "pane-x").exists(), "`pane-x` is nothing");
+        assert_eq!(mention_line("pane-7", Path::new("/f")), "持ち主 (pane-7) からメッセージが届きました: @/f");
+    }
+
+    #[test]
+    fn a_bot_answers_only_a_pane_that_wrote_to_it_first() {
+        let fx = Fx::new();
+        // c never got anything from pane-7, so it cannot answer it; and c has no `owner` link either.
+        fx.write("outbox/c/r1.md", "---\nto: owner\nreply-to: pane-7\n---\nhello?\n");
+        assert_eq!(fx.scan().rejected, 1);
+        assert!(fx.result("c", "r1").reason.unwrap().contains("has not sent anything"));
+        assert!(!fx.root.join("mailbox/owner").exists());
+        // The pane writes to c; now c may answer, without an `owner` link.
+        fx.write("outbox/pane-7/q.md", "---\nto: c\n---\nstatus?\n");
+        fx.scan();
+        fx.write("outbox/c/r2.md", "---\nto: owner\nreply-to: pane-7\n---\nall green\n");
+        let rep = fx.scan();
+        assert_eq!((rep.delivered, rep.rejected), (1, 0), "{:?}", fx.result("c", "r2"));
+        let pending = fx.root.join("mailbox/owner/pending/c__r2.md");
+        assert_eq!(rep.notices, vec![Notice { to: "owner".into(), from: "c".into(), pending: pending.clone(), reply_pane: Some(7) }]);
+        assert!(std::fs::read_to_string(&pending).unwrap().contains("from: c\nfrom-kind: bot\nto: owner\nreply-to: pane-7\n"));
+        // The record is the delivered file: once the bot has read it (moved to delivered/) it still counts.
+        assert_eq!(take_unread(&fx.root, "c").len(), 1);
+        fx.write("outbox/c/r3.md", "---\nto: owner\nreply-to: pane-7\n---\nand again\n");
+        assert_eq!(fx.scan().delivered, 1);
+        // Another pane did not ask.
+        fx.write("outbox/c/r4.md", "---\nto: owner\nreply-to: pane-8\n---\nx\n");
+        assert_eq!(fx.scan().rejected, 1);
+        assert_eq!(mention_line("c", Path::new("/f")), "bot c からメッセージが届きました: @/f");
+        assert_eq!(reply_line("c", Path::new("/f")), "bot c からの返信が届きました: @/f");
+    }
+
+    #[test]
+    fn a_pane_that_asked_before_this_run_is_not_typed_into() {
+        let fx = Fx::new();
+        fx.write("outbox/pane-7/q.md", "---\nto: c\n---\nstatus?\n");
+        fx.scan();
+        fx.write("outbox/c/r.md", "---\nto: owner\nreply-to: pane-7\n---\nall green\n");
+        // The app started after the pane's message was delivered: pane numbers restarted, so no reply_pane.
+        let later = now_ms() + 60_000;
+        let rep = scan(&fx.root, None, &Options { settle: Duration::ZERO, pane_since_ms: later, ..Options::default() }, 1);
+        assert_eq!((rep.delivered, rep.notices[0].reply_pane), (1, None));
+    }
+
+    #[test]
+    fn owner_inbox_hands_over_answers_to_this_pane_and_general_notes() {
+        let fx = Fx::new();
+        for (name, extra) in [("a__1.md", "reply-to: pane-7\n"), ("a__2.md", "reply-to: pane-8\n"), ("b__3.md", ""), ("a__4.md", "reply-to: pane-7\n")] {
+            fx.write(&format!("mailbox/owner/pending/{name}"), &format!("---\nid: x\nfrom: z\nfrom-kind: bot\nto: owner\n{extra}delivered-at: t\n---\nbody\n"));
+        }
+        let got = owner_inbox(&fx.root, Some(7), false);
+        let names: Vec<_> = got.iter().map(|(f, p)| (f.as_str(), p.file_name().unwrap().to_str().unwrap().to_string())).collect();
+        assert_eq!(names, vec![("a", "a__1.md".to_string()), ("b", "b__3.md".to_string()), ("a", "a__4.md".to_string())]);
+        assert!(got[0].1.starts_with(fx.root.join("mailbox/owner/delivered")));
+        // pane-8's answer stays until asked for with --all (or from pane 8).
+        assert_eq!(pending_of(&fx.root, "owner").len(), 1);
+        assert_eq!(owner_inbox(&fx.root, None, false).len(), 0);
+        assert_eq!(owner_inbox(&fx.root, None, true).len(), 1);
+        assert!(owner_inbox(&fx.root, Some(7), true).is_empty());
+    }
+
+    #[test]
+    fn send_maps_a_pane_destination_to_the_owner_and_makes_a_pane_outbox() {
+        let fx = Fx::new();
+        assert!(!fx.root.join("outbox/pane-7").exists());
+        let id = send(&fx.root, "pane-7", "c", None, "hi c", 1).unwrap();
+        assert!(fx.root.join(format!("outbox/pane-7/{id}.md")).is_file());
+        let id = send(&fx.root, "a", "pane-7", Some("ignored"), "answer", 1).unwrap();
+        assert_eq!(std::fs::read_to_string(fx.root.join(format!("outbox/a/{id}.md"))).unwrap(), format!("---\nid: {id}\nto: owner\nreply-to: pane-7\n---\nanswer\n"));
+        // A bot still cannot make an outbox out of nothing.
+        assert!(send(&fx.root, "ghost", "a", None, "x", 1).is_err());
+        assert_eq!((pane_number("pane-12"), pane_number("pane-"), pane_number("pane-1x"), pane_number("bot-1")), (Some(12), None, None, None));
     }
 
     #[test]
@@ -608,7 +778,7 @@ mod tests {
         fx.write("outbox/a/big.md", &format!("---\nto: b\n---\n{}\n", "x".repeat(2000)));
         fx.write("outbox/a/nohead.md", "just text");
         fx.write("outbox/a/bad.md", "---\nto: ../b\n---\nx\n");
-        let rep = scan(&fx.root, None, &Options { max_bytes: 1000, settle: Duration::ZERO }, 1);
+        let rep = scan(&fx.root, None, &Options { max_bytes: 1000, settle: Duration::ZERO, ..Options::default() }, 1);
         assert_eq!(rep.rejected, 3);
         assert!(fx.result("a", "big").reason.unwrap().contains("limit is 1000"));
         assert!(fx.result("a", "nohead").reason.unwrap().contains("header"));
@@ -637,10 +807,9 @@ mod tests {
     }
 
     #[test]
-    fn unknown_senders_panes_hidden_and_non_md_files_are_left_alone() {
+    fn unknown_senders_hidden_and_non_md_files_are_left_alone() {
         let fx = Fx::new();
         fx.write("outbox/ghost/m.md", "---\nto: a\n---\nx\n");
-        fx.write("outbox/pane-4/m.md", "---\nto: a\n---\nx\n");
         fx.write("outbox/a/.draft.md", "---\nto: b\n---\nx\n");
         fx.write("outbox/a/note.txt", "x");
         fx.write("outbox/a/.m.md.tmp", "x");
@@ -649,7 +818,6 @@ mod tests {
         assert_eq!((rep.delivered, rep.rejected), (0, 1));
         assert!(fx.result("ghost", "m").reason.unwrap().contains("not a bot unit"));
         assert!(!results_dir(&fx.root, "a").exists());
-        assert!(!results_dir(&fx.root, "pane-4").exists());
     }
 
     #[test]

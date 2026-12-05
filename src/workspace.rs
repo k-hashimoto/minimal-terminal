@@ -1145,6 +1145,10 @@ impl Workspace {
     }
 
     fn on_delivery(&mut self, n: crate::delivery::Notice, cx: &mut Context<Self>) {
+        if n.to == crate::unit::OWNER {
+            self.on_owner_message(n, cx);
+            return;
+        }
         self.note_focused_session();
         let live: Vec<EntityId> = self.all_panes().iter().map(|p| p.id()).collect();
         let alive = |id| live.contains(&id);
@@ -1158,6 +1162,26 @@ impl Workspace {
             Ok(path) => t.read(cx).send_line(&crate::delivery::mention_line(&n.from, &path)),
             Err(e) => eprintln!("minimal-terminal: cannot hand over {}: {e}", n.pending.display()),
         }
+    }
+
+    /// A bot wrote to the owner (#142). If it answers a terminal pane that asked it (and the pane is still open), the
+    /// line pointing at the answer is typed into that pane; otherwise the message waits in `mailbox/owner/pending/`
+    /// and a notice says so (`bot inbox` hands it over from a pane).
+    fn on_owner_message(&mut self, n: crate::delivery::Notice, cx: &mut Context<Self>) {
+        let term = n.reply_pane.and_then(|pane| {
+            self.all_panes().into_iter().find_map(|p| match p {
+                Pane::Term(t) if t.entity_id().as_u64() == pane => Some(t),
+                _ => None,
+            })
+        });
+        if let Some(t) = term {
+            match crate::delivery::mark_delivered(&n.pending) {
+                Ok(path) => t.read(cx).send_line(&crate::delivery::reply_line(&n.from, &path)),
+                Err(e) => eprintln!("minimal-terminal: cannot hand over {}: {e}", n.pending.display()),
+            }
+            return;
+        }
+        self.set_notice(format!("bot {} wrote to you: run `minimal-terminal bot inbox` in a pane", n.from), cx);
     }
 
     fn set_notice(&mut self, text: String, cx: &mut Context<Self>) {
