@@ -2600,17 +2600,46 @@ impl Workspace {
             Ok(home) => {
                 self.refresh_bots();
                 let name = home.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let role = home.join("ROLE.md");
-                match editor::load(Some(&role)) {
-                    Ok(buf) => self.open_loaded(buf, Some(role), OpenTarget::Tab, window, cx),
-                    Err(_) => self.focus_active(window, cx),
-                }
+                self.open_new_bot(&home, window, cx);
                 self.set_notice(format!("Bot {name} created (write its role in ROLE.md)"), cx);
             }
             Err(e) => {
                 p.error = Some(e);
                 self.prompt = Some(p);
             }
+        }
+        cx.notify();
+    }
+
+    /// A bot was just created at `home` (#134): ROLE.md is opened and focused, bot.yaml opens in the next tab
+    /// without taking the focus, and `home` is shown expanded in the file tree. A file that is missing is
+    /// skipped; a home outside the tree's root only gets a notice. A file already open is reused, so a second
+    /// call opens no duplicate tabs.
+    fn open_new_bot(&mut self, home: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
+        let (role, yaml) = (home.join("ROLE.md"), home.join("bot.yaml"));
+        for f in [&role, &yaml] {
+            if !f.is_file() || self.editor_with(&canon_key(f), cx).is_some() {
+                continue;
+            }
+            if let Ok(buf) = editor::load(Some(f)) {
+                self.open_loaded(buf, Some(f.clone()), OpenTarget::Tab, window, cx);
+            }
+        }
+        // Whatever was opened last, ROLE.md ends up focused.
+        match self.editor_with(&canon_key(&role), cx) {
+            Some(e) => {
+                self.reveal_pane(e.entity_id());
+                self.focus_active(window, cx);
+            }
+            None => self.focus_active(window, cx),
+        }
+        if self.tree.reveal_dir(home) || self.tree.reveal_dir(&canon_key(home)) {
+            self.sidebar = true;
+            self.sidebar_mode = session::SidebarMode::Files;
+            self.tree_rows = None;
+            self.scroll_tree_to_selected(ScrollStrategy::Center);
+        } else {
+            self.set_notice(format!("ツリーのルート外のため展開しません: {}", home.display()), cx);
         }
         cx.notify();
     }
@@ -3267,6 +3296,11 @@ impl Workspace {
         let Incoming { req, reply } = inc;
         if req.op == "term" {
             self.open_term(&req, reply, window, cx);
+            return;
+        }
+        if let Some(home) = &req.new_bot_home {
+            self.open_new_bot(std::path::Path::new(home), window, cx);
+            let _ = reply.try_send(Reply::ack());
             return;
         }
         let files = req.files.iter().map(|f| (PathBuf::from(&f.path), f.line)).collect();

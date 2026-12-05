@@ -11,7 +11,7 @@ use crate::shared;
 use crate::unit;
 use crate::unit_ops;
 use crate::unit_settings;
-use crate::ipc_proto::{send_request, FileSpec, Request, ENV_IPC, ENV_PANE};
+use crate::ipc_proto::{send_request, Request, ENV_IPC, ENV_PANE};
 
 const USAGE: &str = "\
 usage: minimal-terminal bot <command>
@@ -617,8 +617,7 @@ fn create_cmd(args: &[String]) -> Result<(), String> {
     let files = [c.home.join("ROLE.md"), c.home.join("bot.yaml")];
     let opened = open
         && app().is_ok_and(|(_, pane)| {
-            let specs = files.iter().map(|f| FileSpec { path: f.to_string_lossy().into_owned(), line: None }).collect();
-            send(&Request::open(specs, pane, false)).is_ok()
+            send(&Request::new_bot(&c.home, pane)).is_ok()
         });
     if !opened {
         println!("write the bot's role in {}", files[0].display());
