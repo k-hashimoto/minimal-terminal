@@ -3743,12 +3743,19 @@ impl Workspace {
         if let Err(e) = crate::bot::ensure_workdir(&cwd) {
             return self.set_notice(format!("Bot {name}: {e}"), cx);
         }
+        let warnings = match crate::bot::agent_preflight(&cfg) {
+            Ok(w) => w,
+            Err(e) => return self.set_notice(e, cx),
+        };
         let Ok(exe) = std::env::current_exe() else { return self.set_notice("cannot locate the minimal-terminal executable".into(), cx) };
         let live: Vec<EntityId> = self.all_panes().iter().map(|p| p.id()).collect();
         let open = self.bot_panes.open_names(name, |id| live.contains(&id));
         let session = crate::bot::pick_session_name(&cfg, &root.join(name), how, &open);
         let command = crate::bot::run_command(&cfg, &root.join(name), &exe, how, &session);
         let pane = self.new_pane(window, cx, Some(cwd), Some(command));
+        if let Some(w) = warnings.first() {
+            self.set_notice(w.clone(), cx);
+        }
         self.bot_panes.add(name, &session, pane.entity_id());
         if self.bot_sessions_open.contains(name) {
             self.load_bot_sessions(name);
