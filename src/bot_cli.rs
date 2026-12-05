@@ -30,8 +30,10 @@ commands:
   context --home DIR [--session N] [--part P]   print AGENTS.md, ROLE.md, MEMORY.md and the recent journal of a bot home (SessionStart hooks of `run`, one per --part)
   state --home DIR --session NAME working|waiting|idle
                                   record what a session is doing (used by the activity hooks of `run`; the sidebar reads it)
-  send --from NAME <to> <message...>
-                                  send a message to a peer bot listed in NAME's peers.yaml (`-` as message = read stdin);
+  send [--from NAME] <to> <message...>
+                                  send a message to a peer bot listed in NAME's peers.yaml (`-` as message = read stdin).
+                                  Without --from the sender is the calling pane (`pane-<id>`), which may address any bot,
+                                  and the bot's reply is typed back into that pane;
                                   needs `claude` on PATH. Delivered as an @-mention into the peer's open session
   peers add FROM TO [--alias A]... [--description D] [--session S]
                                   register TO as a destination of FROM in FROM's peers.yaml (created if absent; an
@@ -431,13 +433,16 @@ fn peers_cmd(root: &Path, args: &[String]) -> Result<(), String> {
 }
 
 fn send_cmd(root: &Path, args: &[String]) -> Result<(), String> {
-    const USAGE: &str = "usage: bot send --from NAME <to> <message...>";
-    if args.first().map(String::as_str) != Some("--from") {
-        return Err(USAGE.into());
-    }
-    let from = args.get(1).ok_or(USAGE)?;
-    let to = args.get(2).ok_or(USAGE)?;
-    let rest = &args[3..];
+    const USAGE: &str = "usage: bot send [--from NAME] <to> <message...>  (without --from: the pane this runs in, `pane-<id>`)";
+    // Without --from the sender is the calling pane (`pane-<$MINIMAL_TERMINAL_PANE>`): a plain Claude Code pane, not a bot.
+    let (from, rest) = if args.first().map(String::as_str) == Some("--from") {
+        (args.get(1).ok_or(USAGE)?.clone(), &args[2..])
+    } else {
+        let pane = app()?.1.ok_or("not inside a minimal-terminal pane ($MINIMAL_TERMINAL_PANE is not set): pass --from <bot>")?;
+        (format!("pane-{pane}"), args)
+    };
+    let to = rest.first().ok_or(USAGE)?;
+    let rest = &rest[1..];
     if rest.is_empty() {
         return Err(USAGE.into());
     }
@@ -451,27 +456,48 @@ fn send_cmd(root: &Path, args: &[String]) -> Result<(), String> {
     if !bot::claude_available() {
         return Err("bot messaging is disabled: `claude` (Claude Code) is not installed / not on PATH".into());
     }
-    bot::load(root, from)?;
-    let peers = bot::load_peers(&root.join(from))?;
-    let peer = bot::find_peer(&peers, to).ok_or_else(|| bot::unknown_peer_message(from, to, &peers))?;
-    bot::load(root, &peer.bot).map_err(|e| format!("peer: {e}"))?;
+    if let Some(n) = bot::pane_id(&from) {
+        // A pane may only name itself (no impersonating another pane).
+        if app()?.1 != Some(n) {
+            return Err(format!("`{from}` is not the pane this runs in"));
+        }
+    } else if bot::pane_id(to).is_some() {
+        return reply_to_pane(root, &from, to, &body);
+    }
+    let pane_sender = bot::pane_id(&from).is_some();
+    // A pane sender has no peers.yaml: any existing bot can be addressed by its exact name.
+    let peer = if pane_sender {
+        let cfg = bot::load(root, to).map_err(|e| format!("{e} (bots: `bot list`)"))?;
+        bot::Peer { bot: cfg.name, session: None, alias: Vec::new(), description: None }
+    } else {
+        bot::load(root, &from)?;
+        let peers = bot::load_peers(&root.join(&from))?;
+        let peer = bot::find_peer(&peers, to).ok_or_else(|| bot::unknown_peer_message(&from, to, &peers))?.clone();
+        bot::load(root, &peer.bot).map_err(|e| format!("peer: {e}"))?;
+        peer
+    };
     app()?; // the app must be reachable before anything is written
     let unix_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-    let pending = bot::write_message(root, from, &peer.bot, &body, unix_ms)?;
+    let pending = bot::write_message(root, &from, &peer.bot, &body, unix_ms)?;
     let delivered = bot::mark_delivered(&pending)?;
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("minimal-terminal"));
-    let line = bot::mention_line(&delivered, from, &peer.bot, &exe);
+    let line = bot::mention_line(&delivered, &from, &peer.bot, &exe);
     let sent = app().and_then(|(sock, _)| send_request_reply(&sock, &Request::send(peer.bot.clone(), peer.session.clone(), line)).map_err(|e| format!("{e:?}")));
     match sent {
         Ok(reply) => {
-            // Let the receiver reply: register the sender as its peer (no-op if already there).
-            match bot::ensure_reply_peer(root, &peer.bot, from) {
-                Ok(true) => println!("registered `{from}` as a peer of `{}` so it can reply", peer.bot),
-                Ok(false) => {}
-                Err(e) => println!("warning: could not register `{from}` as a peer of `{}` ({e}); it must run `bot peers add {} {from}` to reply", peer.bot, peer.bot),
+            if !pane_sender {
+                // Let the receiver reply: register the sender as its peer (no-op if already there).
+                match bot::ensure_reply_peer(root, &peer.bot, &from) {
+                    Ok(true) => println!("registered `{from}` as a peer of `{}` so it can reply", peer.bot),
+                    Ok(false) => {}
+                    Err(e) => println!("warning: could not register `{from}` as a peer of `{}` ({e}); it must run `bot peers add {} {from}` to reply", peer.bot, peer.bot),
+                }
             }
             let target = reply.session.map(|s| format!(" session {s}")).unwrap_or_default();
             println!("sent to {}{target} ({})", peer.bot, delivered.display());
+            if pane_sender {
+                println!("the reply, if any, is typed into this pane as an @-mention line");
+            }
             Ok(())
         }
         Err(e) => {
@@ -481,6 +507,31 @@ fn send_cmd(root: &Path, args: &[String]) -> Result<(), String> {
             Ok(())
         }
     }
+}
+
+/// Bot `from` answers pane `pane` (`pane-<id>`): the reply goes to the pane's inbox and its `@file` line is typed into
+/// the pane. Only a pane that has written to `from` can be answered (bot-initiated sends to panes are out of scope).
+/// A pane that is gone is not an error: the reply stays in `pending`.
+fn reply_to_pane(root: &Path, from: &str, pane: &str, body: &str) -> Result<(), String> {
+    let n = bot::pane_id(pane).ok_or("bad pane id")?;
+    bot::load(root, from)?;
+    if !bot::pane_has_written_to(root, from, pane) {
+        return Err(format!("`{pane}` has not sent anything to `{from}`: a bot can only reply to a pane that asked it"));
+    }
+    app()?;
+    let unix_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    let pending = bot::write_message_in(&bot::pane_pending_dir(root, pane), from, pane, body, unix_ms)?;
+    let delivered = bot::mark_delivered(&pending)?;
+    let line = bot::reply_line(&delivered, from);
+    let sent = app().and_then(|(sock, _)| send_request_reply(&sock, &Request::send_pane(n, line)).map_err(|e| format!("{e:?}")));
+    match sent {
+        Ok(_) => println!("sent to {pane} ({})", delivered.display()),
+        Err(e) => {
+            let _ = std::fs::rename(&delivered, &pending);
+            println!("not delivered ({e}); queued in {} (the pane is probably closed)", pending.display());
+        }
+    }
+    Ok(())
 }
 
 fn require_claude() -> Result<(), String> {

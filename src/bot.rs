@@ -64,6 +64,9 @@ pub fn default_workdirs_root() -> PathBuf {
 }
 
 pub fn validate_name(name: &str) -> Result<(), String> {
+    if pane_id(name).is_some() {
+        return Err("bot name `pane-<number>` is reserved for terminal panes".into());
+    }
     if name.is_empty() {
         return Err("bot name is empty".into());
     }
@@ -77,6 +80,31 @@ pub fn validate_name(name: &str) -> Result<(), String> {
         return Err("bot name may contain only letters, digits, `-` and `_`".into());
     }
     Ok(())
+}
+
+/// `pane-<number>`: how a plain terminal pane (not a bot) is named as a sender / reply destination of `bot send`.
+/// The number is `$MINIMAL_TERMINAL_PANE`.
+pub fn pane_id(name: &str) -> Option<u64> {
+    let n = name.strip_prefix("pane-")?;
+    (!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then(|| n.parse().ok()).flatten()
+}
+
+/// Inbox of a pane (`<root>/.panes/pane-<id>/inbox/pending`): replies to it that could not be typed in (pane closed)
+/// stay here. Panes are not bots: no `bot.yaml`, never listed, nothing in peers.yaml.
+pub fn pane_pending_dir(root: &Path, pane: &str) -> PathBuf {
+    root.join(".panes").join(pane).join("inbox").join("pending")
+}
+
+/// Has `pane` (`pane-<id>`) sent something to `bot`? Replies to a pane are only allowed to answer such a request.
+pub fn pane_has_written_to(root: &Path, bot: &str, pane: &str) -> bool {
+    let suffix = format!("-{pane}.md");
+    ["delivered", "pending"].iter().any(|d| {
+        std::fs::read_dir(root.join(bot).join("inbox").join(d))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().ends_with(&suffix))
+    })
 }
 
 /// `~` / `~/x` expanded, relative paths taken from `cwd`; must be an existing directory.
@@ -1117,17 +1145,23 @@ pub fn pending_dir(root: &Path, to: &str) -> PathBuf {
 
 /// Write a message for bot `to` into its `inbox/pending/` as `<unix-ms>-<from>.md`. Returns the file.
 pub fn write_message(root: &Path, from: &str, to: &str, body: &str, unix_ms: u128) -> Result<PathBuf, String> {
-    use std::io::Write;
-    validate_name(from)?;
+    if pane_id(from).is_none() {
+        validate_name(from)?;
+    }
     validate_name(to)?;
+    write_message_in(&pending_dir(root, to), from, to, body, unix_ms)
+}
+
+/// `write_message` into an explicit pending directory (a pane's, see `pane_pending_dir`); names are not checked.
+pub fn write_message_in(dir: &Path, from: &str, to: &str, body: &str, unix_ms: u128) -> Result<PathBuf, String> {
+    use std::io::Write;
     if body.trim().is_empty() {
         return Err("empty message".into());
     }
     if body.len() > MAX_MESSAGE {
         return Err(format!("message too long (max {MAX_MESSAGE} bytes)"));
     }
-    let dir = pending_dir(root, to);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     for n in 0..1000 {
         // Same millisecond: `<ms>.<n>-<from>.md` still sorts after `<ms>-<from>.md`.
         let ms = if n == 0 { unix_ms.to_string() } else { format!("{unix_ms}.{n}") };
@@ -1176,9 +1210,22 @@ pub fn mention_line(file: &Path, from: &str, to: &str, exe: &Path) -> String {
     // `@path` ends at whitespace, so a path with spaces cannot be mentioned; fall back to a plain path.
     let at = if f.contains(char::is_whitespace) { f } else { format!("@{f}") };
     let e = shell_quote(&exe.to_string_lossy());
+    if pane_id(from).is_some() {
+        // A plain pane is no peer: nothing to register, reply straight to `pane-<id>`.
+        return format!(
+            "通常ペイン {from} (bot ではない Claude Code) からメッセージが届きました: {at} を読んで、依頼内容に対応してください。返信が必要なら Bash で `{e} bot send --from {to} {from} '<内容>'` を実行する (返信はそのペインに @ メンション行として入力される)。"
+        );
+    }
     format!(
         "bot {from} からメッセージが届きました: {at} を読んで、依頼内容に対応してください。返信が必要なら Bash で `{e} bot send --from {to} {from} '<内容>'` を実行する (送れなければ先に `{e} bot peers add {to} {from}`)。"
     )
+}
+
+/// The line typed into a pane that asked a bot something: the bot's reply as an `@file` mention.
+pub fn reply_line(file: &Path, from: &str) -> String {
+    let f = file.display().to_string();
+    let at = if f.contains(char::is_whitespace) { f } else { format!("@{f}") };
+    format!("bot {from} から返信が届きました: {at} を読んで、内容に対応してください (ユーザーが頼んだ件の返事なら、結果をユーザーに伝える)。")
 }
 
 /// Make sure `to` can reply to `from`: register `from` as a peer of `to` unless it already is (existing entries,
@@ -2556,6 +2603,41 @@ mod tests {
         assert!(t.contains("bot peers add me") && t.contains("登録済みの宛先は無い"));
         assert!(t.contains("inbox/pending に直接ファイルを置いても届かない") && t.contains("bot send --from me"));
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn pane_ids_are_reserved_and_not_bot_names() {
+        assert_eq!(pane_id("pane-30064771105"), Some(30064771105));
+        for n in ["pane", "pane-", "pane-x", "pane-1a", "mt-pane-1", "Pane-1"] {
+            assert_eq!(pane_id(n), None, "{n}");
+        }
+        assert!(validate_name("pane-12").is_err());
+        assert!(validate_name("pane").is_ok());
+        assert!(validate_name("pane-x").is_ok());
+    }
+
+    #[test]
+    fn pane_messages_reply_straight_to_the_pane_without_peers() {
+        let line = mention_line(Path::new("/m/1-pane-7.md"), "pane-7", "mt-pdm", Path::new("/x/mt"));
+        assert!(line.contains("@/m/1-pane-7.md") && line.contains("bot send --from mt-pdm pane-7 '"), "{line}");
+        assert!(!line.contains("peers add"), "{line}");
+        assert!(reply_line(Path::new("/p/2-mt-pdm.md"), "mt-pdm").contains("@/p/2-mt-pdm.md"));
+    }
+
+    #[test]
+    fn replies_to_a_pane_need_a_request_from_that_pane() {
+        let root = std::env::temp_dir().join(format!("mt-pane-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(!pane_has_written_to(&root, "b", "pane-7"));
+        let d = write_message(&root, "pane-7", "b", "hi", 1).unwrap();
+        assert!(pane_has_written_to(&root, "b", "pane-7"), "pending counts");
+        mark_delivered(&d).unwrap();
+        assert!(pane_has_written_to(&root, "b", "pane-7"), "delivered counts");
+        assert!(!pane_has_written_to(&root, "b", "pane-8"));
+        assert!(!pane_has_written_to(&root, "b", "pane-77"), "suffix match must not mix ids");
+        let p = write_message_in(&pane_pending_dir(&root, "pane-7"), "b", "pane-7", "re", 2).unwrap();
+        assert!(p.starts_with(root.join(".panes/pane-7/inbox/pending")));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

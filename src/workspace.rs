@@ -3779,6 +3779,21 @@ impl Workspace {
     /// `bot send`: type the mention line into an open session of the bot (the named one, else the most recent).
     /// Only sessions the sidebar started are known, so an unknown/closed target is an error (the sender queues the message).
     fn send_to_bot(&mut self, req: &Request, reply: smol::channel::Sender<Reply>, cx: &mut Context<Self>) {
+        // No bot, a pane: a bot's reply typed into the terminal pane that asked (`pane-<id>` on the CLI side).
+        if let (None, Some(n), Some(line)) = (req.bot.as_deref(), req.pane, req.command.as_deref()) {
+            let term = self.all_panes().into_iter().find_map(|p| match p {
+                Pane::Term(t) if t.entity_id().as_u64() == n => Some(t),
+                _ => None,
+            });
+            let _ = reply.try_send(match term {
+                Some(t) => {
+                    t.read(cx).send_line(line);
+                    Reply::ack()
+                }
+                None => Reply::err(format!("pane {n} is not an open terminal pane")),
+            });
+            return;
+        }
         let (Some(bot), Some(line)) = (req.bot.as_deref(), req.command.as_deref()) else {
             let _ = reply.try_send(Reply::err("bot and command are required"));
             return;

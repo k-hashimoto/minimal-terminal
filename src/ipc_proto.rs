@@ -92,6 +92,11 @@ impl Request {
         Request { v: PROTOCOL_VERSION, op: "send".into(), pane: None, wait: false, files: Vec::new(), cwd: None, command: Some(line), bot: Some(bot), session, split: None, here: false }
     }
 
+    /// Type `line` + Enter into the terminal pane `pane` (used by `bot send` to return a bot's reply to the pane that asked).
+    pub fn send_pane(pane: u64, line: String) -> Self {
+        Request { v: PROTOCOL_VERSION, op: "send".into(), pane: Some(pane), wait: false, files: Vec::new(), cwd: None, command: Some(line), bot: None, session: None, split: None, here: false }
+    }
+
     /// One JSON line (with the trailing newline).
     pub fn to_line(&self) -> String {
         let mut s = serde_json::to_string(self).expect("request serializes");
@@ -143,7 +148,22 @@ pub fn parse_request(line: &[u8]) -> Result<Request, String> {
 
 fn validate_send(r: Request) -> Result<Request, String> {
     if !r.files.is_empty() || r.wait || r.cwd.is_some() {
-        return Err("op `send` takes only `bot`, `session` and `command`".into());
+        return Err("op `send` takes only `bot`, `session`, `pane` and `command`".into());
+    }
+    let line = r.command.as_deref().unwrap_or("");
+    // One line of plain text: no control characters (an ESC would be a terminal escape sequence).
+    if line.trim().is_empty() || line.len() > MAX_COMMAND_BYTES || line.contains(|c: char| c.is_control()) {
+        return Err("`command` must be a non-empty single line without control characters".into());
+    }
+    // `pane` without `bot`: type the line into that terminal pane (a bot's reply to the pane that asked).
+    if r.bot.is_none() && r.pane.is_some() {
+        if r.session.is_some() {
+            return Err("`session` is only valid together with `bot`".into());
+        }
+        return Ok(r);
+    }
+    if r.pane.is_some() {
+        return Err("`bot` and `pane` cannot be combined for op `send`".into());
     }
     let bot = r.bot.as_deref().unwrap_or("");
     // Same rule as bot names (bot.rs is not part of the mt-edit build): no path separators or `..`.
@@ -155,11 +175,6 @@ fn validate_send(r: Request) -> Result<Request, String> {
         if s.is_empty() || s.len() > 128 || s.contains(|c: char| c.is_control()) {
             return Err("invalid `session`".into());
         }
-    }
-    let line = r.command.as_deref().unwrap_or("");
-    // One line of plain text: no control characters (an ESC would be a terminal escape sequence).
-    if line.trim().is_empty() || line.len() > MAX_COMMAND_BYTES || line.contains(|c: char| c.is_control()) {
-        return Err("`command` must be a non-empty single line without control characters".into());
     }
     Ok(r)
 }
@@ -407,6 +422,8 @@ mod tests {
     fn send_requests() {
         let r = Request::send("alice".into(), Some("mt-bot-alice-01".into()), "@/m.md 読んで".into());
         assert_eq!(parse_request(r.to_line().as_bytes()).unwrap(), r);
+        let p = Request::send_pane(30064771105, "@/m.md 読んで".into());
+        assert_eq!(parse_request(p.to_line().as_bytes()).unwrap(), p);
         for bad in [
             r#"{"v":1,"op":"send","command":"x"}"#,
             r#"{"v":1,"op":"send","bot":"../x","command":"x"}"#,
@@ -415,6 +432,9 @@ mod tests {
             r#"{"v":1,"op":"send","bot":"a","command":" "}"#,
             r#"{"v":1,"op":"send","bot":"a","session":"","command":"x"}"#,
             r#"{"v":1,"op":"send","bot":"a","command":"x","cwd":"/w"}"#,
+            r#"{"v":1,"op":"send","bot":"a","pane":5,"command":"x"}"#,
+            r#"{"v":1,"op":"send","pane":5,"session":"s","command":"x"}"#,
+            r#"{"v":1,"op":"send","pane":5,"command":"a\nb"}"#,
             r#"{"v":1,"op":"open","bot":"a","files":[{"path":"/a"}]}"#,
         ] {
             assert!(parse_request(bad.as_bytes()).is_err(), "should reject: {bad}");
