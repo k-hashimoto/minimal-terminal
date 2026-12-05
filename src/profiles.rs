@@ -236,6 +236,24 @@ pub fn diff_effective(old_yaml: Option<&str>, new: &Effective) -> Vec<Change> {
     out
 }
 
+/// The notice for the owner after the effective grants changed: the running bots whose sandbox, rules or agent changed
+/// keep the old ones until restarted (`open(bot)`: the bot has a session open). `None` when there is nothing to say.
+pub fn restart_notice(changes: &[Change], open: &dyn Fn(&str) -> bool) -> Option<String> {
+    let hit: Vec<&Change> = changes.iter().filter(|c| c.needs_restart && open(&c.unit)).collect();
+    if hit.is_empty() {
+        return None;
+    }
+    let parts: Vec<String> = hit
+        .iter()
+        .map(|c| {
+            let first = c.lines.first().map(String::as_str).unwrap_or("");
+            let more = if c.lines.len() > 1 { format!(" 他{}件", c.lines.len() - 1) } else { String::new() };
+            format!("{} ({first}{more})", c.unit)
+        })
+        .collect();
+    Some(format!("権限が変わりました。再起動で反映されます: {}", parts.join(", ")))
+}
+
 /// The bots whose grants or rules come from `source` (`profile:gh-write`, ...).
 #[cfg(test)]
 pub fn units_using(eff: &Effective, source: &str) -> Vec<String> {
@@ -451,5 +469,34 @@ mod tests {
         assert!(b.needs_restart && b.lines.iter().any(|l| l == "~ agent: claude/- -> claude/opus"), "{:?}", b.lines);
         let a = ch.iter().find(|c| c.unit == "a").unwrap();
         assert!(a.lines.iter().any(|l| l.starts_with("- grants: ")) && a.needs_restart);
+    }
+
+    #[test]
+    fn restart_notice_names_only_open_bots_that_need_it() {
+        let ch = vec![
+            Change { unit: "a".into(), lines: vec!["+ grants: x [read]".into(), "- exec: y".into()], needs_restart: true },
+            Change { unit: "b".into(), lines: vec!["+ links: owner".into()], needs_restart: false },
+            Change { unit: "c".into(), lines: vec!["+ grants: z [write]".into()], needs_restart: true },
+        ];
+        let n = restart_notice(&ch, &|u| u == "a" || u == "b").unwrap();
+        assert_eq!(n, "権限が変わりました。再起動で反映されます: a (+ grants: x [read] 他1件)");
+        assert_eq!(restart_notice(&ch, &|_| false), None);
+        assert_eq!(restart_notice(&[], &|_| true), None);
+    }
+
+    #[test]
+    fn manifest_stamp_changes_with_any_manifest_or_profile() {
+        let fx = Fx::new();
+        install_missing(&fx.0).unwrap();
+        fx.bot("a", "");
+        let one = unit::manifest_stamp(&fx.0);
+        assert_eq!(unit::manifest_stamp(&fx.0), one);
+        fx.bot("b", "");
+        let two = unit::manifest_stamp(&fx.0);
+        assert_ne!(two, one);
+        let p = profile_path(&fx.0, "base");
+        std::fs::write(&p, "name: base\n").unwrap();
+        std::fs::File::options().write(true).open(&p).unwrap().set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
+        assert_ne!(unit::manifest_stamp(&fx.0), two);
     }
 }

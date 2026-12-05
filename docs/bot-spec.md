@@ -5,11 +5,11 @@ Orca の bot を参考に、「設定済みの Claude Code セッションを一
 ## 置き場
 
 `~/.minimal-terminal/bots/<name>/` に bot ごとに集約する (既存設定 `~/.config/minimal-terminal` とは別。触らない)。
-ルートは環境変数 `MINIMAL_TERMINAL_BOTS_DIR` で差し替え可能 (テスト用)。
+ルートは `$MINIMAL_TERMINAL_ROOT` (既定 `~/.minimal-terminal`) で差し替え可能 (テスト用)。bot のホームは `<ルート>/bots/<name>/`。
 
 | ファイル | 内容 |
 |---|---|
-| `bot.yaml` | `name`, `workdir` (絶対パス), `agent:` (任意。`claude` (既定・省略可) / `agy`), `claude:` (任意。`model`, `permission_mode`, `extra_args`, `extra_write_paths`), `agy:` (任意。`sandbox`。#123) |
+| `bot.yaml` | ユニットの manifest ([bot-units.md](bot-units.md)): `version`, `name`, `agent: { kind: claude\|agy, model }`, `fs` (home/outbox/mailbox/workdir/shared), `profiles`, `grants`, `links`。旧 `claude:` / `agy:` の設定項目 (`permission_mode` `extra_args` `extra_write_paths` `agy.sandbox`) は無い。書き込みの許可は `grants` で与える |
 | `CLAUDE.md` | `@AGENTS.md` の1行 (bot home を開いたとき用) |
 | `AGENTS.md` | create 時に生成。環境とツールの手順用 (ROLE.md は持ち主が頼んだときだけ変える / 絶対パスで書く / 秘密を書かない)。**記録のルールは書かず**、導入文に任せる。古い AGENTS.md に記録ルールが残っていても導入文を優先する (#61) |
 | `ROLE.md` | 役割。ユーザーが書く (create 後にエディタペインで開く) |
@@ -29,7 +29,7 @@ minimal-terminal bot create [NAME] [--workdir DIR]
 minimal-terminal bot run <name> [--continue | --resume ID]
 minimal-terminal bot list
 minimal-terminal bot sessions <name>
-minimal-terminal bot copy <name> <new-name> [--workdir DIR] [--with-peers] [--no-owner-notes] [--yes]
+minimal-terminal bot copy <name> <new-name> [--workdir DIR] [--no-owner-notes] [--yes]
 minimal-terminal bot cleanup <name> [--dry-run] [--older-than 30d] [--clear-learned] [--permanent] [--yes]
 minimal-terminal bot delete <name> [--yes]
 ```
@@ -37,7 +37,7 @@ minimal-terminal bot delete <name> [--yes]
 - `create`: NAME、続けて workdir を対話入力 (引数で省略可)。workdir は `~` 展開し、存在するディレクトリのみ許可して絶対パスで保存。`--workdir` なしで workdir の質問に空 Enter を返すと、`bot copy` と同じく `~/.minimal-terminal/workdirs/<random>` に専用ディレクトリを新規作成して使う (#131。`--workdir ''` と明示した空文字は従来どおりエラー)。ファイル生成後、新規ペインのエディタで `ROLE.md` を開く。
 - `run`: workdir を cwd とする新規ペインで下記を実行 (IPC op `term`)。`--continue` は `claude --continue` を付け前回会話を再開する。`NN` は連番 (下記「セッション名」)。
   ```
-  claude --name 'mt-bot-<name>-NN' --append-system-prompt '<導入文>' --settings '<SessionStart フックの JSON>' [--model M] [--permission-mode P] [extra_args...] [--continue | --resume <id>]
+  claude --name 'mt-bot-<name>-NN' --append-system-prompt-file <.run/<session>.intro.md> --settings <.run/<session>.settings.json> [--model M] [--continue | --resume <id>]
   ```
   導入文は run のたびに生成する (既存の bot にも届く): 「あなたは bot <name>。このセッションの名前は <--name の値>。home は <絶対パス>。AGENTS.md (環境)・ROLE.md・MEMORY.md は SessionStart フックで注入される (されていなければ自分で読む)。memory は <home>/memory/ に絶対パスで書く」に、**記録のルール** (`record_rules`) を続ける (#61)。
   - **記録のルール**: ① `MEMORY.md` は「持ち主の指示」「学んだこと」の 2 欄。持ち主の欄は勝手に変えない・消さない、矛盾したら持ち主の欄を優先。訂正された・決定した・失敗の原因が分かった時点ですぐ「学んだこと」に `- YYYY-MM-DD 事実` を書く。詳細は `memory/<topic>.md`。書く前に読み直し、同じ事実があればその行を直す (全体を書き直さない)。② `memory/journal/YYYY-MM-DD.md` に、作業の開始・区切り・完了・中断のたびに `>>` で 1 行追記: `- HH:MM [セッション名] [開始|途中|完了|中断] 何を / 次の一手 / 場所`。**書く時点を固定する** (#61 追加修正): 書くのは「作業」(ファイル・設定・コードを作る/変える、状態を変えるコマンドを実行するなど結果が残るもの) だけ。質問への回答・調べ物 (読む・grep・数えるなど、ツールを使っても読むだけ) は作業ではなく何も書かない。調べ物が途中で作業に変わったらその時点で開始を書く (#68。実機で、行数を数えて答えただけの会話に開始・完了が書かれたため。原因は「1 コマンドで済む短い作業でも書く」と実行例が、質問への回答との線引きなしに効いていたこと)。作業では、最初に状態を変えるツールの前に開始、区切りごとに途中、最後の返事の前に完了 (中断)。区切りは「複数ある成果物・手順の 1 つを終えたとき」(ファイル 5 つなら 1 つごと) と方針を変えたとき。1 つだけの作業に途中は要らない (実機で「区切り」の基準が曖昧で [途中] が 0 行だったため、具体例で基準を示した。任意にはしない: 途中終了時の引き継ぎ精度が下がる)。1 コマンドで済む短い作業でも開始と完了は書く (開始が最初に残る効きは #61/#65 のまま)。セッション名と絶対パスを埋め込んだ**そのまま実行できる例** `echo "- $(date +%H:%M) [<セッション名>] 開始 何を / 次の一手 / 場所" >> <home>/memory/journal/$(date +%F).md` を導入文に入れる (実機で、ルールは届いているのに「いつ・どう書くか」が曖昧で 1 度も書かれなかったため)。SessionStart フックでの念押しは**しない**: フックはセッション名を知らず例を作れない上、システムプロンプトの導入文と二重になるだけで効きが増える根拠がない。「記録した」という報告・秘密は書かない。導入文はこのルールを AGENTS.md の古い記録ルールより優先すると明記する。
@@ -73,7 +73,7 @@ minimal-terminal bot delete <name> [--yes]
 - workdir は bot ごとに別々の `~/.minimal-terminal/workdirs/<8 桁の英数字小文字>` (配置時に作成し `bot.yaml` に書く。乱数は標準ライブラリのハッシュキー+時刻+PID+カウンタで生成し、依存は増やさない)。サンプルなので `bot.yaml` の `workdir` や `ROLE.md` は自由に編集してよい。
 - 配置は **1 回きり**: bots ルートに空のマーカー `.samples-seeded` を作る。マーカーがあれば何もしないので、ユーザーが bot を削除しても復活しない。再配置したいときはマーカーを消す。
 - **既存は上書きしない**: 同名のディレクトリがあればその bot は飛ばす (中身も触らない)。他の bot があっても、同名がなければ追加する。
-- ルートは `$MINIMAL_TERMINAL_BOTS_DIR` に従う (workdir の置き場は `~/.minimal-terminal/workdirs`、環境変数 `MINIMAL_TERMINAL_WORKDIRS_DIR` で差し替え可。bots ルートの兄弟にして、bot 一覧の走査や home の `CLAUDE.md` の自動読み込みに混ざらないようにする)。失敗は stderr の警告のみ。
+- ルートは `$MINIMAL_TERMINAL_ROOT` に従う (workdir の置き場は `~/.minimal-terminal/workdirs`、環境変数 `MINIMAL_TERMINAL_WORKDIRS_DIR` で差し替え可。bots ルートの兄弟にして、bot 一覧の走査や home の `CLAUDE.md` の自動読み込みに混ざらないようにする)。失敗は stderr の警告のみ。
 - **workdir が消えたとき** (issue #59): `bot run` とサイドバー起動は、workdir が無ければ従来エラーだが、`~/.minimal-terminal/workdirs/` 配下、または旧置き場 `/tmp/minimal-terminal/bots/` 配下 (どちらも `..` を含まない絶対パス) の場合に限り `create_dir_all` で再作成して続行する (`bot::ensure_workdir`)。旧置き場も許すのは、`bot migrate` 前の既存 bot も動かすため。それ以外のパス (ユーザーが指定した workdir) はタイプミスや外付けディスクの未接続を黙って作ってしまわないよう、従来どおりエラーにする。
 - **`bot migrate`** (issue #59): 既存 bot の移行は黙って自動で行わず、明示コマンドにする (SOUL.md → ROLE.md の改名と同じく、ユーザーの `bot.yaml` を黙って書き換えない)。`bot.yaml` の `workdir` が `/tmp/minimal-terminal/bots/<name>` (直下) の bot だけが対象で、残っているディレクトリを `~/.minimal-terminal/workdirs/<name>` へ移動 (rename、別ファイルシステムなら copy + 削除) し、`bot.yaml` の `workdir` を更新する。ディレクトリが既に無ければ新置き場に空で作る。ユーザー指定の workdir には触らない。移動先が既にあれば上書きせずエラーにして、その bot はそのまま残す。冪等 (2 回目は何もしない)。`/tmp` に残った他のディレクトリは消さない。
 - **会話履歴**: Claude の会話履歴 (`~/.claude/projects/`) は cwd 単位で、移行しない。workdir のパスが変わる (消えて作り直す場合も含む) と、以前のセッションは `--continue` / `--resume` で見つからなくなる。切れるものとして割り切る。
@@ -82,7 +82,7 @@ minimal-terminal bot delete <name> [--yes]
 
 Groups 表示のグループ一覧の下に折りたたみ可能な `BOTS <件数>` セクションを出す (`ui.show_bots: false` のときは出さない。bot が 0 件でもヘッダは出し、最初のチームを作れるようにする)。
 
-- 一覧は `bot list` と同じ (`~/.minimal-terminal/bots` または `$MINIMAL_TERMINAL_BOTS_DIR`)。更新は起動時・設定リロード時・セクションを開いたときに加え、既存の設定ファイル監視 (500ms ポーリング) に相乗りして bots ディレクトリ (bot ごとの dir / `bot.yaml` / `ROLE.md` の mtime) の変化を検知したとき。アプリ内で `bot create` した直後や、外部で bot を作成/削除/ROLE.md を編集した場合も自動で反映され、0 件→1 件で一覧が現れる (開閉状態は既定の開)。
+- 一覧は `bot list` と同じ (`<ルート>/bots`)。更新は起動時・設定リロード時・セクションを開いたときに加え、既存の設定ファイル監視 (500ms ポーリング) に相乗りして bots ディレクトリ (bot ごとの dir / `bot.yaml` / `ROLE.md` の mtime) の変化を検知したとき。アプリ内で `bot create` した直後や、外部で bot を作成/削除/ROLE.md を編集した場合も自動で反映され、0 件→1 件で一覧が現れる (開閉状態は既定の開)。同じ周期で、manifest とプロファイルの変化を見て `.run/effective-grants.yaml` を作り直し、開いているセッションのサンドボックス・権限ルール・agent が変わった bot があれば「権限が変わりました。再起動で反映されます: …」を通知する (`links` の変更や新しい bot の追加は通知しない。manifest にエラーがあれば一覧は更新せず、最初のエラーを通知する)。
 - **チームごとの表示** (issue #47 段階2): `~/.minimal-terminal/teams/<name>.yaml` (「チーム」節) があれば、チームに属さない bot を従来どおり先に並べ、その下にチームごとの見出し (`▾`/`▸` + チーム名) と、その下にインデントした司令塔・作業 bot を並べる。見出しのクリックで折りたたみ/展開。チームに属さない bot の見た目は変えない。折りたたみ状態は BOTS セクション自体の開閉 (`bots_open`) と同じくメモリのみで保存せず、起動時は全チーム展開。更新は bots の stamp 監視に相乗りし、teams ディレクトリ (ディレクトリと各 yaml の名前・mtime) の変化も検知する (アプリ内外の `team create` / `team delete` が自動で反映)。定義が指す bot が存在しない場合・壊れた yaml・名前不一致は落とさず stderr に警告のみで、存在するメンバーだけを表示する (メンバーが 1 体も無いチームは出さない)。同じ bot を複数チームが指す場合は先勝ち (チーム名順)。作成・削除のサイドバー操作は下記「チームの作成と削除」。
 - 行を通常クリックすると、その bot の**開いているセッションのうち直近に使ったもののタブをアクティブにする**。1つも開いていなければ `bot run <name>` と同じコマンドを、その bot **専用のグループ**の新規タブで実行する (下記「専用グループ」)。`--continue` 相当はサイドバーからは出せない (端末から `bot run <name> --continue`)。
 - **複数セッション**: 2つ目以降は、行の **Shift+クリック**、または `▸` で展開した一覧先頭の「＋ 新規セッション」行で、必ず新規タブ・新規セッション (連番の次の名前) として起動する。サイドバーから起動したペインは bot ごとに**全て追跡**し (閉じたものは自動で外れる)、1つでも開いていれば行頭は `●`、全て閉じていれば `○`。`bot run` を端末から打ったものは追跡しない (別ペインになる)。
@@ -132,7 +132,7 @@ Groups 表示のグループ一覧の下に折りたたみ可能な `BOTS <件�
 
 BOTS セクションのヘッダ右 (`▾` の左) の `⚙` から、bot の設定ファイルを見て編集できる。GROUPS 側には置かない。BOTS セクションは `ui.show_bots` が有効なら表示される (bot が 0 件でもヘッダは出る。0 件では `+` だけ)。
 
-- クリックで**新規タブ**を開き (設定タブが既に開いていれば新規には開かず、そのタブをアクティブにする。下記)、`cd '<bots ルート>' && ls */` を入力する (ルートは `$MINIMAL_TERMINAL_BOTS_DIR` または `~/.minimal-terminal/bots`。パスは `shell_quote` でクォート。ルートが無ければ作る)。ペインの cwd もルートで始める。
+- クリックで**新規タブ**を開き (設定タブが既に開いていれば新規には開かず、そのタブをアクティブにする。下記)、`cd '<bots ルート>' && ls */` を入力する (ルートは `<ルート>/bots`。パスは `shell_quote` でクォート。ルートが無ければ作る)。ペインの cwd もルートで始める。
 - 同時にサイドバーを **Files** に切り替え、ファイルツリーのルートを bots ルートにする。`filetree.root: auto` の「cwd 連動」はタブ切替時の再判定なので、開いた直後に確実に出るよう明示的に設定している (固定 `filetree.root` を設定していても、このクリックの直後は bots ルートを表示する。以降はユーザーの設定に従う)。これで各 bot の `bot.yaml` / `ROLE.md` / `MEMORY.md` / `peers.yaml` / `memory/` などが Files から開ける。フォーカスは新しいターミナルに置く。
 - タブは bot 専用グループではなく**通常のグループ**に追加する。通常グループ選択中ならそのグループ、bot グループ選択中なら直近にアクティブだった通常グループ (無効なら先頭の通常グループ) へ切り替えてから追加する (`bot::pick_normal_group`)。
 - 設定タブのペインは追跡し (`bot_config_pane`)、閉じられたら自動で外す (`bot::live_tracked`。bot セッションの `PaneTracker` と同じく、生存判定でそのつど掃除)。⚙ を押したとき生きていれば、別グループにあってもそのグループへ切り替えてそのタブをアクティブにする。`cd`/`ls` は再実行しない (実行中のシェルや手元の状態をそのまま残す)。サイドバーの Files 切替・ツリーのルート (bots ルートに明示設定) は新規に開いたときと同じ扱い。
@@ -140,7 +140,7 @@ BOTS セクションのヘッダ右 (`▾` の左) の `⚙` から、bot の設
 ### 削除
 
 - CLI `bot delete <name>` / サイドバーの行にホバーで出る `×` (押すと行が「削除? ✓ ✗」に変わり、`✓` で実行)。
-- 消すのは bot home (`~/.minimal-terminal/bots/<name>/` または `$MINIMAL_TERMINAL_BOTS_DIR` 配下) だけ。**workdir には一切触れない**。名前は create と同じ規則で検証し (`..`・`/` 等はパストラバーサルとして拒否)、対象は実ディレクトリ (シンボリックリンク不可) かつ `bot.yaml` を持つものに限る。
+- 消すのは bot のホーム・送信箱・受信箱 (`<ルート>/bots/<name>/`、`outbox/<name>/`、`mailbox/<name>/`) で、まとめてゴミ箱へ移す (`unit_ops::delete`。他の manifest の `links` からも外す)。**workdir には一切触れない**。名前は create と同じ規則で検証し (`..`・`/` 等はパストラバーサルとして拒否)、対象は実ディレクトリ (シンボリックリンク不可) かつ `bot.yaml` を持つものに限る。
 - macOS では `~/.Trash/<name>` (重複時は `<name> 1` …) へ移動する (Finder の「戻す」は使えないが中身はそのまま)。移動できない場合 (他ボリューム等)・macOS 以外のみ完全削除。確認文言に「Trash へ移動 / 完全削除」を出す。
 - その bot のペインが開いていても**閉じない** (警告のみ: 行に「実行中のペインは閉じない」と出る)。ペインの claude は ROLE/MEMORY フックが空出力になるだけで動き続ける。サイドバーの紐づけ (●/○) は削除時に外れる。
 - 一覧は削除直後に更新され、外部から消した場合も既存の stamp 監視で反映される (0 件になれば一覧が消え、ヘッダだけ残る)。
@@ -190,16 +190,16 @@ startup:
 
 issue #47。段階1は CLI、サイドバーのチーム表示は段階2 (「サイドバー連携」節)、サイドバーからの作成・削除は段階3 (下記「チームの作成と削除」)。
 
-- 置き場: `~/.minimal-terminal/teams/<name>.yaml` (bots ルートの隣の `teams/`。`$MINIMAL_TERMINAL_BOTS_DIR=/x/bots` なら `/x/teams/`)。中身は `name` / `lead` / `worker` (bot 名) のみ。`bot.yaml` に `team:` は足さない。
+- 置き場: `~/.minimal-terminal/teams/<name>.yaml` (bots ルートの隣の `teams/`)。中身は `name` / `lead` / `worker` (bot 名) のみ。`bot.yaml` に `team:` は足さない。
 - 名前: チーム名は bot 名と同じ規則で、`<name>-lead` が 64 文字に収まること。司令塔 `<name>-lead`、作業 `<name>-w1` (1体固定)。チーム・bot のどちらかが既存なら拒否する。
 
 ```
-minimal-terminal team create <name> [--permission-mode P]
+minimal-terminal team create <name>
 minimal-terminal team list
 minimal-terminal team delete <name> [--yes]
 ```
 
-- `create`: `bot create` と同じ手順で 2 体を作る (`bot::create_with`)。workdir は bot ごとに別 (サンプル bot と同じ `~/.minimal-terminal/workdirs/<random>`)。`--permission-mode` は両方の `bot.yaml` の `claude.permission_mode` に同じ値を入れる (省略時は未設定 = `bot create` と同じ)。司令塔の `peers.yaml` に作業、作業の `peers.yaml` に司令塔を description 付きで登録する。`ROLE.md` は司令塔用・作業用の雛形 (作業の雛形に「報告先は司令塔」と書く)。途中で失敗したら作りかけの bot home・workdir・チームファイルを片付ける。アプリ外でも使える。
+- `create`: `bot create` と同じ手順で 2 体を作る (ユニット)。workdir は bot ごとに別 (サンプル bot と同じ `~/.minimal-terminal/workdirs/<random>`)。作業は司令塔と `links` で結ばれる (双方向)。`ROLE.md` は司令塔用・作業用の雛形 (作業の雛形に「報告先は司令塔」と書く)。途中で失敗したら作りかけの bot home・workdir・チームファイルを片付ける。アプリ外でも使える。
 - `list`: チーム名・司令塔・作業を表示する。
 - `delete`: 確認 (y/N、`--yes` で省略) のあと、所属 bot 2 体 (「削除」節と同じ: macOS は Trash へ移動、他は完全削除) と `teams/<name>.yaml` を消す。**workdir には触れない**。名前はパストラバーサルを拒否し、チームファイル内の bot 名も同じ規則で検証する。既に無い bot はスキップする。
 
@@ -236,9 +236,9 @@ minimal-terminal team delete <name> [--yes]
   - **intro ファイル** (毎回の起動で再生成): セッション名・記録ルール (journal の例にセッション名入り)・`bot send` の案内・agy 向けの一文に加え、**claude の SessionStart フックが注入するものと同じ内容を末尾に埋め込む** (`bot::agy_context`: home の AGENTS.md・ROLE.md・MEMORY.md・直近の journal・未読メッセージ。`bot context` の全 part と同じ出力)。agy は 1 つのファイルを読めば claude の bot と同じ文脈になり、個別に読みに行かせない。起動時点のスナップショットなので、記録前には読み直すよう導入文が指示する。
   - 未読メッセージは埋め込みと同時に `mailbox/<自分>/delivered/` へ移す (`bot unread` と同じ。agy がファイルを読めなかった場合も、メッセージは delivered に残る)。
 - **再開**: `--continue` → `agy --continue`、`--resume ID` → `agy --conversation ID`。会話は cwd (workdir) 単位。既定では初回プロンプトを付けないので、再開した会話は元のセッション名で journal を書き続ける一方、`bot send` のヘッダ (`MINIMAL_TERMINAL_BOT_SESSION`) は新しいセッション名になる。`agy.resume_intro: true` で再開時にも `-i` で導入文を渡し直す (新しいセッション名と最新の文脈を伝える)。**`--continue`/`--conversation` と `-i` の併用が agy で動くかは未確認**のため既定は false (確認手順は #124)。
-- **権限**: `claude.permission_mode` を `--mode` に対応づける (`acceptEdits`/`accept-edits` → `accept-edits`, `auto`, `plan`)。対応しない値 (`bypassPermissions` 等。`default` は警告なしで何も付けない) は警告 (CLI は stderr、アプリは通知) を出して agy の既定で起動する。
+- **権限**: manifest に `permission_mode` が無くなったため、agy は `--mode` なしの既定で起動する。
 - **サンドボックス**: `agy.sandbox: true` で `agy --sandbox` を付ける (既定 false)。上の方針のとおり minimal-terminal のサンドボックスは agy には掛からない (プロファイルの権限ルール・認証情報の保護も agy には効かない)。**`--sandbox` 付きで `bot send` (送信箱への書き込み) が通るかは持ち主の実機確認待ち (#123)**。結果が出るまで「通る」とは書かない。
-- **claude 専用で agy bot には効かないもの**: `claude.model` / `extra_args` / `extra_write_paths`、サンドボックス設定、`--settings` のフック (作業状況の表示、使用量、承認待ち検出)、スキル配布、セッション一覧 (`bot sessions`) / 再開 UI。これらは agy bot では表示が出ない・使えないだけで、壊れはしない。
+- **claude 専用で agy bot には効かないもの**: `agent.model`、サンドボックス設定・プロファイルのコマンドルール・認証情報の保護 (どちらも claude の `--settings` で掛ける)、`--settings` のフック (作業状況の表示、使用量、承認待ち検出)、スキル配布、セッション一覧 (`bot sessions`) / 再開 UI。これらは agy bot では表示が出ない・使えないだけで、壊れはしない。
 - **agy が無いとき**: `bot run` / サイドバー起動は「`agent: agy` だが `agy` が無い」と分かるエラーで止まる (PATH と `~/.local/bin/agy` を見る。`bot::agent_preflight`)。PATH に無く `~/.local/bin/agy` だけにあるときは、起動行にその絶対パスを使う (`bot::agy_program`)。
 - **メッセージ**: 受信 (セッションへの `@file` 入力) は agy でも動くことを #121 で確認済み。送信は送信箱へのファイル書き込みだけなので、`bot send` の有効判定は `claude` か `agy` のどちらかがあればよい (`bot::messaging_available`)。
 - **`bot list`**: claude 以外の bot の行の末尾に `[agy]` を足す (claude の行は従来どおり)。
@@ -252,7 +252,7 @@ minimal-terminal team delete <name> [--yes]
 | 起動行・クォート・埋め込み内容の組み立て | 単体テストで確認 (agy 実機なし) |
 | `agy -i '<intro を読め>'` で intro が読まれ、ROLE/MEMORY/journal の内容を答えられる | **未確認** (持ち主の実機) |
 | journal / MEMORY.md の記録ルールが agy bot で守られる | **未確認** |
-| `--continue` / `--conversation` と `-i` の併用 (`agy.resume_intro`) | **未確認** |
+| `--continue` / `--conversation` と `-i` の併用 | **未確認** (manifest から `agy.resume_intro` は無くなり、再開では渡し直さない) |
 | agy の hooks (`hooks.json`) で SessionStart 相当が使えるか・設置場所 | **未確認** (公式と第三者の記述が食い違う)。使えるなら intro の埋め込みを `bot context` フックへ置き換える余地がある |
 
 サンドボックス(書き込みと認証情報の読み取りの制限)は [bot-units.md](bot-units.md)「サンドボックスと認証情報」。

@@ -4,11 +4,11 @@ bot は「役割 (ROLE.md) と記憶 (MEMORY.md) を持たせた Claude Code セ
 
 ## 置き場
 
-`~/.minimal-terminal/bots/<name>/` に bot ごとにまとまります (`$MINIMAL_TERMINAL_BOTS_DIR` で変更可)。bot が作業するディレクトリ (workdir) は既定で `~/.minimal-terminal/workdirs/<ランダム文字列>` です (`$MINIMAL_TERMINAL_WORKDIRS_DIR` で変更可)。
+`~/.minimal-terminal/bots/<name>/` に bot ごとにまとまります (`$MINIMAL_TERMINAL_ROOT` で、ルート全体を変更可)。bot が作業するディレクトリ (workdir) は既定で `~/.minimal-terminal/workdirs/<ランダム文字列>` です (`$MINIMAL_TERMINAL_WORKDIRS_DIR` で変更可)。
 
 | ファイル | 内容 |
 |---|---|
-| `bot.yaml` | `name`、`workdir` (絶対パス)、`fs`(置き場)、`profiles`、`grants`、`links`、任意で `agent:` (`claude` (既定) / `agy`)、`claude:` (`model` / `permission_mode` / `extra_args` / `extra_write_paths`)、`agy:` (`sandbox`) |
+| `bot.yaml` | `name`、`workdir` (絶対パス)、`fs`(置き場)、`profiles`、`grants`、`links`、`agent:` (`kind`: `claude` / `agy`、`model`) |
 | `ROLE.md` | 役割。自分で書く (作成後にエディタで開く) |
 | `MEMORY.md` | 長期記憶。「持ち主の指示」(bot は勝手に変えない) と「学んだこと」(bot が書く) |
 | `AGENTS.md` | 環境の説明。作成時に生成 |
@@ -26,7 +26,7 @@ bot は「役割 (ROLE.md) と記憶 (MEMORY.md) を持たせた Claude Code セ
 | `bot run <name> [--continue \| --resume ID]` | workdir で新しいペインを開き、bot の文脈つきで `claude` を起動する。`--resume ID` は `sessions` に出る過去セッションを再開 |
 | `bot list` | bot と workdir、`ROLE.md` の 1 行目 |
 | `bot sessions <name>` | その bot の過去の Claude セッション (id・経過時間・要約)。新しい順 |
-| `bot copy <name> <new-name> [--workdir DIR] [--with-peers] [--no-owner-notes] [--yes]` | bot をコピーして別名の bot を作る。`bot.yaml` と `ROLE.md` (先頭に「<元> のコピー」の 1 行) を引き継ぎ、`AGENTS.md` と `MEMORY.md` は新しい名前で作り直す (「持ち主の指示」は元から取り込む。`--no-owner-notes` で外す)。inbox・`.run`・journal・過去の記録は引き継がない。workdir は新規に割り当て、`--workdir` で既存ディレクトリを指定できる (他の bot と共有になるときは確認)。サイドバーの bot 行にホバーで出る `⧉` でも同じコピーができる (workdir は新規) |
+| `bot copy <name> <new-name> [--workdir DIR] [--no-owner-notes] [--yes]` | bot をコピーして別名の bot を作る。`bot.yaml` と `ROLE.md` (先頭に「<元> のコピー」の 1 行) を引き継ぎ、`AGENTS.md` と `MEMORY.md` は新しい名前で作り直す (「持ち主の指示」は元から取り込む。`--no-owner-notes` で外す)。inbox・`.run`・journal・過去の記録は引き継がない。workdir は新規に割り当て、`--workdir` で既存ディレクトリを指定できる (他の bot と共有になるときは確認)。サイドバーの bot 行にホバーで出る `⧉` でも同じコピーができる (workdir は新規) |
 | `bot cleanup <name> [--dry-run] [--older-than 30d] [--clear-learned] [--permanent] [--yes]` | bot に溜まったものを片付ける。その bot の古いセッション、workdir 直下の成果物・一時ファイル、`memory/journal/` と `memory/*.md` を、`--older-than` (既定 30 日) より古いものだけ一覧表示し、番号で選んで確認してから**ゴミ箱へ移す** (`--permanent` で完全削除)。`--dry-run` は一覧のみで何も変えない。起動中のセッション、git リポジトリ (workdir 自体が git のときは workdir 全体)、`MEMORY.md` の「持ち主の指示」、`bot.yaml` / `ROLE.md` / `peers.yaml` / `inbox/` は対象外。`--clear-learned` で「学んだこと」を空にする項目も出す |
 | `bot delete <name> [--yes]` | bot のホームをゴミ箱へ移す (確認あり)。workdir には触れない |
 | `bot send --from NAME <to> <message...>` | 送信箱に書き、アプリが `NAME` の `links` を確かめて相手の受信箱へ配送する (`-` で標準入力)。結果(配送・拒否の理由)を表示する。`--from` なしでペインから送ると、持ち主の指示として任意の bot に送れる |
@@ -36,22 +36,23 @@ bot は「役割 (ROLE.md) と記憶 (MEMORY.md) を持たせた Claude Code セ
 
 ### Antigravity CLI (`agy`) で動かす
 
-`bot.yaml` に `agent: agy` を書く (または `bot create --agent agy`) と、その bot は `claude` の代わりに `agy` で起動します (`agy` が PATH か `~/.local/bin` に必要)。省略時は今までどおり claude です。
+`bot.yaml` に `agent: { kind: agy }` を書く (または `bot create --agent agy`) と、その bot は `claude` の代わりに `agy` で起動します (`agy` が PATH か `~/.local/bin` に必要)。
 
 ```yaml
+version: 1
 name: reviewer
-workdir: /Users/me/.minimal-terminal/workdirs/xxxx
-agent: agy
-claude:
-  permission_mode: acceptEdits   # agy の --mode accept-edits になる (auto / plan も可)
-agy:
-  sandbox: false                 # true で agy 自身の --sandbox を付ける
+agent: { kind: agy }
+fs:
+  home: bots/reviewer
+  outbox: outbox/reviewer
+  mailbox: mailbox/reviewer
+  workdir: /Users/me/.minimal-terminal/workdirs/xxxx
 ```
 
 - 役割 (`ROLE.md`)・記憶 (`MEMORY.md`)・直近の journal・未読メッセージは、起動時に 1 つのファイル (`.run/<セッション>.intro.md`) にまとめて埋め込み、agy に読ませます (claude の bot が起動時に受け取るものと同じ内容)。ただし agy が実際にそれを読んで記録ルールを守るかは、実機では未確認です。
-- 再開 (`--continue` / `--resume ID`) では、既定では最初の指示を渡し直しません (セッション名は元のまま)。`agy.resume_intro: true` で渡し直せますが、agy がその併用を受け付けるかは未確認です。他の bot とのメッセージのやりとりは claude の bot と同じです。
+- 再開 (`--continue` / `--resume ID`) では、既定では最初の指示を渡し直しません (セッション名は元のまま)。他の bot とのメッセージのやりとりは claude の bot と同じです。
 - 作業状況の表示・使用量・承認待ち検出・スキル配布・セッション一覧は agy の bot では使えません (表示が出ないだけです)。
-- bot のサンドボックス (下の節) は claude 用で、agy には掛かりません。制限したいときは `agy.sandbox: true` を使います。ただし `--sandbox` 付きで `bot send` が通るかは未確認です。
+- bot のサンドボックスとプロファイル(下の節)は claude 用で、agy には掛かりません。
 
 ### 通常のペインの Claude Code から bot に送る
 
@@ -67,7 +68,7 @@ bot ではない普通のペインで動かしている Claude Code からも、
 
 | コマンド | 内容 |
 |---|---|
-| `team create <name> [--permission-mode P]` | 司令塔 `<name>-lead` と作業役 `<name>-w1` の 2 bot を、互いに送り合えるよう設定して作る |
+| `team create <name>` | 司令塔 `<name>-lead` と作業役 `<name>-w1` の 2 bot を、互いに送り合えるよう設定して作る |
 | `team list` | チームと所属 bot |
 | `team delete <name> [--yes]` | チーム定義と 2 bot のホームを削除 (確認あり。workdir は触れない) |
 

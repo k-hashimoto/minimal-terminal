@@ -961,6 +961,10 @@ pub struct Workspace {
     last_bot: Option<String>,
     /// `bot::stamp` at the last `refresh_bots`; the config poller compares it to pick up bots created/removed outside the app.
     bots_stamp: Vec<(String, Option<std::time::SystemTime>, Option<std::time::SystemTime>, Option<std::time::SystemTime>)>,
+    /// `unit::manifest_stamp` at the last look; a change regenerates the effective grants (`refresh_effective_grants`).
+    grants_stamp: Vec<(PathBuf, Option<std::time::SystemTime>)>,
+    /// The first doctor error reported to the owner for the current state of the manifests (not repeated).
+    grants_problem: Option<String>,
     /// The panes sidebar launches started per bot, so a click can switch to one while any lives.
     bot_panes: crate::bot::PaneTracker<EntityId>,
     /// The tab opened by BOTS ⚙ (cleared once it is closed); ⚙ activates it instead of opening another.
@@ -1061,6 +1065,8 @@ impl Workspace {
             mascot_frame: crate::mascot::REST,
             last_bot: None,
             bots_stamp: Vec::new(),
+            grants_stamp: Vec::new(),
+            grants_problem: None,
             bot_panes: Default::default(),
             bot_config_pane: None,
             bot_sessions_open: Default::default(),
@@ -3293,6 +3299,7 @@ impl Workspace {
             self.refresh_bots();
             cx.notify();
         }
+        self.refresh_effective_grants(cx);
         if self.refresh_bot_activity(cx) {
             cx.notify();
         }
@@ -3563,6 +3570,49 @@ impl Workspace {
         }
     }
 
+    /// When a manifest or a profile changed (also by the owner's editor), run `bot doctor`'s check, regenerate
+    /// `.run/effective-grants.yaml` and tell the owner which open sessions keep their old sandbox and rules until
+    /// restarted (design chapter 8). A new bot or a change of `links` needs no restart. The first look only records
+    /// the state.
+    fn refresh_effective_grants(&mut self, cx: &mut Context<Self>) {
+        if !config::get().ui.show_bots {
+            return;
+        }
+        let Some(root) = crate::unit::default_root() else { return };
+        let stamp = crate::unit::manifest_stamp(&root);
+        if stamp == self.grants_stamp {
+            return;
+        }
+        let first = self.grants_stamp.is_empty();
+        self.grants_stamp = stamp;
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        match crate::unit::regenerate_reporting(&root, home.as_deref()) {
+            Ok((report, true, old)) => {
+                self.grants_problem = None;
+                if first {
+                    return;
+                }
+                let changes = crate::profiles::diff_effective(old.as_deref(), &report.effective);
+                let live: Vec<EntityId> = self.all_panes().iter().map(|p| p.id()).collect();
+                let open = |b: &str| self.bot_panes.any_live(b, |id| live.contains(&id));
+                if let Some(n) = crate::profiles::restart_notice(&changes, &open) {
+                    self.set_notice(n, cx);
+                }
+            }
+            Ok((report, false, _)) => {
+                // Errors: the previous list stays. Say so once per distinct problem.
+                let first_error = report.diags.iter().find(|d| d.level == crate::unit::Level::Error).map(|d| d.to_string());
+                if first_error != self.grants_problem {
+                    if let Some(e) = &first_error {
+                        self.set_notice(format!("bot doctor: {e} (権限の一覧は更新されていません)"), cx);
+                    }
+                    self.grants_problem = first_error;
+                }
+            }
+            Err(e) => eprintln!("minimal-terminal: effective grants: {e}"),
+        }
+    }
+
     /// Re-read the bot list for the sidebar (cheap: a few small files).
     fn refresh_bots(&mut self) {
         self.teams_stamp = Self::current_teams_stamp();
@@ -3809,7 +3859,10 @@ impl Workspace {
         let live: Vec<EntityId> = self.all_panes().iter().map(|p| p.id()).collect();
         let open = self.bot_panes.open_names(name, |id| live.contains(&id));
         let session = crate::bot::pick_session_name(&cfg, &root.join(name), how, &open);
-        let command = crate::bot::run_command(&cfg, &root.join(name), &exe, how, &session);
+        let command = match crate::bot::run_command(&cfg, &root.join(name), &exe, how, &session) {
+            Ok(c) => c,
+            Err(e) => return self.set_notice(format!("Bot {name}: {e}"), cx),
+        };
         let pane = self.new_pane(window, cx, Some(cwd), Some(command));
         if let Some(w) = warnings.first() {
             self.set_notice(w.clone(), cx);

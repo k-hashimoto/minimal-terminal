@@ -769,6 +769,21 @@ pub fn regenerate(root: &Path, home: Option<&Path>) -> Result<(Report, bool), St
     regenerate_reporting(root, home).map(|(r, wrote, _)| (r, wrote))
 }
 
+/// A cheap change signature of everything the effective grants are made of (every manifest and profile file):
+/// path and modification time, sorted. Compare two of them to know whether `bot doctor` needs to run again.
+pub fn manifest_stamp(root: &Path) -> Vec<(PathBuf, Option<std::time::SystemTime>)> {
+    let mt = |p: &Path| std::fs::metadata(p).ok().and_then(|m| m.modified().ok());
+    let mut files: Vec<PathBuf> = vec![root.join(SYSTEM).join("bot.yaml")];
+    for (dir, nested) in [(root.join("bots"), true), (root.join(SYSTEM).join("profiles"), false)] {
+        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            files.push(if nested { e.path().join("bot.yaml") } else { e.path() });
+        }
+    }
+    let mut v: Vec<_> = files.into_iter().filter(|p| p.extension().is_some_and(|x| x == "yaml")).map(|p| (p.clone(), mt(&p))).collect();
+    v.sort();
+    v
+}
+
 /// [`regenerate`], also returning the text of the file it replaced (`None`: there was none, or nothing was written),
 /// so that the caller can show what changed (`profiles::diff_effective`).
 pub fn regenerate_reporting(root: &Path, home: Option<&Path>) -> Result<(Report, bool, Option<String>), String> {

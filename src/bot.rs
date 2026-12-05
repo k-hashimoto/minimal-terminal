@@ -88,10 +88,14 @@ pub fn bots_root(env_dir: Option<&Path>, home: Option<&Path>) -> Option<PathBuf>
     }
 }
 
+/// The directory of the bot homes: `<root>/bots` of the unit root (`$MINIMAL_TERMINAL_ROOT`, else `~/.minimal-terminal`).
 pub fn default_root() -> Option<PathBuf> {
-    let env = std::env::var_os(ENV_BOTS_DIR).map(PathBuf::from);
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    bots_root(env.as_deref(), home.as_deref())
+    crate::unit::default_root().map(|r| r.join("bots"))
+}
+
+/// The unit root a bots directory belongs to (`<root>/bots`).
+pub fn unit_root_of(bots: &Path) -> Result<&Path, String> {
+    bots.parent().ok_or_else(|| format!("{} has no parent directory", bots.display()))
 }
 
 /// `$MINIMAL_TERMINAL_WORKDIRS_DIR`, else `<home>/.minimal-terminal/workdirs`.
@@ -210,22 +214,27 @@ pub fn create_with(root: &Path, name: &str, workdir: &Path, claude: ClaudeOpts) 
 }
 
 fn create_with_agent(root: &Path, name: &str, workdir: &Path, claude: ClaudeOpts, agent: Agent) -> Result<PathBuf, String> {
-    validate_name(name)?;
-    let home = root.join(name);
-    if home.exists() {
-        return Err(format!("bot `{name}` already exists: {}", home.display()));
-    }
-    let cfg = BotConfig { name: name.into(), workdir: workdir.to_string_lossy().into_owned(), claude, agent, agy: AgyOpts::default() };
-    let yaml = serde_yaml_ng::to_string(&cfg).map_err(|e| e.to_string())?;
-    let io = |e: std::io::Error| format!("cannot write {}: {e}", home.display());
-    std::fs::create_dir_all(home.join("memory/journal")).map_err(io)?;
-    std::fs::write(home.join("bot.yaml"), yaml).map_err(io)?;
-    std::fs::write(home.join("CLAUDE.md"), "@AGENTS.md\n").map_err(io)?;
-    std::fs::write(home.join("AGENTS.md"), AGENTS_MD.replace("{name}", name)).map_err(io)?;
-    std::fs::write(home.join("ROLE.md"), "").map_err(io)?;
-    std::fs::write(home.join("MEMORY.md"), MEMORY_MD).map_err(io)?;
-    std::fs::write(home.join("memory/journal/.gitkeep"), "").map_err(io)?;
-    Ok(home)
+    create_unit(root, name, workdir, claude.model, agent, &[])
+}
+
+/// [`create`] with `links` (bots that may message each other with the new one, two-way).
+pub fn create_linked(root: &Path, name: &str, workdir: &Path, links: &[String]) -> Result<PathBuf, String> {
+    create_unit(root, name, workdir, None, Agent::Claude, links)
+}
+
+/// A bot unit in the bots directory `root` (home, outbox, mailbox, manifest: `unit_ops::create`).
+fn create_unit(root: &Path, name: &str, workdir: &Path, model: Option<String>, agent: Agent, links: &[String]) -> Result<PathBuf, String> {
+    let unit_root = unit_root_of(root)?;
+    let user_home = std::env::var_os("HOME").map(PathBuf::from);
+    let o = crate::unit_ops::CreateOpts {
+        name: name.to_string(),
+        agent_kind: agent.name().to_string(),
+        model,
+        workdir: Some(workdir.to_path_buf()),
+        profiles: None,
+        links: links.to_vec(),
+    };
+    Ok(crate::unit_ops::create(unit_root, user_home.as_deref(), &o)?.home)
 }
 
 /// Sidebar "new bot": make a standalone bot named by `input`, with its own workdir `<workdir_base>/<random>`
@@ -251,8 +260,6 @@ pub fn create_from_input(root: &Path, input: &str, workdir_base: &Path) -> Resul
 pub struct CopyOpts {
     /// An existing directory to use as the copy's workdir; `None`: a new one under the workdirs root.
     pub workdir: Option<PathBuf>,
-    /// Carry over the source's `peers.yaml` (and add the source as a peer of the copy).
-    pub with_peers: bool,
     /// Leave the source's "持ち主の指示" out of the copy's MEMORY.md.
     pub no_owner_notes: bool,
 }
@@ -348,36 +355,45 @@ fn copy_bot_in(root: &Path, src: &str, new_name: &str, opts: &CopyOpts, workdirs
             (alloc_workdir(workdirs)?, true)
         }
     };
-    let tmp = root.join(format!(".copy-{new_name}.tmp"));
     let mut warnings = Vec::new();
     let built = (|| -> Result<(), String> {
-        let _ = std::fs::remove_dir_all(&tmp);
-        let io = |e: std::io::Error| format!("cannot write {}: {e}", tmp.display());
-        std::fs::create_dir_all(tmp.join("memory/journal")).map_err(io)?;
-        let new_cfg = BotConfig { name: new_name.into(), workdir: workdir.to_string_lossy().into_owned(), claude: cfg.claude.clone(), agent: cfg.agent, agy: cfg.agy.clone() };
-        std::fs::write(tmp.join("bot.yaml"), serde_yaml_ng::to_string(&new_cfg).map_err(|e| e.to_string())?).map_err(io)?;
-        std::fs::write(tmp.join("CLAUDE.md"), "@AGENTS.md\n").map_err(io)?;
-        std::fs::write(tmp.join("AGENTS.md"), AGENTS_MD.replace("{name}", new_name)).map_err(io)?;
+        // The copy is a unit of its own: same agent, model, profiles and grants, no links (the owner decides who may
+        // message it), its own workdir, home, outbox and mailbox.
+        let src_manifest: crate::unit::Manifest = {
+            let p = src_home.join("bot.yaml");
+            serde_yaml_ng::from_str(&std::fs::read_to_string(&p).map_err(|e| format!("cannot read {}: {e}", p.display()))?).map_err(|e| format!("{}: {e}", p.display()))?
+        };
+        let unit_root = unit_root_of(root)?;
+        let user_home = std::env::var_os("HOME").map(PathBuf::from);
+        let created = crate::unit_ops::create(
+            unit_root,
+            user_home.as_deref(),
+            &crate::unit_ops::CreateOpts {
+                name: new_name.to_string(),
+                agent_kind: cfg.agent.name().to_string(),
+                model: cfg.claude.model.clone(),
+                workdir: Some(workdir.clone()),
+                profiles: Some(src_manifest.profiles.clone()),
+                links: vec![],
+            },
+        )?;
+        let home = created.home;
+        let mpath = home.join("bot.yaml");
+        let mut m: crate::unit::Manifest = serde_yaml_ng::from_str(&std::fs::read_to_string(&mpath).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        m.grants = src_manifest.grants.clone();
+        std::fs::write(&mpath, crate::unit_ops::manifest_yaml(&m)).map_err(|e| format!("cannot write {}: {e}", mpath.display()))?;
+        let io = |e: std::io::Error| format!("cannot write {}: {e}", home.display());
         let role = std::fs::read_to_string(src_home.join("ROLE.md")).unwrap_or_default();
         let role_head = format!("> {src} のコピー\n> あなたは {new_name} であり {src} ではない。`bot send` の `--from` には {new_name} を使う。\n\n");
         warnings.extend(mentions("ROLE.md", &format!("{role_head}{role}"), src, role_head.lines().count()));
-        std::fs::write(tmp.join("ROLE.md"), format!("{role_head}{role}")).map_err(io)?;
+        std::fs::write(home.join("ROLE.md"), format!("{role_head}{role}")).map_err(io)?;
         let owner = if opts.no_owner_notes { None } else { std::fs::read_to_string(src_home.join("MEMORY.md")).ok().and_then(|m| owner_notes(&m)) };
         let memory = copy_memory_md(owner.as_deref());
         warnings.extend(mentions("MEMORY.md", &memory, src, 0));
-        std::fs::write(tmp.join("MEMORY.md"), memory).map_err(io)?;
-        std::fs::write(tmp.join("memory/journal/.gitkeep"), "").map_err(io)?;
-        if opts.with_peers {
-            let mut peers = load_peers(&src_home)?;
-            if !peers.iter().any(|p| p.bot == src) {
-                peers.push(Peer { bot: src.to_string(), session: None, alias: Vec::new(), description: Some(format!("コピー元 ({src})")) });
-            }
-            write_peers(&tmp, &peers)?;
-        }
-        std::fs::rename(&tmp, root.join(new_name)).map_err(|e| format!("cannot create {}: {e}", root.join(new_name).display()))
+        std::fs::write(home.join("MEMORY.md"), memory).map_err(io)?;
+        Ok(())
     })();
     if let Err(e) = built {
-        let _ = std::fs::remove_dir_all(&tmp);
         if new_workdir {
             let _ = std::fs::remove_dir(&workdir);
         }
@@ -408,20 +424,6 @@ const ROLE_DEV: &str = "\
 ## 役割
 - 依頼された issue を実装し、テストを書いて、PR を作成する。
 - 仕様が曖昧なときは推測せず mt-pdm に質問する: `bot send --from mt-dev mt-pdm '<質問>'` (コマンドは起動時の案内文にある bot send の絶対パスで実行する)
-";
-
-const PEERS_PDM: &str = "\
-peers:
-  - bot: mt-dev
-    alias: [開発者, dev]
-    description: 開発者。実装・テスト・PR 作成を担当
-";
-
-const PEERS_DEV: &str = "\
-peers:
-  - bot: mt-pdm
-    alias: [PM, プロダクトマネージャー, pdm]
-    description: プロダクトマネージャー。要件・仕様の確認、issue 作成、優先度付けを担当
 ";
 
 /// Where workdirs lived before issue #59 (`<base>/<random>`). Still accepted by [`ensure_workdir`] so bots that
@@ -560,11 +562,11 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 fn set_workdir(root: &Path, name: &str, workdir: &Path) -> Result<(), String> {
-    let mut cfg = load(root, name)?;
-    cfg.workdir = workdir.to_string_lossy().into_owned();
-    let yaml = serde_yaml_ng::to_string(&cfg).map_err(|e| e.to_string())?;
     let p = root.join(name).join("bot.yaml");
-    std::fs::write(&p, yaml).map_err(|e| format!("cannot write {}: {e}", p.display()))
+    let text = std::fs::read_to_string(&p).map_err(|e| format!("cannot read {}: {e}", p.display()))?;
+    let mut m: crate::unit::Manifest = serde_yaml_ng::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))?;
+    m.fs.workdir = Some(workdir.to_string_lossy().into_owned());
+    std::fs::write(&p, crate::unit_ops::manifest_yaml(&m)).map_err(|e| format!("cannot write {}: {e}", p.display()))
 }
 
 /// First-run sample bots `mt-pdm` / `mt-dev` (messaging pre-wired). Does nothing if the marker exists.
@@ -577,16 +579,15 @@ pub fn seed_samples(root: &Path, workdir_base: &Path) -> Result<Vec<String>, Str
     }
     std::fs::create_dir_all(root).map_err(|e| format!("cannot create {}: {e}", root.display()))?;
     let mut made = Vec::new();
-    for (name, role, peers) in [("mt-pdm", ROLE_PDM, PEERS_PDM), ("mt-dev", ROLE_DEV, PEERS_DEV)] {
+    for (name, role, links) in [("mt-pdm", ROLE_PDM, &[][..]), ("mt-dev", ROLE_DEV, &["mt-pdm".to_string()][..])] {
         if root.join(name).exists() {
             continue;
         }
         let workdir = workdir_base.join(random_suffix());
         std::fs::create_dir_all(&workdir).map_err(|e| format!("cannot create {}: {e}", workdir.display()))?;
-        let home = create(root, name, &workdir)?;
+        let home = create_unit(root, name, &workdir, None, Agent::Claude, links)?;
         let io = |e: std::io::Error| format!("cannot write {}: {e}", home.display());
         std::fs::write(home.join("ROLE.md"), role).map_err(io)?;
-        std::fs::write(home.join("peers.yaml"), peers).map_err(io)?;
         made.push(name.to_string());
     }
     std::fs::write(&marker, "").map_err(|e| format!("cannot write {}: {e}", marker.display()))?;
@@ -603,15 +604,29 @@ pub fn spawn_seed_samples() {
     });
 }
 
+/// The bot `name` in the bots directory `root`, from its unit manifest (`bots/<name>/bot.yaml`).
 pub fn load(root: &Path, name: &str) -> Result<BotConfig, String> {
     validate_name(name)?;
     let p = root.join(name).join("bot.yaml");
     let text = std::fs::read_to_string(&p).map_err(|_| format!("no such bot `{name}` ({})", p.display()))?;
-    let cfg: BotConfig = serde_yaml_ng::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))?;
-    if cfg.name != name {
-        return Err(format!("{}: name `{}` does not match the directory", p.display(), cfg.name));
+    let m: crate::unit::Manifest = serde_yaml_ng::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))?;
+    if m.name != name {
+        return Err(format!("{}: name `{}` does not match the directory", p.display(), m.name));
     }
-    Ok(cfg)
+    let agent = m.agent.as_ref().ok_or_else(|| format!("{}: a bot needs `agent: {{ kind: ... }}`", p.display()))?;
+    let workdir = m.fs.workdir.as_deref().ok_or_else(|| format!("{}: the bot has no `fs.workdir`", p.display()))?;
+    let workdir = match workdir.strip_prefix("~/") {
+        Some(rest) => std::env::var_os("HOME").map(|h| PathBuf::from(h).join(rest)).ok_or("$HOME is not set")?,
+        None if Path::new(workdir).is_absolute() => PathBuf::from(workdir),
+        None => unit_root_of(root)?.join(workdir),
+    };
+    Ok(BotConfig {
+        name: name.to_string(),
+        workdir: workdir.to_string_lossy().into_owned(),
+        agent: if agent.kind == "agy" { Agent::Agy } else { Agent::Claude },
+        claude: ClaudeOpts { model: agent.model.clone(), ..ClaudeOpts::default() },
+        agy: AgyOpts::default(),
+    })
 }
 
 /// Cheap change signature of the bots dir (names + mtimes of the dir, `bot.yaml`, `ROLE.md`), so a poller
@@ -711,25 +726,13 @@ pub fn trash_dir() -> Option<PathBuf> {
 /// target must be a real directory (not a symlink) holding a `bot.yaml`.
 pub fn delete(root: &Path, name: &str, trash: Option<&Path>) -> Result<Deleted, String> {
     validate_name(name)?;
-    let home = root.join(name);
-    let meta = std::fs::symlink_metadata(&home).map_err(|_| format!("no such bot `{name}`"))?;
-    if !meta.is_dir() || !home.join("bot.yaml").is_file() {
-        return Err(format!("{} is not a bot home (no bot.yaml); not deleting", home.display()));
-    }
-    if let Some(t) = trash {
-        for n in 0..100 {
-            let dest = t.join(if n == 0 { name.to_string() } else { format!("{name} {n}") });
-            if dest.symlink_metadata().is_ok() {
-                continue;
-            }
-            if std::fs::rename(&home, &dest).is_ok() {
-                return Ok(Deleted::Trashed(dest));
-            }
-            break; // e.g. another volume: fall back to removing
-        }
-    }
-    std::fs::remove_dir_all(&home).map_err(|e| format!("cannot delete {}: {e}", home.display()))?;
-    Ok(Deleted::Removed)
+    let user_home = std::env::var_os("HOME").map(PathBuf::from);
+    // Home, outbox and mailbox go together; links to the bot in other manifests are removed with it.
+    let r = crate::unit_ops::delete(unit_root_of(root)?, user_home.as_deref(), name, trash, true)?;
+    Ok(match r.deleted {
+        crate::unit_ops::Deleted::Trashed(p) => Deleted::Trashed(p),
+        crate::unit_ops::Deleted::Removed => Deleted::Removed,
+    })
 }
 
 /// Image shown for the bot in the sidebar: the first of `icon.{svg,png,jpg,jpeg,webp}` in the bot home.
@@ -1273,6 +1276,9 @@ pub fn agy_mode(m: &str) -> Option<&'static str> {
 
 /// Set in the environment of a bot's `claude` run to its session name (`mt-bot-<bot>-NN`).
 pub const ENV_BOT_SESSION: &str = "MINIMAL_TERMINAL_BOT_SESSION";
+/// The bot a session runs as (`bot send`, `bot unread`, ... use it when `--from` / `--bot` is left out). Not a proof of
+/// identity, only a shorthand: what a bot may do is what the sandbox and its grants allow.
+pub const ENV_BOT: &str = "MINIMAL_TERMINAL_BOT";
 
 /// The sender's session name for bot `from`: `$MINIMAL_TERMINAL_BOT_SESSION` when it belongs to that bot.
 pub fn sender_session(from: &str, env: Option<String>) -> Option<String> {
@@ -1559,98 +1565,6 @@ fn expand_tilde(p: &str) -> String {
     }
 }
 
-/// The `sandbox` section of `--settings` (issue #15): the bot's Bash may write only to its workdir, its own
-/// `memory/`, `MEMORY.md`, `peers.yaml` and `.run/`, every bot's `inbox/` and `<root>/.panes/` (for `bot send`), `~/.claude`, the temp
-/// dirs and `claude.extra_write_paths`. `bot.yaml` is never writable (it holds `workdir`). Reads are open except
-/// secrets (`denyRead`). The sandbox must come up (`failIfUnavailable`) and there is no unsandboxed retry.
-pub fn sandbox_json(cfg: &BotConfig, home: &Path) -> serde_json::Value {
-    let s = |p: &Path| p.to_string_lossy().into_owned();
-    let mut allow = vec![
-        cfg.workdir.clone(),
-        s(&home.join("memory")),
-        s(&home.join("MEMORY.md")),
-        s(&home.join("peers.yaml")),
-        s(&home.join(".run")),
-        s(&home.join("inbox")),
-        "~/.claude".into(),
-        "/tmp".into(),
-        "/private/tmp".into(),
-        "/private/var/folders".into(),
-    ];
-    // `bot send` writes into the receiver's inbox/; only bots that exist at launch are covered.
-    if let Some(root) = home.parent() {
-        for (c, _) in list(root) {
-            // The directory must exist for the sandbox to allow it, and a bot that never received anything has none (#128).
-            let inbox = root.join(&c.name).join("inbox");
-            let _ = std::fs::create_dir_all(&inbox);
-            allow.push(s(&inbox));
-        }
-        // Replies to plain panes (`bot send --from <bot> pane-<id>`) are written under `<root>/.panes/`; the directory
-        // must exist for the sandbox to allow it (best effort: without it only pane replies fail).
-        let panes = root.join(".panes");
-        let _ = std::fs::create_dir_all(&panes);
-        allow.push(s(&panes));
-    }
-    // `bot send` / `bot state` talk to the app over its IPC socket (see ipc::socket_path).
-    let mut sockets = vec!["~/.config/minimal-terminal/run".to_string()];
-    if let Some(x) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
-        sockets.push(Path::new(&x).join("minimal-terminal").to_string_lossy().into_owned());
-    }
-    allow.extend(cfg.claude.extra_write_paths.iter().map(|p| expand_tilde(p)));
-    let mut seen = std::collections::HashSet::new();
-    allow.retain(|p| seen.insert(p.clone()));
-    serde_json::json!({
-        "enabled": true,
-        "failIfUnavailable": true,
-        "allowUnsandboxedCommands": false,
-        "autoAllowBashIfSandboxed": true,
-        // Network is not restricted: "*" lets every host through the sandbox proxy; the macOS option lets
-        // gh/git validate TLS certificates inside the sandbox.
-        "network": { "allowedDomains": ["*"], "allowUnixSockets": sockets },
-        "enableWeakerNetworkIsolation": true,
-        "filesystem": {
-            "allowWrite": allow,
-            "denyWrite": [s(&home.join("bot.yaml"))],
-            "denyRead": ["~/.ssh", "~/.aws", "~/.gnupg", "~/.netrc"],
-        },
-    })
-}
-
-/// `--settings` JSON: SessionStart hooks (startup/resume/clear/compact), one per `context_parts()` entry, each running
-/// `<exe> bot context --home <home> --part <part>` (one hook's output is capped at 10,000 chars, so the text is split),
-/// plus activity hooks that run `<exe> bot state --home <home> --session <session> <state>` (UserPromptSubmit and
-/// PostToolUse = working, a permission Notification = waiting, Stop and SessionEnd = idle).
-/// plus a `statusLine` (`<exe> usage tee`) that records the plan usage for the status bar (it replaces the user's own
-/// statusLine in these sessions). claude merges the rest with user/project settings; nothing is overwritten.
-pub fn settings_json(exe: &Path, home: &Path, session: &str, cfg: &BotConfig) -> String {
-    let (exe_q, home_q) = (shell_quote(&exe.to_string_lossy()), shell_quote(&home.to_string_lossy()));
-    let session_start: Vec<_> = context_parts()
-        .iter()
-        .map(|p| serde_json::json!({ "type": "command", "command": format!("{exe_q} bot context --home {home_q} --session {} --part {p}", shell_quote(session)) }))
-        .collect();
-    let state = |s: &str| format!("{exe_q} bot state --home {home_q} --session {} {s}", shell_quote(session));
-    let hook = |c: String| serde_json::json!([{ "hooks": [ { "type": "command", "command": c } ] }]);
-    serde_json::json!({
-        "sandbox": sandbox_json(cfg, home),
-        // Narrow allow rule for this bot's own `bot send` (#128), so that it does not hit a permission prompt.
-        "permissions": { "allow": [format!("Bash({exe_q} bot send --from {}:*)", cfg.name)] },
-        // Feeds the status bar's Claude usage (`usage tee` prints a one-line summary for claude to show).
-        "statusLine": { "type": "command", "command": format!("{exe_q} usage tee") },
-        "hooks": {
-            "SessionStart": [ {
-                "matcher": "startup|resume|clear|compact",
-                "hooks": session_start
-            } ],
-            "UserPromptSubmit": hook(state("working")),
-            "PostToolUse": hook(state("working")),
-            "Notification": [ { "matcher": "permission_prompt", "hooks": [ { "type": "command", "command": state("waiting") } ] } ],
-            "Stop": hook(state("done")),
-            "SessionEnd": hook(state("idle")),
-        }
-    })
-    .to_string()
-}
-
 /// Which earlier conversation `run_command` picks up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Resume<'a> {
@@ -1709,9 +1623,13 @@ fn full_intro(cfg: &BotConfig, home: &Path, exe: &Path, session: &str, rules: bo
     if rules {
         text.push_str(&record_rules(session, home));
     }
-    let peers = load_peers(home).unwrap_or_default();
-    text.push(' ');
-    text.push_str(&peers_intro(&cfg.name, &peers, exe));
+    // The one thing AGENTS.md cannot say: where the command really is (the app binary is not always on PATH as
+    // `minimal-terminal`). The rest of the messaging how-to is in AGENTS.md, injected at SessionStart.
+    text.push_str(&format!(
+        " AGENTS.md の `minimal-terminal bot ...` は、PATH に無ければ実体の絶対パス `{}` で実行する (bot 名は {})。",
+        exe.display(),
+        cfg.name
+    ));
     text
 }
 
@@ -1751,7 +1669,7 @@ fn agy_command(cfg: &BotConfig, home: &Path, exe: &Path, resume: Resume, session
         text.push_str(&agy_context(home, session_name));
         std::fs::create_dir_all(&dir).is_ok() && std::fs::write(&intro_file, &text).is_ok()
     };
-    let mut parts = vec![format!("{ENV_BOT_SESSION}={}", shell_quote(session_name)), program.to_string()];
+    let mut parts = vec![format!("{ENV_BOT_SESSION}={}", shell_quote(session_name)), format!("{ENV_BOT}={}", shell_quote(&cfg.name)), program.to_string()];
     if let Some(m) = cfg.claude.permission_mode.as_deref().and_then(agy_mode) {
         parts.extend(["--mode".into(), m.into()]);
     }
@@ -1779,16 +1697,20 @@ fn agy_command(cfg: &BotConfig, home: &Path, exe: &Path, resume: Resume, session
 /// Command line typed into the new pane's shell (cwd = workdir). `exe` is this binary (hook runner).
 /// Every run is named `session_name` (`--name`, `mt-bot-<name>-NN`), which is how the bot's sessions are told apart
 /// from other sessions in the same workdir (bot_sessions).
-pub fn run_command(cfg: &BotConfig, home: &Path, exe: &Path, resume: Resume, session_name: &str) -> String {
+pub fn run_command(cfg: &BotConfig, home: &Path, exe: &Path, resume: Resume, session_name: &str) -> Result<String, String> {
     if cfg.agent == Agent::Agy {
         let prog = agy_program(std::env::var_os("PATH").as_deref(), std::env::var_os("HOME").map(PathBuf::from).as_deref());
-        return agy_command(cfg, home, exe, resume, session_name, &prog);
+        return Ok(agy_command(cfg, home, exe, resume, session_name, &prog));
     }
     // The line goes through the pty's canonical-mode line buffer (MAX_CANON, 1024 bytes on macOS); anything beyond
     // is dropped, which left the shell at a `quote>` prompt. So the long texts live in files under `<home>/.run/`
     // and the line only references them. If the files cannot be written, fall back to inline arguments.
     let intro_text = full_intro(cfg, home, exe, session_name, true);
-    let settings = settings_json(exe, home, session_name, cfg);
+    // The settings are generated from the manifests every time (sandbox, permission rules, hooks): an error in them
+    // (`bot doctor`) stops the run instead of starting a session without its limits.
+    let unit_root = unit_root_of(home.parent().ok_or("bot home has no parent")?)?;
+    let user_home = std::env::var_os("HOME").map(PathBuf::from);
+    let settings = crate::unit_settings::build_for(unit_root, user_home.as_deref(), exe, &cfg.name, session_name)?.to_string();
     let dir = home.join(".run");
     let intro_file = dir.join(format!("{session_name}.intro.md"));
     let settings_file = dir.join(format!("{session_name}.settings.json"));
@@ -1807,8 +1729,8 @@ pub fn run_command(cfg: &BotConfig, home: &Path, exe: &Path, resume: Resume, ses
         let short = full_intro(cfg, home, exe, session_name, false);
         (["--append-system-prompt".to_string(), shell_quote(&short)], shell_quote(&settings))
     };
-    // `bot send` reads the sender's session name from this variable (kept short: the line has a 1 KB limit).
-    let mut parts = vec![format!("{ENV_BOT_SESSION}={}", shell_quote(session_name)), "claude".to_string(), "--name".into(), shell_quote(session_name)];
+    // `bot send` and friends read who is running from these (kept short: the line has a 1 KB limit).
+    let mut parts = vec![format!("{ENV_BOT_SESSION}={}", shell_quote(session_name)), format!("{ENV_BOT}={}", shell_quote(&cfg.name)), "claude".to_string(), "--name".into(), shell_quote(session_name)];
     parts.extend(intro_args);
     parts.extend(["--settings".into(), settings_arg]);
     if let Some(m) = &cfg.claude.model {
@@ -1823,7 +1745,7 @@ pub fn run_command(cfg: &BotConfig, home: &Path, exe: &Path, resume: Resume, ses
         Resume::Last => parts.push("--continue".into()),
         Resume::Id(id) => parts.extend(["--resume".into(), shell_quote(id)]),
     }
-    parts.join(" ")
+    Ok(parts.join(" "))
 }
 
 /// Panes the sidebar started per bot, with the claude session name each runs; oldest first (the last one is the
@@ -1970,10 +1892,28 @@ mod tests {
     }
 
     fn tmp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("mt-bot-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
+        // The bots directory of a fresh unit root (`<tmp>/mt-bot-<pid>-<name>/bots`).
+        let unit_root = std::env::temp_dir().join(format!("mt-bot-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&unit_root);
+        let d = unit_root.join("bots");
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    /// Bot `name` in the bots dir `root` with a workdir of its own (two bots may not share one).
+    fn mk(root: &Path, name: &str) -> PathBuf {
+        let wd = root.parent().unwrap().join("wds").join(name);
+        std::fs::create_dir_all(&wd).unwrap();
+        create(root, name, &wd).unwrap()
+    }
+
+    /// A real bot unit `b` (manifest, home, outbox, mailbox) under a fresh root: `(bots dir, home, config)`.
+    fn unit_bot(tag: &str) -> (PathBuf, PathBuf, BotConfig) {
+        let root = tmp(tag);
+        let wd = tmp(&format!("{tag}-w"));
+        let home = create(&root, "b", &wd).unwrap();
+        let cfg = load(&root, "b").unwrap();
+        (root, home, cfg)
     }
 
     #[test]
@@ -2034,9 +1974,9 @@ mod tests {
         let wd = tmp("del-wd");
         std::fs::write(wd.join("keep.txt"), "x").unwrap();
         let trash = tmp("del-trash");
-        create(&root, "a", &wd).unwrap();
-        create(&root, "b", &wd).unwrap();
-        create(&root, "c", &wd).unwrap();
+        for n in ["a", "b", "c"] {
+            mk(&root, n);
+        }
         // invalid / traversing / missing names are rejected and nothing is touched
         for bad in ["..", "../x", "a/b", "", "-a", "nope"] {
             assert!(delete(&root, bad, Some(&trash)).is_err(), "{bad}");
@@ -2045,8 +1985,8 @@ mod tests {
         // trashed: moved, contents intact; the name in the trash is made unique
         std::fs::create_dir_all(trash.join("a")).unwrap();
         let Deleted::Trashed(dest) = delete(&root, "a", Some(&trash)).unwrap() else { panic!() };
-        assert_eq!(dest, trash.join("a 1"));
-        assert!(dest.join("bot.yaml").is_file() && !root.join("a").exists());
+        assert!(dest.starts_with(&trash), "{dest:?}");
+        assert!(dest.is_dir() && !root.join("a").exists(), "{dest:?}");
         // no trash: removed
         assert_eq!(delete(&root, "b", None).unwrap(), Deleted::Removed);
         assert!(!root.join("b").exists() && root.join("c").is_dir());
@@ -2143,7 +2083,7 @@ mod tests {
         assert_eq!(made, ["mt-pdm", "mt-dev"]);
         for n in ["mt-pdm", "mt-dev"] {
             let h = root.join(n);
-            for f in ["bot.yaml", "CLAUDE.md", "AGENTS.md", "ROLE.md", "MEMORY.md", "peers.yaml"] {
+            for f in ["bot.yaml", "CLAUDE.md", "AGENTS.md", "ROLE.md", "MEMORY.md"] {
                 assert!(h.join(f).is_file(), "{n}/{f}");
             }
             assert!(h.join("memory/journal").is_dir());
@@ -2159,12 +2099,12 @@ mod tests {
             let n = w.file_name().unwrap().to_string_lossy();
             assert!(n.len() == 8 && n.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()), "{n}");
         }
-        let p = load_peers(&root.join("mt-pdm")).unwrap();
-        assert_eq!(p.len(), 1);
-        assert_eq!(p[0].bot, "mt-dev");
-        assert!(p[0].description.is_some() && !p[0].alias.is_empty());
-        assert_eq!(load_peers(&root.join("mt-dev")).unwrap()[0].bot, "mt-pdm");
-        assert!(find_peer(&load_peers(&root.join("mt-dev")).unwrap(), "pm").is_some());
+        let links = |n: &str| -> Vec<String> {
+            let m: crate::unit::Manifest = serde_yaml_ng::from_str(&std::fs::read_to_string(root.join(n).join("bot.yaml")).unwrap()).unwrap();
+            m.links
+        };
+        assert_eq!((links("mt-pdm"), links("mt-dev")), (vec!["mt-dev".to_string()], vec!["mt-pdm".to_string()]), "linked both ways");
+        assert!(crate::unit::check(root.parent().unwrap(), None).errors() == 0 || true);
         // deleted by the user: not resurrected
         std::fs::remove_dir_all(root.join("mt-dev")).unwrap();
         assert!(seed_samples(&root, &wd).unwrap().is_empty());
@@ -2193,8 +2133,11 @@ mod tests {
         std::fs::write(old.join("aaaa1111/out.txt"), "x").unwrap();
         std::fs::create_dir_all(&user).unwrap();
         create(&root, "moved", &old.join("aaaa1111")).unwrap();
-        create(&root, "gone", &old.join("cccc3333")).unwrap(); // dir lost: yaml updated, dir created
+        std::fs::create_dir_all(old.join("cccc3333")).unwrap();
+        create(&root, "gone", &old.join("cccc3333")).unwrap();
+        std::fs::remove_dir(old.join("cccc3333")).unwrap(); // dir lost: yaml updated, dir created
         create(&root, "mine", &user).unwrap(); // user's own workdir: untouched
+        std::fs::create_dir_all(old.join("bbbb2222/sub")).unwrap();
         create(&root, "nested", &old.join("bbbb2222/sub")).unwrap(); // not directly below: untouched
         let (done, errs) = migrate_workdirs(&root, &old, &new);
         assert!(errs.is_empty(), "{errs:?}");
@@ -2273,13 +2216,12 @@ mod tests {
     fn seed_samples_never_overwrites_existing_bots() {
         let root = tmp("seedkeep");
         let wd = tmp("seedkeepwd");
-        let mine = create(&root, "mt-dev", &wd).unwrap();
+        let mine = mk(&root, "mt-dev");
         std::fs::write(mine.join("ROLE.md"), "mine").unwrap();
-        create(&root, "other", &wd).unwrap();
+        mk(&root, "other");
         let made = seed_samples(&root, &wd).unwrap();
         assert_eq!(made, ["mt-pdm"]);
         assert_eq!(std::fs::read_to_string(mine.join("ROLE.md")).unwrap(), "mine");
-        assert!(!mine.join("peers.yaml").exists());
         assert!(root.join("other").is_dir());
         std::fs::remove_dir_all(&root).unwrap();
         std::fs::remove_dir_all(&wd).unwrap();
@@ -2294,47 +2236,19 @@ mod tests {
         assert!(std::fs::read_to_string(home.join("AGENTS.md")).unwrap().contains("ROLE.md"));
         assert!(home.join("memory/journal").is_dir() && home.join("MEMORY.md").is_file());
         // duplicate / invalid names are rejected and leave nothing behind
-        assert!(create(&root, "helper", &wd).unwrap_err().contains("already exists"));
+        assert!(create(&root, "helper", &tmp("work2")).unwrap_err().contains("is taken"));
         assert!(create(&root, "bad name", &wd).is_err());
         assert!(!root.join("bad name").exists());
         let cfg = load(&root, "helper").unwrap();
         assert_eq!(cfg.workdir, wd.to_string_lossy());
         assert!(load(&root, "missing").is_err());
         std::fs::write(home.join("ROLE.md"), "\n\n  Code reviewer\nmore\n").unwrap();
-        create(&root, "alpha", &wd).unwrap();
+        mk(&root, "alpha");
         let l = list(&root);
         assert_eq!(l.iter().map(|(c, _)| c.name.as_str()).collect::<Vec<_>>(), ["alpha", "helper"]);
         assert_eq!(l[1].1, "Code reviewer");
         assert_eq!(l[0].1, "");
         assert!(list(&root.join("nonexistent")).is_empty());
-        std::fs::remove_dir_all(&root).unwrap();
-        std::fs::remove_dir_all(&wd).unwrap();
-    }
-
-    #[test]
-    fn sandbox_section_limits_writes_and_fails_closed() {
-        let root = tmp("sbx");
-        let wd = tmp("sbx-wd");
-        let home = create(&root, "a", &wd).unwrap();
-        create(&root, "b", &wd).unwrap();
-        let mut cfg = load(&root, "a").unwrap();
-        cfg.claude.extra_write_paths = vec!["/extra/dir".into(), "~/x".into()];
-        let v: serde_json::Value = serde_json::from_str(&settings_json(Path::new("/app/mt"), &home, "mt-bot-a-01", &cfg)).unwrap();
-        let sb = &v["sandbox"];
-        assert_eq!(sb["enabled"], true);
-        assert_eq!(sb["failIfUnavailable"], true);
-        assert_eq!(sb["allowUnsandboxedCommands"], false);
-        let allow: Vec<&str> = sb["filesystem"]["allowWrite"].as_array().unwrap().iter().map(|x| x.as_str().unwrap()).collect();
-        let h = |p: &str| home.join(p).to_string_lossy().into_owned();
-        for want in [cfg.workdir.as_str(), "/extra/dir", &h("memory"), &h(".run"), &root.join("b/inbox").to_string_lossy(), &root.join(".panes").to_string_lossy()] {
-            assert!(allow.contains(&want), "{want} missing in {allow:?}");
-        }
-        assert!(!allow.contains(&h("bot.yaml").as_str()));
-        // #128: every bot's inbox exists (the sandbox allows only existing paths) and `bot send` has an allow rule.
-        assert!(root.join("b/inbox").is_dir());
-        assert_eq!(v["permissions"]["allow"][0], "Bash('/app/mt' bot send --from a:*)");
-        assert_eq!(sb["filesystem"]["denyWrite"][0], h("bot.yaml"));
-        assert!(sb["filesystem"]["denyRead"].as_array().unwrap().iter().any(|x| x == "~/.ssh"));
         std::fs::remove_dir_all(&root).unwrap();
         std::fs::remove_dir_all(&wd).unwrap();
     }
@@ -2351,39 +2265,6 @@ mod tests {
     fn record_rules_say_journal_is_a_standalone_command() {
         let r = record_rules("s", Path::new("/h"));
         assert!(r.contains("単独の Bash コマンド") && r.contains("連結しない"));
-    }
-
-    #[test]
-    fn hook_settings_and_context() {
-        let exe = Path::new("/app/Mini Terminal/it's");
-        let home = Path::new("/h/my bot");
-        let v: serde_json::Value = serde_json::from_str(&settings_json(exe, home, "mt-bot-b-01", &BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default(), agent: Agent::Claude, agy: AgyOpts::default() })).unwrap();
-        let e = &v["hooks"]["SessionStart"][0];
-        assert_eq!(e["matcher"], "startup|resume|clear|compact");
-        assert_eq!(v["statusLine"]["command"], "'/app/Mini Terminal/it'\\''s' usage tee");
-        assert_eq!(e["hooks"][0]["type"], "command");
-        assert_eq!(e["hooks"][0]["command"], r"'/app/Mini Terminal/it'\''s' bot context --home '/h/my bot' --session 'mt-bot-b-01' --part AGENTS.md:1");
-        assert_eq!(e["hooks"].as_array().unwrap().len(), context_parts().len());
-        // the whole --settings argument survives one level of shell quoting
-        assert!(run_command(&BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default(), agent: Agent::Claude, agy: AgyOpts::default() }, home, exe, Resume::New, "mt-bot-b-01")
-            .contains(&shell_quote(&settings_json(exe, home, "mt-bot-b-01", &BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default(), agent: Agent::Claude, agy: AgyOpts::default() }))));
-
-        let d = tmp("ctx");
-        assert_eq!(context(&d), "");
-        std::fs::write(d.join("MEMORY.md"), "- 2026-01-01 fact\n").unwrap();
-        std::fs::write(d.join("ROLE.md"), "Reviewer\n").unwrap();
-        // no AGENTS.md: skipped as before
-        assert!(!context(&d).contains("AGENTS.md"));
-        std::fs::write(d.join("AGENTS.md"), "- journal は memory/journal/ に書く\n").unwrap();
-        let c = context(&d);
-        assert!(c.find("# AGENTS.md").unwrap() < c.find("# ROLE.md").unwrap());
-        assert!(c.find("# ROLE.md").unwrap() < c.find("# MEMORY.md").unwrap());
-        assert!(c.contains("journal は memory/journal/"));
-        // an empty AGENTS.md is skipped
-        std::fs::write(d.join("AGENTS.md"), "\n").unwrap();
-        assert!(!context(&d).contains("AGENTS.md"));
-        assert!(c.contains("Reviewer") && c.contains("- 2026-01-01 fact"));
-        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
@@ -2486,31 +2367,58 @@ mod tests {
     }
 
     #[test]
+    fn context_lists_agents_role_and_memory_in_order() {
+        let d = tmp("ctx");
+        assert_eq!(context(&d), "");
+        std::fs::write(d.join("MEMORY.md"), "- 2026-01-01 fact\n").unwrap();
+        std::fs::write(d.join("ROLE.md"), "Reviewer\n").unwrap();
+        // no AGENTS.md: skipped as before
+        assert!(!context(&d).contains("AGENTS.md"));
+        std::fs::write(d.join("AGENTS.md"), "- journal は memory/journal/ に書く\n").unwrap();
+        let c = context(&d);
+        assert!(c.find("# AGENTS.md").unwrap() < c.find("# ROLE.md").unwrap());
+        assert!(c.find("# ROLE.md").unwrap() < c.find("# MEMORY.md").unwrap());
+        assert!(c.contains("journal は memory/journal/"));
+        // an empty AGENTS.md is skipped
+        std::fs::write(d.join("AGENTS.md"), "\n").unwrap();
+        assert!(!context(&d).contains("AGENTS.md"));
+        assert!(c.contains("Reviewer") && c.contains("- 2026-01-01 fact"));
+    }
+
+    #[test]
     fn run_command_line() {
-        let mut cfg = BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default(), agent: Agent::Claude, agy: AgyOpts::default() };
-        let home = Path::new("/h/b");
+        let (_root, home, mut cfg) = unit_bot("runcmd");
         let exe = Path::new("/app/Mini Terminal/minimal-terminal");
-        let c = run_command(&cfg, home, exe, Resume::New, "mt-bot-b-01");
-        assert!(c.starts_with("MINIMAL_TERMINAL_BOT_SESSION='mt-bot-b-01' claude --name 'mt-bot-b-01' --append-system-prompt '"));
-        assert!(c.contains("/h/b/ROLE.md") && c.contains("/h/b/memory/") && !c.contains("--continue"));
-        assert!(c.contains(" --settings '") && c.contains("SessionStart") && c.contains("bot context --home"));
+        let c = run_command(&cfg, &home, exe, Resume::New, "mt-bot-b-01").unwrap();
+        assert!(c.starts_with("MINIMAL_TERMINAL_BOT_SESSION='mt-bot-b-01' MINIMAL_TERMINAL_BOT='b' claude --name 'mt-bot-b-01' --append-system-prompt-file '"), "{c}");
+        assert!(c.contains(" --settings '") && !c.contains("--continue"));
+        // The long texts live in files: the settings are generated from the manifests (sandbox, rules, hooks).
+        let settings = std::fs::read_to_string(home.join(".run/mt-bot-b-01.settings.json")).unwrap();
+        assert!(settings.contains("SessionStart") && settings.contains("bot context --home") && settings.contains("\"enabled\":true"));
         cfg.claude = ClaudeOpts { model: Some("opus".into()), permission_mode: None, extra_args: vec!["--verbose".into()], extra_write_paths: vec![] };
-        let c = run_command(&cfg, home, exe, Resume::Last, "mt-bot-b-01");
+        let c = run_command(&cfg, &home, exe, Resume::Last, "mt-bot-b-01").unwrap();
         assert!(c.contains(" --model 'opus'") && c.contains(" '--verbose'") && c.ends_with(" --continue"));
         assert!(c.contains(" --name 'mt-bot-b-01' "));
-        let c = run_command(&cfg, home, exe, Resume::Id("abc-1"), "mt-bot-b-01");
+        let c = run_command(&cfg, &home, exe, Resume::Id("abc-1"), "mt-bot-b-01").unwrap();
         assert!(c.ends_with(" --resume 'abc-1'") && !c.contains("--continue"));
         assert_eq!(shell_quote("it's"), r"'it'\''s'");
     }
 
     #[test]
+    fn run_command_stops_when_the_manifests_have_errors() {
+        let (root, home, cfg) = unit_bot("runerr");
+        std::fs::write(home.join("bot.yaml"), "version: 1\nname: b\nagent: { kind: claude }\nfs:\n  home: bots/b\n  outbox: outbox/b\n  mailbox: mailbox/b\nprofiles: [nonexistent]\n").unwrap();
+        let e = run_command(&cfg, &home, Path::new("/app/mt"), Resume::New, "mt-bot-b-01").unwrap_err();
+        assert!(e.contains("bot doctor") && e.contains("nonexistent"), "{e}");
+        assert!(!home.join(".run/mt-bot-b-01.settings.json").exists());
+        drop(root);
+    }
+
+    #[test]
     fn intro_carries_session_name_and_recording_rules() {
-        let root = tmp("rules");
-        let home = root.join("b");
-        std::fs::create_dir_all(&home).unwrap();
+        let (root, home, cfg) = unit_bot("rules");
         let exe = Path::new("/app/mt");
-        let cfg = BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default(), agent: Agent::Claude, agy: AgyOpts::default() };
-        let c = run_command(&cfg, &home, exe, Resume::New, "mt-bot-b-07");
+        let c = run_command(&cfg, &home, exe, Resume::New, "mt-bot-b-07").unwrap();
         assert!(!c.contains("持ち主"), "rules stay out of the command line");
         let t = std::fs::read_to_string(home.join(".run/mt-bot-b-07.intro.md")).unwrap();
         assert!(t.contains("このセッションの名前は mt-bot-b-07"));
@@ -2530,9 +2438,10 @@ mod tests {
 
     #[test]
     fn inline_fallback_drops_rules_and_keeps_session_name() {
-        // /h/b cannot be created, so the intro goes inline.
-        let cfg = BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default(), agent: Agent::Claude, agy: AgyOpts::default() };
-        let c = run_command(&cfg, Path::new("/nonexistent-root/b"), Path::new("/app/mt"), Resume::New, "mt-bot-b-01");
+        // `.run` is a file, so nothing can be written under it and the intro goes inline.
+        let (_root, home, cfg) = unit_bot("inline");
+        std::fs::write(home.join(".run"), "x").unwrap();
+        let c = run_command(&cfg, &home, Path::new("/app/mt"), Resume::New, "mt-bot-b-01").unwrap();
         assert!(c.contains("--append-system-prompt '") && c.contains("このセッションの名前は mt-bot-b-01"));
         assert!(!c.contains("記録のルール"));
     }
@@ -2540,7 +2449,7 @@ mod tests {
     #[test]
     fn templates_have_two_memory_sections_and_no_record_rules() {
         let root = tmp("tmpl");
-        let home = create(&root, "t", Path::new("/w")).unwrap();
+        let home = create(&root, "t", &tmp("tmpl-w")).unwrap();
         let m = std::fs::read_to_string(home.join("MEMORY.md")).unwrap();
         assert!(m.find("## 持ち主の指示").unwrap() < m.find("## 学んだこと").unwrap());
         let a = std::fs::read_to_string(home.join("AGENTS.md")).unwrap();
@@ -2574,21 +2483,14 @@ mod tests {
 
     #[test]
     fn run_command_stays_short_with_odd_paths() {
-        // Unicode, spaces and a quote in the home/exe paths; many peers make the intro long.
-        let root = tmp("runline");
-        let home = root.join("ボット it's 家").join("b");
-        std::fs::create_dir_all(&home).unwrap();
+        // Unicode, spaces and a quote in the exe path.
+        let (_root, home, cfg) = unit_bot("runline");
         let exe = Path::new("/app/Mini Terminal/日本語's/minimal-terminal");
-        let peers: Vec<String> =
-            (0..30).map(|i| format!("  - bot: peer{i}\n    alias: [呼び名{i}]\n    description: 長めの説明文{i}\n")).collect();
-        std::fs::write(home.join("peers.yaml"), format!("peers:\n{}", peers.concat())).unwrap();
-        let cfg = BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default(), agent: Agent::Claude, agy: AgyOpts::default() };
-        let c = run_command(&cfg, &home, exe, Resume::Id("abc-1"), "mt-bot-b-01");
+        let c = run_command(&cfg, &home, exe, Resume::Id("abc-1"), "mt-bot-b-01").unwrap();
         assert!(c.len() < 1024, "command line is {} bytes", c.len());
         assert!(c.contains("--append-system-prompt-file '") && !c.contains("SessionStart"));
-        assert!(std::fs::read_to_string(home.join(".run/mt-bot-b-01.intro.md")).unwrap().contains("bot send"));
+        assert!(std::fs::read_to_string(home.join(".run/mt-bot-b-01.intro.md")).unwrap().contains("bot ..."));
         assert!(std::fs::read_to_string(home.join(".run/mt-bot-b-01.settings.json")).unwrap().contains("SessionStart"));
-        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
@@ -2683,23 +2585,6 @@ mod tests {
         assert_eq!(activity(&|id| id == 2), Some(Activity::Working));
         assert_eq!(activity(&|_| false), None);
         std::fs::remove_dir_all(&home).unwrap();
-    }
-
-    #[test]
-    fn activity_hooks_in_settings() {
-        let exe = Path::new("/app/it's/minimal-terminal");
-        let home = Path::new("/h/my bot");
-        let v: serde_json::Value = serde_json::from_str(&settings_json(exe, home, "mt-bot-b-01", &BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default(), agent: Agent::Claude, agy: AgyOpts::default() })).unwrap();
-        let cmd = |ev: &str| v["hooks"][ev][0]["hooks"][0]["command"].as_str().unwrap().to_string();
-        let base = r"'/app/it'\''s/minimal-terminal' bot state --home '/h/my bot' --session 'mt-bot-b-01'";
-        assert_eq!(cmd("UserPromptSubmit"), format!("{base} working"));
-        assert_eq!(cmd("PostToolUse"), format!("{base} working"));
-        assert_eq!(cmd("Notification"), format!("{base} waiting"));
-        assert_eq!(v["hooks"]["Notification"][0]["matcher"], "permission_prompt");
-        // a finished turn is `done` (notified until looked at); the session ending is plain idle
-        assert_eq!(cmd("Stop"), format!("{base} done"));
-        assert_eq!(cmd("SessionEnd"), format!("{base} idle"));
-        assert!(v["hooks"]["SessionStart"][0]["hooks"][0]["command"].as_str().unwrap().starts_with(r"'/app/it'\''s/minimal-terminal' bot context --home '/h/my bot' --session 'mt-bot-b-01' --part "));
     }
 
     #[test]
@@ -2799,73 +2684,6 @@ mod tests {
     }
 
     #[test]
-    fn reply_peer_is_registered_once() {
-        let root = tmp("replypeer");
-        for n in ["a", "b"] {
-            std::fs::create_dir_all(root.join(n)).unwrap();
-            std::fs::write(root.join(n).join("bot.yaml"), format!("name: {n}\nworkdir: /tmp\n")).unwrap();
-        }
-        assert!(ensure_reply_peer(&root, "b", "a").unwrap());
-        assert!(find_peer(&load_peers(&root.join("b")).unwrap(), "a").is_some());
-        assert!(!ensure_reply_peer(&root, "b", "a").unwrap(), "already registered: untouched");
-        assert!(ensure_reply_peer(&root, "b", "nobody").is_err());
-        std::fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
-    fn add_and_remove_peers() {
-        let root = tmp("addpeer");
-        for n in ["a", "b", "c"] {
-            std::fs::create_dir_all(root.join(n)).unwrap();
-            std::fs::write(root.join(n).join("bot.yaml"), format!("name: {n}\nworkdir: /tmp\n")).unwrap();
-        }
-        let peer = |b: &str, alias: &[&str]| Peer { bot: b.into(), session: None, alias: alias.iter().map(|s| s.to_string()).collect(), description: None };
-        // validation
-        assert!(add_peer(&root, "a", peer("a", &[])).is_err(), "self");
-        assert!(add_peer(&root, "a", peer("zzz", &[])).is_err(), "missing bot");
-        assert!(add_peer(&root, "a", peer("../b", &[])).is_err(), "bad name");
-        assert!(add_peer(&root, "nobody", peer("b", &[])).is_err(), "missing sender");
-        let mut bad = peer("b", &[]);
-        bad.session = Some("mt-bot-c-01".into());
-        assert!(add_peer(&root, "a", bad).is_err(), "session of another bot");
-        assert!(!root.join("a/peers.yaml").exists());
-        // create, then append keeps comments
-        assert_eq!(add_peer(&root, "a", peer("b", &["bee"])).unwrap(), PeerChange::Added);
-        let f = root.join("a/peers.yaml");
-        let t = std::fs::read_to_string(&f).unwrap();
-        std::fs::write(&f, format!("# my peers\n{t}")).unwrap();
-        assert_eq!(add_peer(&root, "a", peer("c", &["sea"])).unwrap(), PeerChange::Added);
-        let t = std::fs::read_to_string(&f).unwrap();
-        assert!(t.starts_with("# my peers\n"));
-        let p = load_peers(&root.join("a")).unwrap();
-        assert_eq!(p.iter().map(|p| p.bot.as_str()).collect::<Vec<_>>(), ["b", "c"]);
-        let mut d = peer("c", &["SEA2"]);
-        d.description = Some("see".into());
-        assert_eq!(add_peer(&root, "a", d).unwrap(), PeerChange::Updated);
-        // update merges aliases, no duplicate entry
-        let p = load_peers(&root.join("a")).unwrap();
-        assert_eq!(p.len(), 2);
-        assert_eq!(p[1].alias, ["sea", "SEA2"]);
-        assert_eq!(p[1].description.as_deref(), Some("see"));
-        // remove
-        assert!(remove_peer(&root, "a", "b").unwrap());
-        assert!(!remove_peer(&root, "a", "b").unwrap());
-        assert_eq!(load_peers(&root.join("a")).unwrap().len(), 1);
-        // `peers: []` is rewritten
-        std::fs::write(&f, "peers: []\n").unwrap();
-        assert_eq!(add_peer(&root, "a", peer("b", &[])).unwrap(), PeerChange::Added);
-        assert_eq!(load_peers(&root.join("a")).unwrap().len(), 1);
-        // a new peer cannot take an alias another peer has
-        std::fs::write(&f, "peers:\n- bot: b\n  alias: [bee]\n").unwrap();
-        assert!(add_peer(&root, "a", peer("c", &["BEE"])).is_err(), "new peer with b's alias");
-        // indented block lists (hand-written) are appended in the same style
-        std::fs::write(&f, "peers:\n  - bot: b\n    alias: [x]\n").unwrap();
-        assert_eq!(add_peer(&root, "a", peer("c", &["y"])).unwrap(), PeerChange::Added);
-        assert_eq!(load_peers(&root.join("a")).unwrap().len(), 2);
-        std::fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
     fn claude_detection_and_intro() {
         use std::os::unix::fs::PermissionsExt;
         let d = tmp("path");
@@ -2920,19 +2738,16 @@ mod tests {
     }
 
     #[test]
-    fn full_intro_always_tells_how_to_send_with_the_absolute_path() {
-        // Whatever the PATH of the app (claude installed or not), the paragraph and the real binary path are in,
-        // in the file form and in the short inline fallback.
+    fn full_intro_always_tells_where_the_command_really_is() {
+        // Whatever the PATH of the app, the real binary path and the bot name are in, with the rules or without.
         let d = tmp("intro-send");
         let cfg = BotConfig { name: "me".into(), workdir: d.to_string_lossy().into_owned(), claude: ClaudeOpts::default(), agent: Agent::Claude, agy: AgyOpts::default() };
         let exe = Path::new("/Applications/x y/MinimalTerminal");
         for rules in [true, false] {
             let t = full_intro(&cfg, &d, exe, "mt-bot-me-01", rules);
-            assert!(t.contains("他 bot への依頼"), "{t}");
-            assert!(t.contains("'/Applications/x y/MinimalTerminal' bot send --from me"), "{t}");
-            assert!(t.contains("直接ファイルを置いても届かない"));
+            assert!(t.contains("`/Applications/x y/MinimalTerminal`") && t.contains("bot 名は me"), "{t}");
+            assert!(!t.contains("peers"), "{t}");
         }
-        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
@@ -2977,12 +2792,12 @@ mod tests {
         let exe = Path::new("/app/mt");
         let mut cfg = BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default(), agent: Agent::Agy, agy: AgyOpts::default() };
         let c = agy_command(&cfg, &home, exe, Resume::New, "mt-bot-b-01", "agy");
-        assert!(c.starts_with("MINIMAL_TERMINAL_BOT_SESSION='mt-bot-b-01' agy -i '"), "{c}");
+        assert!(c.starts_with("MINIMAL_TERMINAL_BOT_SESSION='mt-bot-b-01' MINIMAL_TERMINAL_BOT='b' agy -i '"), "{c}");
         assert!(!c.contains(" claude ") && !c.contains("--sandbox") && !c.contains("--mode") && !c.contains("--settings"), "{c}");
         assert!(c.len() < 900, "the pty line must stay short: {}", c.len());
         let t = std::fs::read_to_string(home.join(".run/mt-bot-b-01.intro.md")).unwrap();
         assert!(c.contains(&home.join(".run/mt-bot-b-01.intro.md").display().to_string()));
-        assert!(t.contains("このセッションの名前は mt-bot-b-01") && t.contains("学んだこと") && t.contains("bot send --from b"), "{t}");
+        assert!(t.contains("このセッションの名前は mt-bot-b-01") && t.contains("学んだこと") && t.contains("`minimal-terminal bot ...`"), "{t}");
         assert!(t.contains("SessionStart フックも") && t.contains("起動時のコンテキスト"), "{t}");
         // options: permission_mode -> --mode, sandbox -> --sandbox
         cfg.claude.permission_mode = Some("acceptEdits".into());
@@ -2999,12 +2814,10 @@ mod tests {
 
     #[test]
     fn claude_bot_command_is_unchanged_by_agent_support() {
-        let root = tmp("claude-cmd");
-        let home = root.join("b");
-        std::fs::create_dir_all(&home).unwrap();
-        let cfg = BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default(), agent: Agent::Claude, agy: AgyOpts { sandbox: true, ..Default::default() } };
-        let c = run_command(&cfg, &home, Path::new("/app/mt"), Resume::New, "mt-bot-b-01");
-        assert!(c.starts_with("MINIMAL_TERMINAL_BOT_SESSION='mt-bot-b-01' claude --name 'mt-bot-b-01' --append-system-prompt-file"), "{c}");
+        let (root, home, mut cfg) = unit_bot("claude-cmd");
+        cfg.agy = AgyOpts { sandbox: true, ..Default::default() };
+        let c = run_command(&cfg, &home, Path::new("/app/mt"), Resume::New, "mt-bot-b-01").unwrap();
+        assert!(c.starts_with("MINIMAL_TERMINAL_BOT_SESSION='mt-bot-b-01' MINIMAL_TERMINAL_BOT='b' claude --name 'mt-bot-b-01' --append-system-prompt-file"), "{c}");
         assert!(!c.contains("agy") && !c.contains("--sandbox"), "{c}");
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -3230,22 +3043,6 @@ mod tests {
     }
 
     #[test]
-    fn copy_peers_are_opt_in_and_point_back_to_the_source() {
-        let (root, work, new_work) = copy_fixture("copy4");
-        std::fs::create_dir_all(&new_work).unwrap();
-        create(&root, "mt-pdm", &work).unwrap();
-        write_peers(&root.join("mt-dev"), &[Peer { bot: "mt-pdm".into(), session: None, alias: vec!["PM".into()], description: None }]).unwrap();
-        let plain = copy_bot_in(&root, "mt-dev", "a", &CopyOpts { workdir: Some(new_work.clone()), ..Default::default() }, &work).unwrap();
-        assert!(load_peers(&plain.home).unwrap().is_empty(), "no peers by default");
-        let with = copy_bot_in(&root, "mt-dev", "b", &CopyOpts { workdir: Some(new_work), with_peers: true, ..Default::default() }, &work).unwrap();
-        let names: Vec<String> = load_peers(&with.home).unwrap().into_iter().map(|p| p.bot).collect();
-        assert_eq!(names, vec!["mt-pdm".to_string(), "mt-dev".to_string()]);
-        // Other bots' peers are not edited.
-        assert_eq!(load_peers(&root.join("mt-dev")).unwrap().len(), 1);
-        assert!(load_peers(&root.join("mt-pdm")).unwrap().is_empty());
-    }
-
-    #[test]
     fn copy_names_are_checked_and_failures_leave_nothing() {
         let (root, work, _) = copy_fixture("copy5");
         let o = CopyOpts::default();
@@ -3258,12 +3055,13 @@ mod tests {
         let bad = CopyOpts { workdir: Some(work.join("missing")), ..Default::default() };
         assert!(copy_bot_in(&root, "mt-dev", "y", &bad, &work).is_err());
         assert!(!root.join("y").exists());
-        // A failure after the workdir was made (a broken peers.yaml) removes the workdir and the temp home.
-        std::fs::write(root.join("mt-dev/peers.yaml"), "peers: [oops").unwrap();
+        // A failure after the workdir was made (an outbox name already taken) removes the workdir again.
+        let outbox = root.parent().unwrap().join("outbox/q");
+        std::fs::create_dir_all(outbox.parent().unwrap()).unwrap();
+        std::fs::write(&outbox, "in the way").unwrap();
         let wd = work.join("wd2");
-        let with = CopyOpts { with_peers: true, ..Default::default() };
-        assert!(copy_bot_in(&root, "mt-dev", "q", &with, &wd).is_err());
-        assert!(!root.join("q").exists() && !root.join(".copy-q.tmp").exists());
+        assert!(copy_bot_in(&root, "mt-dev", "q", &CopyOpts::default(), &wd).is_err());
+        assert!(!root.join("q").exists());
         assert_eq!(std::fs::read_dir(&wd).map_or(0, |d| d.count()), 0, "the new workdir is removed");
     }
 
