@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use serde_yaml_ng::{Mapping, Value};
 
 use crate::bot;
+use crate::profiles;
 use crate::unit::{self, Grant, Manifest};
 
 pub const AGENT_KINDS: [&str; 2] = ["claude", "agy"];
@@ -109,6 +110,16 @@ impl Tx {
     fn create_dir(&mut self, dir: &Path) -> Result<(), String> {
         std::fs::create_dir(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
         self.steps.push(Step::Created(dir.to_path_buf()));
+        Ok(())
+    }
+
+    /// `create_dir_all`, remembering the topmost directory it made (so that undoing it leaves nothing behind).
+    fn mkdir_p(&mut self, dir: &Path) -> Result<(), String> {
+        let first_new = dir.ancestors().take_while(|a| !a.exists()).last().map(Path::to_path_buf);
+        std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+        if let Some(f) = first_new {
+            self.steps.push(Step::Created(f));
+        }
         Ok(())
     }
 
@@ -214,7 +225,8 @@ pub struct CreateOpts {
     pub model: Option<String>,
     /// An existing directory; `None`: a new empty one `<root>/workdirs/<random>`.
     pub workdir: Option<PathBuf>,
-    pub profiles: Vec<String>,
+    /// `None`: the default ones (`profiles::DEFAULT_PROFILES`); `Some(vec![])`: none.
+    pub profiles: Option<Vec<String>>,
     /// Bots (or `owner`) it may message. A bot is added to the other side too, so the link is two-way.
     pub links: Vec<String>,
 }
@@ -262,11 +274,19 @@ pub fn create(root: &Path, user_home: Option<&Path>, o: &CreateOpts) -> Result<C
         }
     }
     std::fs::create_dir_all(root).map_err(|e| format!("cannot create {}: {e}", root.display()))?;
+    let profiles: Vec<String> = o.profiles.clone().unwrap_or_else(|| profiles::DEFAULT_PROFILES.iter().map(|p| p.to_string()).collect());
     let mut warnings = Vec::new();
     let made = atomically(root, user_home, |tx| {
         let name = o.name.as_str();
         for d in ["bots", "outbox", "mailbox"] {
             std::fs::create_dir_all(root.join(d)).map_err(|e| format!("cannot create {}: {e}", root.join(d).display()))?;
+        }
+        // The standard profiles a new bot refers to must exist (existing files are never touched).
+        tx.mkdir_p(&root.join("system/profiles"))?;
+        for (n, yaml) in profiles::missing(root) {
+            if profiles.contains(&n) {
+                tx.write(&profiles::profile_path(root, &n), &yaml)?;
+            }
         }
         // The workdir.
         let (workdir_str, workdir, new_workdir) = match &o.workdir {
@@ -296,7 +316,7 @@ pub fn create(root: &Path, user_home: Option<&Path>, o: &CreateOpts) -> Result<C
                 workdir: Some(workdir_str),
                 shared: vec![],
             },
-            profiles: o.profiles.clone(),
+            profiles: profiles.clone(),
             grants: vec![],
             links: o.links.clone(),
         };
@@ -645,7 +665,7 @@ mod tests {
             agent_kind: "agy".into(),
             model: Some("m1".into()),
             workdir: Some(work.clone()),
-            profiles: vec!["git-read".into()],
+            profiles: Some(vec!["git-read".into()]),
             links: vec!["b".into(), "owner".into()],
         };
         let c = create(&fx.0, None, &o).unwrap();
@@ -685,7 +705,7 @@ mod tests {
         let fx = Fx::new();
         fx.create("a");
         let before = fx.tree();
-        let e = create(&fx.0, None, &CreateOpts { name: "x".into(), profiles: vec!["ghost".into()], ..Default::default() }).unwrap_err();
+        let e = create(&fx.0, None, &CreateOpts { name: "x".into(), profiles: Some(vec!["ghost".into()]), ..Default::default() }).unwrap_err();
         assert!(e.contains("bot doctor") && e.contains("profile-missing"), "{e}");
         assert_eq!(fx.tree(), before, "everything, including the new workdir, was put back");
     }

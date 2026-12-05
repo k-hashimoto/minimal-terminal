@@ -30,6 +30,7 @@ mod mascot;
 mod ipc_proto;
 mod largefile;
 mod openplan;
+mod profiles;
 mod prompt;
 mod search;
 mod schema;
