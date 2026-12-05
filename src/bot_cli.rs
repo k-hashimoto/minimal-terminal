@@ -5,8 +5,9 @@ use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
 use crate::bot;
+use crate::delivery;
 use crate::unit;
-use crate::ipc_proto::{send_request, send_request_reply, FileSpec, Request, ENV_IPC, ENV_PANE};
+use crate::ipc_proto::{send_request, FileSpec, Request, ENV_IPC, ENV_PANE};
 
 const USAGE: &str = "\
 usage: minimal-terminal bot <command>
@@ -31,11 +32,11 @@ commands:
   context --home DIR [--session N] [--part P]   print AGENTS.md, ROLE.md, MEMORY.md and the recent journal of a bot home (SessionStart hooks of `run`, one per --part)
   state --home DIR --session NAME working|waiting|idle
                                   record what a session is doing (used by the activity hooks of `run`; the sidebar reads it)
-  send [--from NAME] <to> <message...>
-                                  send a message to a peer bot listed in NAME's peers.yaml (`-` as message = read stdin).
-                                  Without --from the sender is the calling pane (`pane-<id>`), which may address any bot,
-                                  and the bot's reply is typed back into that pane;
-                                  needs `claude` on PATH. Delivered as an @-mention into the peer's open session
+  send --from NAME [--reply-to ADDR] [--no-wait] <to> <message...>
+                                  put the message in outbox/<NAME>/ (`-` as message = read stdin); the app checks the
+                                  sender's links, delivers it to the receiver's mailbox and writes the result, which this
+                                  waits for a few seconds. Exit 1 if rejected
+  unread --bot NAME [--root DIR]  print the messages waiting for NAME and move them to delivered/ (SessionStart hook)
   peers add FROM TO [--alias A]... [--description D] [--session S]
                                   register TO as a destination of FROM in FROM's peers.yaml (created if absent; an
                                   existing TO is updated: aliases merged); needs `claude` on PATH
@@ -54,6 +55,12 @@ commands:
 ";
 
 pub fn run(args: &[String]) -> i32 {
+    // `send` / `unread` / `doctor` work on the bot units' root, not the bots directory of the older layout.
+    match args.first().map(String::as_str) {
+        Some("send") => return send_cmd(&args[1..]),
+        Some("unread") => return unread_cmd(&args[1..]),
+        _ => {}
+    }
     // `doctor` has its own root (the bot units), not the bots directory of the older layout.
     if args.first().map(String::as_str) == Some("doctor") {
         return doctor_cmd(&args[1..]);
@@ -76,7 +83,6 @@ pub fn run(args: &[String]) -> i32 {
         Some("copy") => copy_cmd(&root, rest),
         Some("cleanup") => cleanup_cmd(&root, rest),
         Some("migrate") => migrate_cmd(&root),
-        Some("send") => send_cmd(&root, rest),
         Some("peers") => peers_cmd(&root, rest),
         Some("context") => return context_cmd(rest),
         Some("help" | "--help" | "-h") => {
@@ -509,107 +515,117 @@ fn peers_cmd(root: &Path, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn send_cmd(root: &Path, args: &[String]) -> Result<(), String> {
-    const USAGE: &str = "usage: bot send [--from NAME] <to> <message...>  (without --from: the pane this runs in, `pane-<id>`)";
-    // Without --from the sender is the calling pane (`pane-<$MINIMAL_TERMINAL_PANE>`): a plain Claude Code pane, not a bot.
-    let (from, rest) = if args.first().map(String::as_str) == Some("--from") {
-        (args.get(1).ok_or(USAGE)?.clone(), &args[2..])
-    } else {
-        let pane = app()?.1.ok_or("not inside a minimal-terminal pane ($MINIMAL_TERMINAL_PANE is not set): pass --from <bot>")?;
-        (format!("pane-{pane}"), args)
+/// `bot send [--from NAME] [--reply-to ADDR] [--root DIR] [--no-wait] <to> <message...|->`: put the message in
+/// `outbox/<from>/` and wait a few seconds for the app's result (`.results/<id>.json`). No IPC: the app finds the file
+/// (#139). Exit 0 delivered or queued (the app has not answered yet), 1 rejected or not sent, 2 usage.
+fn send_cmd(args: &[String]) -> i32 {
+    const USAGE: &str = "usage: bot send --from NAME [--reply-to ADDR] [--root DIR] [--no-wait] <to> <message...>  (`-` as message = read stdin)";
+    let (mut from, mut reply_to, mut root, mut wait) = (None, None, None, true);
+    let mut pos: Vec<String> = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--from" | "--reply-to" | "--root" => {
+                let Some(v) = it.next() else {
+                    eprintln!("minimal-terminal bot send: {a} needs a value\n{USAGE}");
+                    return 2;
+                };
+                match a.as_str() {
+                    "--from" => from = Some(v.clone()),
+                    "--reply-to" => reply_to = Some(v.clone()),
+                    _ => root = Some(PathBuf::from(v)),
+                }
+            }
+            "--no-wait" => wait = false,
+            // Everything after the destination is the message, dashes included.
+            _ if pos.is_empty() && a.starts_with("--") => {
+                eprintln!("minimal-terminal bot send: unknown option `{a}`\n{USAGE}");
+                return 2;
+            }
+            _ => {
+                pos.push(a.clone());
+                pos.extend(it.by_ref().cloned());
+            }
+        }
+    }
+    let (Some(from), Some((to, rest))) = (from, pos.split_first()) else {
+        eprintln!("minimal-terminal bot send: --from and a destination are required\n{USAGE}");
+        return 2;
     };
-    let to = rest.first().ok_or(USAGE)?;
-    let rest = &rest[1..];
     if rest.is_empty() {
-        return Err(USAGE.into());
+        eprintln!("minimal-terminal bot send: the message is empty\n{USAGE}");
+        return 2;
     }
     let body = if rest == ["-"] {
         let mut s = String::new();
-        std::io::Read::read_to_string(&mut std::io::stdin().lock(), &mut s).map_err(|e| e.to_string())?;
+        if let Err(e) = std::io::Read::read_to_string(&mut std::io::stdin().lock(), &mut s) {
+            eprintln!("minimal-terminal bot send: {e}");
+            return 1;
+        }
         s
     } else {
         rest.join(" ")
     };
-    if !bot::messaging_available() {
-        return Err("bot messaging is disabled: neither `claude` (Claude Code) nor `agy` (Antigravity CLI) is installed / on PATH".into());
-    }
-    if let Some(n) = bot::pane_id(&from) {
-        // A pane may only name itself (no impersonating another pane).
-        if app()?.1 != Some(n) {
-            return Err(format!("`{from}` is not the pane this runs in"));
-        }
-    } else if bot::pane_id(to).is_some() {
-        return reply_to_pane(root, &from, to, &body);
-    }
-    let pane_sender = bot::pane_id(&from).is_some();
-    // A pane sender has no peers.yaml: any existing bot can be addressed by its exact name.
-    let peer = if pane_sender {
-        let cfg = bot::load(root, to).map_err(|e| format!("{e} (bots: `bot list`)"))?;
-        bot::Peer { bot: cfg.name, session: None, alias: Vec::new(), description: None }
-    } else {
-        bot::load(root, &from)?;
-        let peers = bot::load_peers(&root.join(&from))?;
-        let peer = bot::find_peer(&peers, to).ok_or_else(|| bot::unknown_peer_message(&from, to, &peers))?.clone();
-        bot::load(root, &peer.bot).map_err(|e| format!("peer: {e}"))?;
-        peer
+    let Some(root) = root.or_else(unit::default_root) else {
+        eprintln!("minimal-terminal bot send: $HOME is not set");
+        return 2;
     };
-    app()?; // the app must be reachable before anything is written
-    let unix_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-    let from_session = if pane_sender { None } else { bot::sender_session(&from, std::env::var(bot::ENV_BOT_SESSION).ok()) };
-    let pending = bot::write_message_from(root, &from, from_session.as_deref(), &peer.bot, &body, unix_ms).map_err(|e| bot::explain_write_denied(e, root, &peer.bot))?;
-    let delivered = bot::mark_delivered(&pending)?;
-    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("minimal-terminal"));
-    let line = bot::mention_line_from(&delivered, &from, from_session.as_deref(), &peer.bot, &exe);
-    let sent = app().and_then(|(sock, _)| send_request_reply(&sock, &Request::send(peer.bot.clone(), peer.session.clone(), line)).map_err(|e| format!("{e:?}")));
-    match sent {
-        Ok(reply) => {
-            if !pane_sender {
-                // Let the receiver reply: register the sender as its peer (no-op if already there).
-                match bot::ensure_reply_peer(root, &peer.bot, &from) {
-                    Ok(true) => println!("registered `{from}` as a peer of `{}` so it can reply", peer.bot),
-                    Ok(false) => {}
-                    Err(e) => println!("warning: could not register `{from}` as a peer of `{}` ({e}); it must run `bot peers add {} {from}` to reply", peer.bot, peer.bot),
-                }
-            }
-            let target = reply.session.map(|s| format!(" session {s}")).unwrap_or_default();
-            println!("sent to {}{target} ({})", peer.bot, delivered.display());
-            if pane_sender {
-                println!("the reply, if any, is typed into this pane as an @-mention line");
-            }
-            Ok(())
-        }
+    let id = match delivery::send(&root, &from, to, reply_to.as_deref(), &body, delivery::now_ms()) {
+        Ok(id) => id,
         Err(e) => {
-            // Not delivered: keep it pending; the receiver reads it at its next session start (SessionStart hook).
-            let _ = std::fs::rename(&delivered, &pending);
-            println!("not delivered ({e}); queued in {} -- {} sees it when its next session starts", pending.display(), peer.bot);
-            Ok(())
+            eprintln!("minimal-terminal bot send: {e}");
+            return 1;
+        }
+    };
+    if !wait {
+        println!("sent {id} (not waiting for the result: outbox/{from}/.results/{id}.json)");
+        return 0;
+    }
+    match delivery::wait_result(&root, &from, &id, delivery::WAIT_RESULT) {
+        Some(o) if o.status == delivery::Status::Delivered => {
+            println!("delivered to {} ({id})", o.to.as_deref().unwrap_or(to));
+            0
+        }
+        Some(o) => {
+            eprintln!("minimal-terminal bot send: rejected: {}", o.reason.as_deref().unwrap_or("no reason given"));
+            eprintln!("If a permission is missing, ask the owner (`bot send --from {from} owner ...`); do not edit the manifests yourself.");
+            1
+        }
+        None => {
+            println!("queued {id}: the app has not processed it yet (it is delivered when the app runs; result: outbox/{from}/.results/{id}.json)");
+            0
         }
     }
 }
 
-/// Bot `from` answers pane `pane` (`pane-<id>`): the reply goes to the pane's inbox and its `@file` line is typed into
-/// the pane. Only a pane that has written to `from` can be answered (bot-initiated sends to panes are out of scope).
-/// A pane that is gone is not an error: the reply stays in `pending`.
-fn reply_to_pane(root: &Path, from: &str, pane: &str, body: &str) -> Result<(), String> {
-    let n = bot::pane_id(pane).ok_or("bad pane id")?;
-    bot::load(root, from)?;
-    if !bot::pane_has_written_to(root, from, pane) {
-        return Err(format!("`{pane}` has not sent anything to `{from}`: a bot can only reply to a pane that asked it"));
-    }
-    app()?;
-    let unix_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-    let pending = bot::write_message_in(&bot::pane_pending_dir(root, pane), from, pane, body, unix_ms)?;
-    let delivered = bot::mark_delivered(&pending)?;
-    let line = bot::reply_line(&delivered, from);
-    let sent = app().and_then(|(sock, _)| send_request_reply(&sock, &Request::send_pane(n, line)).map_err(|e| format!("{e:?}")));
-    match sent {
-        Ok(_) => println!("sent to {pane} ({})", delivered.display()),
-        Err(e) => {
-            let _ = std::fs::rename(&delivered, &pending);
-            println!("not delivered ({e}); queued in {} (the pane is probably closed)", pending.display());
+/// `bot unread --bot NAME [--root DIR]`: print the messages waiting in `mailbox/<bot>/pending/` and move them to
+/// `delivered/`. For the SessionStart hook (hooks are not sandboxed, so this may write the mailbox). Prints nothing
+/// when there is nothing.
+fn unread_cmd(args: &[String]) -> i32 {
+    let (mut bot_name, mut root) = (None, None);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match (a.as_str(), it.next()) {
+            ("--bot", Some(v)) => bot_name = Some(v.clone()),
+            ("--root", Some(v)) => root = Some(PathBuf::from(v)),
+            _ => {
+                eprintln!("usage: bot unread --bot NAME [--root DIR]");
+                return 2;
+            }
         }
     }
-    Ok(())
+    let (Some(bot_name), Some(root)) = (bot_name, root.or_else(unit::default_root)) else {
+        eprintln!("usage: bot unread --bot NAME [--root DIR]");
+        return 2;
+    };
+    let got = delivery::take_unread(&root, &bot_name);
+    if !got.is_empty() {
+        println!("未読メッセージが {} 件あります:", got.len());
+        for (from, path) in got {
+            println!("{}", delivery::mention_line(&from, &path));
+        }
+    }
+    0
 }
 
 fn require_claude() -> Result<(), String> {
