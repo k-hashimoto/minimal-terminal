@@ -247,14 +247,19 @@ minimal-terminal bot peers remove <from> <to>
 - コメントの保持: 新しい宛先の追加は末尾へのテキスト追記なので、既存のコメント・体裁・インデントは保たれる。**更新・`remove`・`peers: []` など単純なブロックリストでない形からの追加はファイル全体を書き直すため、コメントは失われる** (内容は保たれる)。
 - `claude` が無いときは `send` と同じく無効 (エラー)。`remove` も同様。
 
-### 通常ペインの Claude Code から送る (送信専用・#112)
+### 通常ペインの Claude Code から送る・返信を受け取る (#112, #111)
 
 bot ではない通常ペインの Claude Code には `bot send` の案内が入らない (導入文は `bot run` 起動のセッションにしか入らない)。そこで案内をスキル `minimal-terminal-bot-send` (`skills/minimal-terminal-bot-send/`) として配る。
 
 - **配布**: `minimal-terminal-config` と同じ機構 (`claude_skill.rs`、`ai.claude_skill.install` の ask / always / never)。スキルごとに印・回答・スヌーズを別の状態ファイルで持つ (`~/.config/minimal-terminal/state/claude-skill-minimal-terminal-bot-send.json`。config 側は従来の `claude-skill.json` のまま)。ユーザーが消したスキルは復活しない。`ask` では起動時にスキルごとにインストーラのタブが出る。CLI: `minimal-terminal config skill install|uninstall|path|status|decline --skill minimal-terminal-bot-send`。「Manage Built-in Skills」(`builtin_skills.rs`) の対象外 (build.rs が除外)。
 - **description**: 「bot にメッセージを送る・依頼する」時に限定。本文は呼ばれたときだけ読まれる。
-- **送り元**: 疑似 bot `pane` を送り元にする (`bot send --from pane <宛先> ...`)。**初回自動作成にはせず、スキルの手順に書く方式を選んだ**: スキルが `bot list` に `pane` が無いときだけユーザーに確認して `bot create pane` を実行し、宛先は `bot peers add pane <宛先>` で登録する。理由: 自動作成はアプリが `~/.minimal-terminal/bots/` に勝手に bot を作る (サイドバーの BOTS に出る、ユーザーが消した後の復活規則が要る) ことになり、コードと副作用が増える。手順書き方式はコード変更なしで、`pane` が実際に必要になったときだけ作られる。
-- **返信**: 返信は `pane` のセッション側に届き、ペインには戻らない (ペイン宛の配信 op が無い。返信つきは #111)。ペイン ID を送り元にすることもしない。
+- **送り元**: 通常ペイン自身 (`pane-<id>`、`<id>` = `$MINIMAL_TERMINAL_PANE`)。`bot send` は `--from` を省略するとこれを使う (#111)。疑似 bot `pane` (#112 の初期案) は不要になった。ペインは bot ではないので `peers.yaml` を持たず、宛先は `bot list` の bot 名そのもの (別名は不可)。送信時に `ensure_reply_peer` / `add_peer` は呼ばず、ペイン ID を `peers.yaml` へ永続化しない。別ペインの ID を `--from` に指定するとエラー。bot 名 `pane-<数字>` は予約され、`bot create` で作れない。
+- **返信**: 宛先 bot が受け取る案内行には `bot send --from <bot> pane-<id> '<内容>'` が入る。返信は `<bots ルート>/.panes/pane-<id>/inbox/{pending,delivered}/` に書かれ (bot ではないので `bot.yaml` 無し、`bot list` に出ない)、`@<ファイル>` を読ませる 1 行 (`bot::reply_line`) が IPC `send` (`bot` 無しで `pane` 指定 = そのターミナルペインの PTY へ 1 行入力) でそのペインへ入力される。
+  - **返信できる条件**: そのペインが当該 bot に送った記録 (bot の `inbox/{delivered,pending}/*-pane-<id>.md`) があること。無ければエラー (bot 起点で依頼のないペインへ送ることは範囲外)。
+  - **ペインが閉じている**場合: 入力に失敗するが、返信は `pending` に残り、`bot send` は成功扱い (`not delivered ... queued`、終了コード 0)。
+  - **ID の再利用**: ペイン ID は世代つきの値でアプリの実行中は再利用されないが、アプリ再起動後に同じ値が現れうる。このとき古い記録があれば、新しいペインへ返信が入りうる (未対策。ペインは再起動で復元されない前提で許容)。
+  - **claude を動かしていない通常シェル**でも入力する (判別しない)。シェルには `@...` の行がそのまま入力される。
+- 宛先 bot のセッションが開いていないときは、bot 間送信と同じく `pending` に残る。
 - **コマンドの場所**: 通常ペインの PATH 先頭にはアプリ実行ファイルのディレクトリが入るが、`.app` の実行ファイル名は `MinimalTerminal` で、`minimal-terminal` では見つからなかった (実機で確認)。`scripts/bundle.sh` が `Contents/MacOS/minimal-terminal` → `MinimalTerminal` のシンボリックリンクを足す (再 bundle 後に有効)。スキルは、PATH に無いときの探し先として `MinimalTerminal` の絶対パスも案内する。`$MINIMAL_TERMINAL_BIN` は設定ウィザード用ペインにしか入らないので使わない。
 
 ### claude が無いとき
