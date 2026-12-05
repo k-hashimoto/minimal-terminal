@@ -57,6 +57,7 @@ Every action with its scope and default keys (override in `keybindings:`).
 | `editor_save_as` | editor | Save As… | `shift-cmd-s` |
 | `editor_toggle_comment` | editor | Toggle Comment | `cmd-/` |
 | `editor_toggle_preview` | editor | Toggle Markdown Preview | `shift-cmd-v` |
+| `editor_toggle_split` | editor | Toggle Markdown Split Preview | `alt-cmd-v` |
 | `editor_find` | editor | Find… | `cmd-f` |
 | `editor_find_replace` | editor | Find and Replace… | `alt-cmd-f` |
 | `editor_find_next` | editor | Find Next | `cmd-g` |

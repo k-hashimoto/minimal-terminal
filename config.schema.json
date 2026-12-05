@@ -1199,6 +1199,24 @@
           ],
           "default": "cmd-shift-v"
         },
+        "editor_toggle_split": {
+          "description": "Toggle Markdown Split Preview (editor scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "alt-cmd-v"
+        },
         "editor_find": {
           "description": "Find… (editor scope).",
           "anyOf": [

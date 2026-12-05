@@ -188,6 +188,7 @@ keybindings:
   editor_replace_all: "alt-cmd-enter"
   editor_toggle_comment: "cmd-/"
   editor_toggle_preview: "cmd-shift-v"
+  editor_toggle_split: "alt-cmd-v"
 
 # --- theme (colors) ---
 theme:
