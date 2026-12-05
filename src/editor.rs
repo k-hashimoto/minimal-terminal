@@ -130,6 +130,9 @@ const SPLIT_BTN_X: f32 = 76.0;
 const SB_MIN: f32 = 24.0;
 /// Narrowest pane (px) that still shows the editor and the preview side by side; narrower falls back to the editor alone.
 const SPLIT_MIN_W: f32 = 640.0;
+/// Split view of a document longer than this many lines re-parses at most every `REPARSE_MS` ms while typing.
+const DEBOUNCE_LINES: usize = 2000;
+const REPARSE_MS: u64 = 120;
 /// Columns of empty space allowed after the longest line.
 const H_MARGIN: usize = 2;
 
@@ -239,6 +242,10 @@ pub struct EditorPane {
     /// Side-by-side mode (issue #46): editor on the left, live preview on the right. Exclusive with `preview`.
     split: bool,
     preview_scroll: gpui_kit::ScrollHandle,
+    /// Last state the split preview was scroll-synced for: (editor top line, editor max top, revision, preview max offset px).
+    sync_key: Option<(usize, usize, u64, i32)>,
+    /// When the preview blocks were last parsed (large documents are re-parsed at most every `REPARSE_MS` while typing in split view).
+    parsed_at: Option<std::time::Instant>,
     /// Selectable text of the preview and the selection over it (copy only: the preview is read-only).
     preview_runs: std::rc::Rc<std::cell::RefCell<crate::markdown_view::Runs>>,
     /// The mouse button is down over the preview (a selection is being dragged).
@@ -284,6 +291,8 @@ impl EditorPane {
             syntax: None,
             preview: false,
             split: false,
+            sync_key: None,
+            parsed_at: None,
             preview_scroll: gpui_kit::ScrollHandle::new(),
             preview_runs: Default::default(),
             preview_drag: false,
@@ -349,7 +358,22 @@ impl EditorPane {
     /// The preview: the current buffer (saved or not) as formatted blocks in a scroll container of its own.
     fn render_preview(&mut self, split: bool, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let rev = self.buf.revision();
-        if self.preview_blocks.as_ref().is_none_or(|(r, _)| *r != rev) {
+        let stale = self.preview_blocks.as_ref().is_none_or(|(r, _)| *r != rev);
+        let wait = split
+            && stale
+            && self.preview_blocks.is_some()
+            && self.buf.line_count() > DEBOUNCE_LINES
+            && self.parsed_at.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(REPARSE_MS));
+        if wait {
+            // Typing in a big document: keep the previous blocks for a moment and repaint once it has settled.
+            let this = cx.entity().downgrade();
+            cx.spawn(async move |_, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(REPARSE_MS + 20)).await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+        } else if stale {
+            self.parsed_at = Some(std::time::Instant::now());
             self.preview_blocks = Some((rev, std::rc::Rc::new(crate::markdown_preview::parse(&self.buf.contents()))));
             // Run indices belong to the old document.
             self.preview_runs.borrow_mut().sel = None;
@@ -404,6 +428,21 @@ impl EditorPane {
             .track_scroll(&self.preview_scroll)
             .child(div().w_full().max_w(px(860.0)).mx_auto().px(px(28.0)).py(px(20.0)).child(body))
             .into_any_element()
+    }
+
+    /// Scroll sync (editor -> preview): the preview shows the same fraction of the document as the editor's
+    /// first visible line. Applied only when the editor scroll, the text or the preview's height changed, so
+    /// scrolling the preview by hand sticks until the editor moves again.
+    fn sync_preview_scroll(&mut self) {
+        let (top, max_top) = (self.top, self.max_top());
+        let max = self.preview_scroll.max_offset().y;
+        let key = (top, max_top, self.buf.revision(), f32::from(max) as i32);
+        if self.sync_key == Some(key) {
+            return;
+        }
+        self.sync_key = Some(key);
+        let frac = if max_top == 0 { 0.0 } else { top as f32 / max_top as f32 };
+        self.preview_scroll.set_offset(point(px(0.0), px(-frac * f32::from(max))));
     }
 
     /// Keys while previewing: scrolling only (nothing edits the hidden text).
@@ -2167,6 +2206,7 @@ impl Render for EditorPane {
             let mut root = root.children(row_els).children(bar).children(bars);
             if self.split_active() {
                 let p = self.render_preview(true, cx);
+                self.sync_preview_scroll();
                 root = root.child(p);
             }
             root.children(button).children(split_button)
