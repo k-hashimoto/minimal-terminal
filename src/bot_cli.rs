@@ -41,10 +41,15 @@ commands:
   context --home DIR [--session N] [--part P]   print AGENTS.md, ROLE.md, MEMORY.md and the recent journal of a bot home (SessionStart hooks of `run`, one per --part)
   state --home DIR --session NAME working|waiting|idle
                                   record what a session is doing (used by the activity hooks of `run`; the sidebar reads it)
-  send --from NAME [--reply-to ADDR] [--no-wait] <to> <message...>
+  send [--from NAME] [--reply-to ADDR] [--no-wait] <to> <message...>
                                   put the message in outbox/<NAME>/ (`-` as message = read stdin); the app checks the
                                   sender's links, delivers it to the receiver's mailbox and writes the result, which this
-                                  waits for a few seconds. Exit 1 if rejected
+                                  waits for a few seconds. Exit 1 if rejected. Without --from the sender is the terminal
+                                  pane this runs in (it may address any bot, and the bot's reply is typed back into the
+                                  pane). A bot answers a pane with `send --from BOT pane-<n> ...`, only if that pane wrote
+                                  to it first. `owner` is the human owner (needs `owner` in the bot's links)
+  inbox [--all] [--root DIR]      the owner's messages from bots (answers to this pane and notes to the owner) not yet
+                                  seen, moved to delivered/. --all: every one, answers to earlier panes included
   settings --bot NAME [--session S] [--root DIR]
                                   print the claude --settings JSON generated for NAME from the manifests (sandbox, permission
                                   rules, hooks); refuses if the manifests have errors that concern NAME
@@ -72,6 +77,7 @@ pub fn run(args: &[String]) -> i32 {
     match args.first().map(String::as_str) {
         Some("send") => return send_cmd(&args[1..]),
         Some("unread") => return unread_cmd(&args[1..]),
+        Some("inbox") => return inbox_cmd(&args[1..]),
         Some("settings") => return settings_cmd(&args[1..]),
         Some("create") => return finish("create", create_cmd(&args[1..])),
         Some("rename") => return finish("rename", rename_cmd(&args[1..])),
@@ -455,7 +461,7 @@ fn peers_cmd(root: &Path, args: &[String]) -> Result<(), String> {
 /// `outbox/<from>/` and wait a few seconds for the app's result (`.results/<id>.json`). No IPC: the app finds the file
 /// (#139). Exit 0 delivered or queued (the app has not answered yet), 1 rejected or not sent, 2 usage.
 fn send_cmd(args: &[String]) -> i32 {
-    const USAGE: &str = "usage: bot send --from NAME [--reply-to ADDR] [--root DIR] [--no-wait] <to> <message...>  (`-` as message = read stdin)";
+    const USAGE: &str = "usage: bot send [--from NAME] [--reply-to ADDR] [--root DIR] [--no-wait] <to> <message...>  (`-` as message = read stdin; without --from: the pane this runs in; to a pane: `pane-<n>`)";
     let (mut from, mut reply_to, mut root, mut wait) = (None, None, None, true);
     let mut pos: Vec<String> = Vec::new();
     let mut it = args.iter();
@@ -484,10 +490,18 @@ fn send_cmd(args: &[String]) -> i32 {
             }
         }
     }
+    // Without --from the sender is the terminal pane this runs in (`pane-<n>`): the owner at work.
+    let pane = std::env::var(ENV_PANE).ok().and_then(|p| p.parse::<u64>().ok());
+    let from = from.or_else(|| pane.map(|n| format!("pane-{n}")));
     let (Some(from), Some((to, rest))) = (from, pos.split_first()) else {
-        eprintln!("minimal-terminal bot send: --from and a destination are required\n{USAGE}");
+        eprintln!("minimal-terminal bot send: --from (a bot) and a destination are required\n{USAGE}");
         return 2;
     };
+    // A pane names only itself.
+    if delivery::pane_number(&from).is_some_and(|n| pane != Some(n)) {
+        eprintln!("minimal-terminal bot send: `{from}` is not the pane this runs in");
+        return 1;
+    }
     if rest.is_empty() {
         eprintln!("minimal-terminal bot send: the message is empty\n{USAGE}");
         return 2;
@@ -749,6 +763,42 @@ fn guard_send_cmd() -> i32 {
         }
         None => 0,
     }
+}
+
+/// `bot inbox [--all] [--root DIR]` (the owner, from a pane): print what bots wrote to the owner and move it to `delivered/`.
+fn inbox_cmd(args: &[String]) -> i32 {
+    const USAGE: &str = "usage: bot inbox [--all] [--root DIR]";
+    let (mut all, mut root) = (false, None);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--all" => all = true,
+            "--root" => match it.next() {
+                Some(v) => root = Some(PathBuf::from(v)),
+                None => {
+                    eprintln!("{USAGE}");
+                    return 2;
+                }
+            },
+            _ => {
+                eprintln!("{USAGE}");
+                return 2;
+            }
+        }
+    }
+    let Some(root) = root.or_else(unit::default_root) else {
+        eprintln!("minimal-terminal bot inbox: $HOME is not set");
+        return 2;
+    };
+    let pane = std::env::var(ENV_PANE).ok().and_then(|p| p.parse::<u64>().ok());
+    let got = delivery::owner_inbox(&root, pane, all);
+    if got.is_empty() {
+        println!("no new messages from bots");
+    }
+    for (from, path) in got {
+        println!("{}", delivery::reply_line(&from, &path));
+    }
+    0
 }
 
 /// `bot unread --bot NAME [--root DIR]`: print the messages waiting in `mailbox/<bot>/pending/` and move them to
