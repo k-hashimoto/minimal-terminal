@@ -999,7 +999,24 @@ fn write_peers(home: &Path, peers: &[Peer]) -> Result<(), String> {
     }
     let y = serde_yaml_ng::to_string(&Out { peers }).map_err(|e| e.to_string())?;
     let p = home.join("peers.yaml");
-    std::fs::write(&p, y).map_err(|e| format!("cannot write {}: {e}", p.display()))
+    write_atomic(&p, &y).map_err(|e| format!("cannot write {}: {e}", p.display()))
+}
+
+/// Replace `path` with `text` atomically: write a temp file in the same directory, then rename it over `path`, so a
+/// reader sees the old or the new content, never a half-written file. (Concurrent read-modify-write cycles can still
+/// lose an update; peers.yaml is rarely edited and a lost entry is re-added by the next `send` / `peers add`.)
+fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = path.with_file_name(format!(".{name}.tmp-{}", std::process::id()));
+    match std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, path)) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            // No temp file can be made next to it (a bot's sandbox allows writing `peers.yaml` itself, not its
+            // directory): write in place, as before.
+            let _ = std::fs::remove_file(&tmp);
+            std::fs::write(path, text)
+        }
+    }
 }
 
 /// What `add_peer` did.
@@ -1136,6 +1153,14 @@ pub fn claude_available() -> bool {
     claude_on_path(std::env::var_os("PATH").as_deref())
 }
 
+/// Set in the environment of a bot's `claude` run to its session name (`mt-bot-<bot>-NN`).
+pub const ENV_BOT_SESSION: &str = "MINIMAL_TERMINAL_BOT_SESSION";
+
+/// The sender's session name for bot `from`: `$MINIMAL_TERMINAL_BOT_SESSION` when it belongs to that bot.
+pub fn sender_session(from: &str, env: Option<String>) -> Option<String> {
+    env.filter(|s| s.starts_with(&format!("mt-bot-{from}-")))
+}
+
 /// Longest message body accepted (bytes); it goes into a file, only a one-line pointer is typed into the receiver.
 pub const MAX_MESSAGE: usize = 64 * 1024;
 
@@ -1145,15 +1170,24 @@ pub fn pending_dir(root: &Path, to: &str) -> PathBuf {
 
 /// Write a message for bot `to` into its `inbox/pending/` as `<unix-ms>-<from>.md`. Returns the file.
 pub fn write_message(root: &Path, from: &str, to: &str, body: &str, unix_ms: u128) -> Result<PathBuf, String> {
+    write_message_from(root, from, None, to, body, unix_ms)
+}
+
+/// `write_message` that also records the sender's session name in the header (`from` bots only).
+pub fn write_message_from(root: &Path, from: &str, from_session: Option<&str>, to: &str, body: &str, unix_ms: u128) -> Result<PathBuf, String> {
     if pane_id(from).is_none() {
         validate_name(from)?;
     }
     validate_name(to)?;
-    write_message_in(&pending_dir(root, to), from, to, body, unix_ms)
+    write_message_in_from(&pending_dir(root, to), from, from_session, to, body, unix_ms)
 }
 
 /// `write_message` into an explicit pending directory (a pane's, see `pane_pending_dir`); names are not checked.
 pub fn write_message_in(dir: &Path, from: &str, to: &str, body: &str, unix_ms: u128) -> Result<PathBuf, String> {
+    write_message_in_from(dir, from, None, to, body, unix_ms)
+}
+
+fn write_message_in_from(dir: &Path, from: &str, from_session: Option<&str>, to: &str, body: &str, unix_ms: u128) -> Result<PathBuf, String> {
     use std::io::Write;
     if body.trim().is_empty() {
         return Err("empty message".into());
@@ -1168,7 +1202,8 @@ pub fn write_message_in(dir: &Path, from: &str, to: &str, body: &str, unix_ms: u
         let path = dir.join(format!("{ms}-{from}.md"));
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(mut f) => {
-                let text = format!("# メッセージ from {from} to {to}\n\n{}\n", body.trim_end());
+                let who = from_session.map(|s| format!("{from} (session {s})")).unwrap_or_else(|| from.to_string());
+                let text = format!("# メッセージ from {who} to {to}\n\n{}\n", body.trim_end());
                 f.write_all(text.as_bytes()).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
                 return Ok(path);
             }
@@ -1206,6 +1241,12 @@ pub fn unread(home: &Path) -> Vec<PathBuf> {
 /// how to reply (`to` is the receiving bot, `exe` the binary). The sender is registered as a peer of the receiver
 /// by `bot send`, so the reply command works as is.
 pub fn mention_line(file: &Path, from: &str, to: &str, exe: &Path) -> String {
+    mention_line_from(file, from, None, to, exe)
+}
+
+/// `mention_line` naming the sender's session too (`from_session`), so the receiver can tell which of the
+/// sender's sessions asked. The reply still goes to the bot (its most recently focused session).
+pub fn mention_line_from(file: &Path, from: &str, from_session: Option<&str>, to: &str, exe: &Path) -> String {
     let f = file.display().to_string();
     // `@path` ends at whitespace, so a path with spaces cannot be mentioned; fall back to a plain path.
     let at = if f.contains(char::is_whitespace) { f } else { format!("@{f}") };
@@ -1216,8 +1257,9 @@ pub fn mention_line(file: &Path, from: &str, to: &str, exe: &Path) -> String {
             "通常ペイン {from} (bot ではない Claude Code) からメッセージが届きました: {at} を読んで、依頼内容に対応してください。返信が必要なら Bash で `{e} bot send --from {to} {from} '<内容>'` を実行する (返信はそのペインに @ メンション行として入力される)。"
         );
     }
+    let who = from_session.map(|s| format!("{from} (セッション {s})")).unwrap_or_else(|| from.to_string());
     format!(
-        "bot {from} からメッセージが届きました: {at} を読んで、依頼内容に対応してください。返信が必要なら Bash で `{e} bot send --from {to} {from} '<内容>'` を実行する (送れなければ先に `{e} bot peers add {to} {from}`)。"
+        "bot {who} からメッセージが届きました: {at} を読んで、依頼内容に対応してください。返信が必要なら Bash で `{e} bot send --from {to} {from} '<内容>'` を実行する (送れなければ先に `{e} bot peers add {to} {from}`)。"
     )
 }
 
@@ -1564,7 +1606,8 @@ pub fn run_command(cfg: &BotConfig, home: &Path, exe: &Path, resume: Resume, ses
         let short = full_intro(cfg, home, exe, session_name, false);
         (["--append-system-prompt".to_string(), shell_quote(&short)], shell_quote(&settings))
     };
-    let mut parts = vec!["claude".to_string(), "--name".into(), shell_quote(session_name)];
+    // `bot send` reads the sender's session name from this variable (kept short: the line has a 1 KB limit).
+    let mut parts = vec![format!("{ENV_BOT_SESSION}={}", shell_quote(session_name)), "claude".to_string(), "--name".into(), shell_quote(session_name)];
     parts.extend(intro_args);
     parts.extend(["--settings".into(), settings_arg]);
     if let Some(m) = &cfg.claude.model {
@@ -1631,6 +1674,11 @@ impl<T: Copy + PartialEq> PaneTracker<T> {
         let e = v.remove(i);
         v.push(e.clone());
         Some(e.1)
+    }
+
+    /// The pane running session `name`, if open, without changing the order.
+    pub fn find(&self, bot: &str, name: &str, alive: impl Fn(T) -> bool) -> Option<T> {
+        self.panes.get(bot)?.iter().find(|(n, id)| n == name && alive(*id)).map(|(_, id)| *id)
     }
 
     /// The pane `id` was focused: if it runs a bot session, that session becomes the most recent of its bot.
@@ -2217,7 +2265,7 @@ mod tests {
         let home = Path::new("/h/b");
         let exe = Path::new("/app/Mini Terminal/minimal-terminal");
         let c = run_command(&cfg, home, exe, Resume::New, "mt-bot-b-01");
-        assert!(c.starts_with("claude --name 'mt-bot-b-01' --append-system-prompt '"));
+        assert!(c.starts_with("MINIMAL_TERMINAL_BOT_SESSION='mt-bot-b-01' claude --name 'mt-bot-b-01' --append-system-prompt '"));
         assert!(c.contains("/h/b/ROLE.md") && c.contains("/h/b/memory/") && !c.contains("--continue"));
         assert!(c.contains(" --settings '") && c.contains("SessionStart") && c.contains("bot context --home"));
         cfg.claude = ClaudeOpts { model: Some("opus".into()), permission_mode: None, extra_args: vec!["--verbose".into()], extra_write_paths: vec![] };
@@ -2681,6 +2729,47 @@ mod tests {
         assert_eq!(live_tracked(&mut t, |_| false), None);
         assert_eq!(t, None);
         assert_eq!(live_tracked(&mut t, |_| true), None);
+    }
+
+    #[test]
+    fn pane_tracker_find_does_not_reorder() {
+        let mut t: PaneTracker<u32> = PaneTracker::default();
+        t.add("a", "mt-bot-a-01", 1);
+        t.add("a", "mt-bot-a-02", 2);
+        assert_eq!(t.find("a", "mt-bot-a-01", |_| true), Some(1));
+        assert_eq!(t.find("a", "mt-bot-a-01", |id| id == 2), None);
+        assert_eq!(t.find("a", "mt-bot-a-09", |_| true), None);
+        assert_eq!(t.latest("a", |_| true), Some(2));
+    }
+
+    #[test]
+    fn sender_session_shows_in_header_and_mention_line() {
+        assert_eq!(sender_session("dev", Some("mt-bot-dev-02".into())).as_deref(), Some("mt-bot-dev-02"));
+        assert_eq!(sender_session("dev", Some("mt-bot-pdm-02".into())), None);
+        assert_eq!(sender_session("dev", None), None);
+        let d = std::env::temp_dir().join(format!("mt-sess-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let p = write_message_in_from(&d, "dev", Some("mt-bot-dev-02"), "pdm", "hi", 1).unwrap();
+        assert!(std::fs::read_to_string(&p).unwrap().starts_with("# メッセージ from dev (session mt-bot-dev-02) to pdm\n"));
+        let q = write_message_in_from(&d, "dev", None, "pdm", "hi", 2).unwrap();
+        assert!(std::fs::read_to_string(&q).unwrap().starts_with("# メッセージ from dev to pdm\n"));
+        let l = mention_line_from(Path::new("/m/1.md"), "dev", Some("mt-bot-dev-02"), "pdm", Path::new("/x/mt"));
+        assert!(l.starts_with("bot dev (セッション mt-bot-dev-02) からメッセージが届きました: @/m/1.md"), "{l}");
+        assert!(l.contains("bot send --from pdm dev "), "{l}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn peers_write_leaves_no_temp_file() {
+        let d = std::env::temp_dir().join(format!("mt-peers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        write_peers(&d, &[Peer { bot: "x".into(), session: None, alias: vec![], description: None }]).unwrap();
+        write_peers(&d, &[]).unwrap();
+        let names: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, ["peers.yaml"]);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
