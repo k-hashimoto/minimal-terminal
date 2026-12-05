@@ -87,6 +87,14 @@ bot は自分の送信箱以外には書けない(サンドボックスの `allo
 - フック: SessionStart で ROLE/MEMORY/AGENTS の注入と `bot unread`、作業状況、`bot guard-send`。
 - 未確認: `ssh-agent` のソケットと Linux の keyring。
 
+## 共有の置き場(システムユニット)
+
+`system/bot.yaml` の `fs.shared: [locks, tasks, conversations]` が、ルート直下の `locks/` `tasks/` `conversations/` を共有の置き場にする。`bot create` が初回に作り(`bot system init` でも作れる。既存の manifest は上書きしない)、`bot doctor` の `system-missing` の警告はそれで消える。bot は `grants` に置き場のパスを書いたときだけ使える。`--as BOT` を付けない呼び出しは持ち主として扱い、bot のセッションでは `--as` が必須。bot が付ける権限は次のとおり(足りなければ持ち主に依頼する)。
+
+- **ロック**(`lock` 権限、`bot lock acquire|renew|release|status RESOURCE`): `locks/<resource>.<世代>.lock`。**最も新しい世代のファイルが現在のロック**で、中身は所有 bot・トークン・期限。取るのは「次の世代のファイルの排他作成(`link`)」で、解放済みか期限切れのときだけ試す。したがって空いている・期限切れのロックを何者が同時に取ろうとしても、1つだけが成功する(掃除用のプロセスは無い)。解放はファイルを残して期限を 0 にする(世代は増えるだけ)。更新・解放は取得時のトークンを持つ者だけ。読めない・壊れたファイルは「保持中」とみなす。リソース名は英数字・`-`・`_`。
+- **タスク**(`create` / `write` / `read`、`bot task add|list|move`): `tasks/<todo|doing|done>/<id>.md`。状態の変更は別ディレクトリへの `rename` 1回で、同じタスクを同時に取ろうとしても成功するのは1つ。`doing` にすると `--as` の bot が frontmatter の `assignee` になる。他の bot が担当しているタスクは、担当者か持ち主だけが動かせる。
+- **会話**(`append` / `read`、`bot conversation append|show`): `conversations/<name>.md` に1回の `O_APPEND` 書き込みで追記する。サンドボックスは書き込みの種類を区別できないため、`append` だけを与えた bot も、既存の内容を書き換えるコマンドを実行しようとすれば実行できてしまう(`write` を与えないことでの追記専用は、協調する bot の約束事)。肥大化したときの分割・要約のルールは未決(設計書の未決事項)。
+
 ## 持ち主向けのコマンド一覧
 
-`bot create` / `rename` / `delete` / `doctor` / `profiles` / `settings` / `send` / `inbox` / `unread` / `guard-send`。使い方は `minimal-terminal bot` の出力。
+`bot create` / `rename` / `delete` / `doctor` / `profiles` / `system` / `settings` / `send` / `inbox` / `unread` / `guard-send` と、bot が使う `lock` / `task` / `conversation`。使い方は `minimal-terminal bot` の出力。
