@@ -23,7 +23,7 @@ bot は「役割 (ROLE.md) と記憶 (MEMORY.md) を持たせた Claude Code セ
 
 | コマンド | 内容 |
 |---|---|
-| `bot create [NAME] [--workdir DIR] [--agent claude\|agy]` | bot を作る (足りない項目は対話で聞く)。作成後に `ROLE.md` をエディタペインで開く |
+| `bot create [NAME] [--workdir DIR] [--agent claude\|agy]` | bot を作る (足りない項目は対話で聞く。workdir の質問に空 Enter を返すと `~/.minimal-terminal/workdirs/` 配下に専用ディレクトリを新規に割り当てる)。作成後に `ROLE.md` をエディタペインで開く |
 | `bot run <name> [--continue \| --resume ID]` | workdir で新しいペインを開き、bot の文脈つきで `claude` を起動する。`--resume ID` は `sessions` に出る過去セッションを再開 |
 | `bot list` | bot と workdir、`ROLE.md` の 1 行目 |
 | `bot sessions <name>` | その bot の過去の Claude セッション (id・経過時間・要約)。新しい順 |

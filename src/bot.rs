@@ -153,6 +153,13 @@ pub fn pane_has_written_to(root: &Path, bot: &str, pane: &str) -> bool {
     })
 }
 
+/// A fresh, empty workdir `<base>/<random>` (what `bot copy` and the samples get; `bot create` with an empty answer).
+pub fn alloc_workdir(base: &Path) -> Result<PathBuf, String> {
+    let w = base.join(random_suffix());
+    std::fs::create_dir_all(&w).map_err(|e| format!("cannot create {}: {e}", w.display()))?;
+    Ok(w)
+}
+
 /// `~` / `~/x` expanded, relative paths taken from `cwd`; must be an existing directory.
 pub fn resolve_workdir(input: &str, home: Option<&Path>, cwd: &Path) -> Result<PathBuf, String> {
     let s = input.trim();
@@ -338,9 +345,7 @@ fn copy_bot_in(root: &Path, src: &str, new_name: &str, opts: &CopyOpts, workdirs
         Some(w) if w.is_dir() => (w.clone(), false),
         Some(w) => return Err(format!("not a directory: {}", w.display())),
         None => {
-            let w = workdirs.join(random_suffix());
-            std::fs::create_dir_all(&w).map_err(|e| format!("cannot create {}: {e}", w.display()))?;
-            (w, true)
+            (alloc_workdir(workdirs)?, true)
         }
     };
     let tmp = root.join(format!(".copy-{new_name}.tmp"));
@@ -2105,6 +2110,14 @@ mod tests {
         assert_eq!(bots_root(Some(Path::new("/t")), Some(h)), Some(PathBuf::from("/t")));
         assert_eq!(bots_root(Some(Path::new("rel")), Some(h)), bots_root(None, Some(h)));
         assert_eq!(bots_root(None, None), None);
+    }
+
+    #[test]
+    fn alloc_workdir_makes_a_fresh_dir_each_time() {
+        let d = tmp("alloc");
+        let (a, b) = (alloc_workdir(&d.join("w")).unwrap(), alloc_workdir(&d.join("w")).unwrap());
+        assert!(a.is_dir() && b.is_dir() && a != b && a.starts_with(d.join("w")));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

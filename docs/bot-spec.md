@@ -34,7 +34,7 @@ minimal-terminal bot cleanup <name> [--dry-run] [--older-than 30d] [--clear-lear
 minimal-terminal bot delete <name> [--yes]
 ```
 
-- `create`: NAME、続けて workdir を対話入力 (引数で省略可)。workdir は `~` 展開し、存在するディレクトリのみ許可して絶対パスで保存。ファイル生成後、新規ペインのエディタで `ROLE.md` を開く。
+- `create`: NAME、続けて workdir を対話入力 (引数で省略可)。workdir は `~` 展開し、存在するディレクトリのみ許可して絶対パスで保存。`--workdir` なしで workdir の質問に空 Enter を返すと、`bot copy` と同じく `~/.minimal-terminal/workdirs/<random>` に専用ディレクトリを新規作成して使う (#131。`--workdir ''` と明示した空文字は従来どおりエラー)。ファイル生成後、新規ペインのエディタで `ROLE.md` を開く。
 - `run`: workdir を cwd とする新規ペインで下記を実行 (IPC op `term`)。`--continue` は `claude --continue` を付け前回会話を再開する。`NN` は連番 (下記「セッション名」)。
   ```
   claude --name 'mt-bot-<name>-NN' --append-system-prompt '<導入文>' --settings '<SessionStart フックの JSON>' [--model M] [--permission-mode P] [extra_args...] [--continue | --resume <id>]
