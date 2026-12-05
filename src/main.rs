@@ -6,6 +6,7 @@ mod builtin_skills;
 mod team;
 mod ui_tokens;
 mod unit;
+mod unit_ops;
 mod unit_settings;
 mod usage;
 mod bot_sessions;

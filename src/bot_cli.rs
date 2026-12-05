@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use crate::bot;
 use crate::delivery;
 use crate::unit;
+use crate::unit_ops;
 use crate::unit_settings;
 use crate::ipc_proto::{send_request, FileSpec, Request, ENV_IPC, ENV_PANE};
 
@@ -14,7 +15,10 @@ const USAGE: &str = "\
 usage: minimal-terminal bot <command>
 
 commands:
-  create [NAME] [--workdir DIR] [--agent claude|agy]   make a bot (asks for what is not given), then open its ROLE.md in an editor pane
+  create [NAME] [--workdir DIR] [--agent claude|agy] [--model M] [--profile P]... [--link BOT]... [--root DIR] [--no-open]
+                                  make a bot unit: home, outbox, mailbox and manifest together (asks for what is not given;
+                                  an empty workdir = a new one under the root's workdirs/). --link also adds the new bot to
+                                  the other side's links. Then opens ROLE.md and bot.yaml in the running app. Owner only
   run <name> [--continue | --resume ID]
                                   open a pane in the bot's workdir and start `claude` with the bot's context
                                   (--resume ID: pick up one of the sessions shown by `sessions`)
@@ -29,7 +33,11 @@ commands:
                                   memory/*.md older than the age, default 30d), pick what to remove and confirm: it goes to the
                                   Trash (--permanent: deleted). --dry-run only lists. Kept always: running sessions, git
                                   repositories, MEMORY.md's 持ち主の指示 (--clear-learned also offers to empty 学んだこと)
-  delete <name> [--yes]           move the bot home to the Trash (asks first); the workdir is never touched
+  rename <old> <new> [--root DIR] move home, outbox and mailbox and fix the name, paths and other manifests' links/grants
+                                  in one step (undone if bot doctor would get worse). Owner only
+  delete <name> [--yes] [--fix-refs] [--root DIR]
+                                  move home, outbox and mailbox to the Trash together (asks first; the workdir is never
+                                  touched). Warns first if other manifests still name the bot; --fix-refs removes those. Owner only
   context --home DIR [--session N] [--part P]   print AGENTS.md, ROLE.md, MEMORY.md and the recent journal of a bot home (SessionStart hooks of `run`, one per --part)
   state --home DIR --session NAME working|waiting|idle
                                   record what a session is doing (used by the activity hooks of `run`; the sidebar reads it)
@@ -65,6 +73,9 @@ pub fn run(args: &[String]) -> i32 {
         Some("send") => return send_cmd(&args[1..]),
         Some("unread") => return unread_cmd(&args[1..]),
         Some("settings") => return settings_cmd(&args[1..]),
+        Some("create") => return finish("create", create_cmd(&args[1..])),
+        Some("rename") => return finish("rename", rename_cmd(&args[1..])),
+        Some("delete") => return finish("delete", delete_cmd(&args[1..])),
         Some("guard-send") => return guard_send_cmd(),
         _ => {}
     }
@@ -82,11 +93,9 @@ pub fn run(args: &[String]) -> i32 {
     };
     let rest = &args[args.len().min(1)..];
     let result = match args.first().map(String::as_str) {
-        Some("create") => create_cmd(&root, rest),
         Some("run") => run_cmd(&root, rest),
         Some("list") => list_cmd(&root),
         Some("sessions") => sessions_cmd(&root, rest),
-        Some("delete") => delete_cmd(&root, rest),
         Some("copy") => copy_cmd(&root, rest),
         Some("cleanup") => cleanup_cmd(&root, rest),
         Some("migrate") => migrate_cmd(&root),
@@ -183,55 +192,6 @@ fn app() -> Result<(PathBuf, Option<u64>), String> {
 fn send(req: &Request) -> Result<(), String> {
     let (sock, _) = app()?;
     send_request(&sock, req).map_err(|e| format!("{e:?}"))
-}
-
-fn create_cmd(root: &Path, args: &[String]) -> Result<(), String> {
-    let (mut name, mut workdir, mut agent) = (None, None, bot::Agent::Claude);
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        match a.as_str() {
-            "--workdir" => workdir = Some(it.next().ok_or("--workdir needs a value")?.clone()),
-            "--agent" => {
-                agent = match it.next().ok_or("--agent needs a value")?.as_str() {
-                    "claude" => bot::Agent::Claude,
-                    "agy" => bot::Agent::Agy,
-                    o => return Err(format!("unknown agent `{o}` (claude | agy)")),
-                }
-            }
-            s if s.starts_with('-') => return Err(format!("unknown option `{s}`")),
-            s if name.is_none() => name = Some(s.to_string()),
-            s => return Err(format!("unexpected argument `{s}`")),
-        }
-    }
-    let workdir_flag = workdir.is_some();
-    // Check the app is reachable before writing anything.
-    let (_, pane) = app()?;
-    let name = match name {
-        Some(n) => n,
-        None => ask("bot name")?,
-    };
-    bot::validate_name(&name)?;
-    if root.join(&name).exists() {
-        return Err(format!("bot `{name}` already exists"));
-    }
-    let workdir = match workdir {
-        Some(w) => w,
-        None => ask("workdir (~ ok, empty = new one under ~/.minimal-terminal/workdirs/)")?,
-    };
-    let workdir = if workdir.trim().is_empty() && !workdir_flag {
-        bot::alloc_workdir(&bot::default_workdirs_root())?
-    } else {
-        let home = std::env::var_os("HOME").map(PathBuf::from);
-        let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
-        bot::resolve_workdir(&workdir, home.as_deref(), &cwd)?
-    };
-    let dir = bot::create_agent(root, &name, &workdir, agent)?;
-    println!("created {}", dir.display());
-    let role = dir.join("ROLE.md");
-    send(&Request::open(vec![FileSpec { path: role.to_string_lossy().into_owned(), line: None }], pane, false))
-        .map_err(|e| format!("created, but cannot open the editor: {e}\nwrite the role in {}", role.display()))?;
-    println!("write the bot's role in ROLE.md, then: minimal-terminal bot run {name}");
-    Ok(())
 }
 
 fn copy_cmd(root: &Path, args: &[String]) -> Result<(), String> {
@@ -417,37 +377,6 @@ fn migrate_cmd(root: &Path) -> Result<(), String> {
     if errs.is_empty() { Ok(()) } else { Err(errs.join("\n")) }
 }
 
-fn delete_cmd(root: &Path, args: &[String]) -> Result<(), String> {
-    let yes = args.iter().any(|a| a == "--yes" || a == "-y");
-    let mut names = args.iter().filter(|a| *a != "--yes" && *a != "-y");
-    let name = names.next().ok_or("usage: bot delete <name> [--yes]")?;
-    if let Some(extra) = names.next() {
-        return Err(format!("unexpected argument `{extra}`"));
-    }
-    bot::validate_name(name)?;
-    let home = root.join(name);
-    if !home.is_dir() {
-        return Err(format!("no such bot `{name}`"));
-    }
-    if !yes {
-        let trash = bot::trash_dir().is_some();
-        let answer = ask(&format!(
-            "delete bot `{name}` ({}){}? The workdir is not touched. [y/N]",
-            home.display(),
-            if trash { ", moved to the Trash" } else { " permanently" }
-        ))?;
-        if !matches!(answer.to_ascii_lowercase().as_str(), "y" | "yes") {
-            println!("cancelled");
-            return Ok(());
-        }
-    }
-    match bot::delete(root, name, bot::trash_dir().as_deref())? {
-        bot::Deleted::Trashed(p) => println!("moved {} to {}", home.display(), p.display()),
-        bot::Deleted::Removed => println!("deleted {}", home.display()),
-    }
-    Ok(())
-}
-
 /// SessionStart hook target. Never fails loudly: a hook error must not break the session start.
 fn context_cmd(args: &[String]) -> i32 {
     match args {
@@ -603,6 +532,168 @@ fn send_cmd(args: &[String]) -> i32 {
             0
         }
     }
+}
+
+/// Exit code of an owner operation: 0 on success, 1 with the message on failure.
+fn finish(what: &str, r: Result<(), String>) -> i32 {
+    match r {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("minimal-terminal bot {what}: {e}");
+            1
+        }
+    }
+}
+
+/// Unit operations are the owner's: refused inside a bot session (also denied by the session settings, #140).
+fn owner_only() -> Result<(), String> {
+    if std::env::var_os(bot::ENV_BOT_SESSION).is_some() {
+        return Err("only the owner can do this (not from a bot session)".into());
+    }
+    Ok(())
+}
+
+/// The unit root: `--root DIR`, else `$MINIMAL_TERMINAL_ROOT`, else `~/.minimal-terminal`.
+fn unit_root(flag: Option<PathBuf>) -> Result<PathBuf, String> {
+    flag.or_else(unit::default_root).ok_or_else(|| "$HOME is not set".to_string())
+}
+
+fn user_home() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(PathBuf::from)
+}
+
+fn confirm(question: &str) -> Result<bool, String> {
+    Ok(matches!(ask(&format!("{question} [y/N]"))?.to_ascii_lowercase().as_str(), "y" | "yes"))
+}
+
+/// `bot create [NAME] [--workdir DIR] [--agent claude|agy] [--model M] [--profile P]... [--link B]... [--root DIR] [--no-open]`
+/// (#141): home, outbox, mailbox and manifest together; then ROLE.md and bot.yaml are opened in the running app.
+fn create_cmd(args: &[String]) -> Result<(), String> {
+    use std::io::IsTerminal;
+    owner_only()?;
+    let (mut name, mut workdir, mut root, mut open) = (None, None, None, true);
+    let mut opts = unit_ops::CreateOpts::default();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--workdir" => workdir = Some(it.next().ok_or("--workdir needs a value")?.clone()),
+            "--agent" => opts.agent_kind = it.next().ok_or("--agent needs a value")?.clone(),
+            "--model" => opts.model = Some(it.next().ok_or("--model needs a value")?.clone()),
+            "--profile" => opts.profiles.push(it.next().ok_or("--profile needs a value")?.clone()),
+            "--link" => opts.links.push(it.next().ok_or("--link needs a value")?.clone()),
+            "--root" => root = Some(PathBuf::from(it.next().ok_or("--root needs a value")?)),
+            "--no-open" => open = false,
+            s if s.starts_with('-') => return Err(format!("unknown option `{s}`")),
+            s if name.is_none() => name = Some(s.to_string()),
+            s => return Err(format!("unexpected argument `{s}`")),
+        }
+    }
+    let root = unit_root(root)?;
+    let interactive = std::io::stdin().is_terminal();
+    opts.name = match name {
+        Some(n) => n,
+        None => ask("bot name")?,
+    };
+    // An empty answer (or no question when not on a terminal) means a new empty workdir under the root.
+    let workdir = match workdir {
+        Some(w) => w,
+        None if interactive => ask("workdir (~ ok, empty = a new one under the root's workdirs/)")?,
+        None => String::new(),
+    };
+    if !workdir.trim().is_empty() {
+        let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+        opts.workdir = Some(bot::resolve_workdir(&workdir, user_home().as_deref(), &cwd)?);
+    }
+    let c = unit_ops::create(&root, user_home().as_deref(), &opts)?;
+    println!("created {}", c.home.display());
+    println!("workdir {}{}", c.workdir.display(), if c.new_workdir { " (new)" } else { "" });
+    for w in &c.warnings {
+        eprintln!("{w}");
+    }
+    if !c.regenerated {
+        eprintln!("note: .run/effective-grants.yaml was not regenerated (bot doctor reports errors above)");
+    }
+    let files = [c.home.join("ROLE.md"), c.home.join("bot.yaml")];
+    let opened = open
+        && app().is_ok_and(|(_, pane)| {
+            let specs = files.iter().map(|f| FileSpec { path: f.to_string_lossy().into_owned(), line: None }).collect();
+            send(&Request::open(specs, pane, false)).is_ok()
+        });
+    if !opened {
+        println!("write the bot's role in {}", files[0].display());
+    }
+    println!("then: minimal-terminal bot run {}", opts.name);
+    Ok(())
+}
+
+/// `bot rename OLD NEW [--root DIR]`: name, paths and the other manifests' `links` / `grants` together.
+fn rename_cmd(args: &[String]) -> Result<(), String> {
+    const USAGE: &str = "usage: bot rename <old> <new> [--root DIR]";
+    owner_only()?;
+    let (mut names, mut root) = (Vec::new(), None);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--root" => root = Some(PathBuf::from(it.next().ok_or("--root needs a value")?)),
+            s if s.starts_with('-') => return Err(format!("unknown option `{s}`")),
+            s => names.push(s.to_string()),
+        }
+    }
+    let [old, new] = names.as_slice() else { return Err(USAGE.into()) };
+    let r = unit_ops::rename(&unit_root(root)?, user_home().as_deref(), old, new)?;
+    println!("renamed `{old}` to `{new}`");
+    for n in &r.notes {
+        println!("note: {n}");
+    }
+    if !r.regenerated {
+        eprintln!("note: .run/effective-grants.yaml was not regenerated (run bot doctor)");
+    }
+    Ok(())
+}
+
+/// `bot delete NAME [--yes] [--fix-refs] [--root DIR]`: home, outbox and mailbox together (the workdir is never
+/// touched). It first lists what in the other manifests still names the bot.
+fn delete_cmd(args: &[String]) -> Result<(), String> {
+    const USAGE: &str = "usage: bot delete <name> [--yes] [--fix-refs] [--root DIR]";
+    owner_only()?;
+    let (mut names, mut root, mut yes, mut fix) = (Vec::new(), None, false, false);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--yes" | "-y" => yes = true,
+            "--fix-refs" => fix = true,
+            "--root" => root = Some(PathBuf::from(it.next().ok_or("--root needs a value")?)),
+            s if s.starts_with('-') => return Err(format!("unknown option `{s}`")),
+            s => names.push(s.to_string()),
+        }
+    }
+    let [name] = names.as_slice() else { return Err(USAGE.into()) };
+    let root = unit_root(root)?;
+    let refs = unit_ops::references(&root, name);
+    if !refs.is_empty() {
+        eprintln!("warning: other manifests still name `{name}`:");
+        for r in &refs {
+            eprintln!("  {}: {}", r.unit, r.what);
+        }
+        eprintln!("{}", if fix { "--fix-refs removes them." } else { "They stay and bot doctor will report them (--fix-refs removes them)." });
+    }
+    if !yes {
+        let trash = bot::trash_dir();
+        let q = format!("delete bot `{name}` (home, outbox, mailbox){}? The workdir is not touched.", if trash.is_some() { ", moved to the Trash" } else { " permanently" });
+        if !confirm(&q)? {
+            println!("cancelled");
+            return Ok(());
+        }
+    }
+    let r = unit_ops::delete(&root, user_home().as_deref(), name, bot::trash_dir().as_deref(), fix)?;
+    match r.deleted {
+        unit_ops::Deleted::Trashed(p) => println!("moved `{name}` to {}", p.display()),
+        unit_ops::Deleted::Removed => println!("deleted `{name}`"),
+    }
+    if !r.regenerated {
+        eprintln!("note: .run/effective-grants.yaml was not regenerated (run bot doctor)");
+    }
+    Ok(())
 }
 
 /// `bot settings --bot NAME [--session S] [--root DIR]`: the generated `--settings` JSON (#140).
