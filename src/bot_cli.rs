@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use crate::bot;
 use crate::delivery;
 use crate::unit;
+use crate::unit_settings;
 use crate::ipc_proto::{send_request, FileSpec, Request, ENV_IPC, ENV_PANE};
 
 const USAGE: &str = "\
@@ -36,6 +37,10 @@ commands:
                                   put the message in outbox/<NAME>/ (`-` as message = read stdin); the app checks the
                                   sender's links, delivers it to the receiver's mailbox and writes the result, which this
                                   waits for a few seconds. Exit 1 if rejected
+  settings --bot NAME [--session S] [--root DIR]
+                                  print the claude --settings JSON generated for NAME from the manifests (sandbox, permission
+                                  rules, hooks); refuses if the manifests have errors that concern NAME
+  guard-send                      PreToolUse hook: reads the tool call from stdin, exit 2 if it chains `bot send` with other commands
   unread --bot NAME [--root DIR]  print the messages waiting for NAME and move them to delivered/ (SessionStart hook)
   peers add FROM TO [--alias A]... [--description D] [--session S]
                                   register TO as a destination of FROM in FROM's peers.yaml (created if absent; an
@@ -59,6 +64,8 @@ pub fn run(args: &[String]) -> i32 {
     match args.first().map(String::as_str) {
         Some("send") => return send_cmd(&args[1..]),
         Some("unread") => return unread_cmd(&args[1..]),
+        Some("settings") => return settings_cmd(&args[1..]),
+        Some("guard-send") => return guard_send_cmd(),
         _ => {}
     }
     // `doctor` has its own root (the bot units), not the bots directory of the older layout.
@@ -595,6 +602,61 @@ fn send_cmd(args: &[String]) -> i32 {
             println!("queued {id}: the app has not processed it yet (it is delivered when the app runs; result: outbox/{from}/.results/{id}.json)");
             0
         }
+    }
+}
+
+/// `bot settings --bot NAME [--session S] [--root DIR]`: the generated `--settings` JSON (#140).
+fn settings_cmd(args: &[String]) -> i32 {
+    const USAGE: &str = "usage: bot settings --bot NAME [--session S] [--root DIR]";
+    let (mut name, mut session, mut root) = (None, None, None);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match (a.as_str(), it.next()) {
+            ("--bot", Some(v)) => name = Some(v.clone()),
+            ("--session", Some(v)) => session = Some(v.clone()),
+            ("--root", Some(v)) => root = Some(PathBuf::from(v)),
+            _ => {
+                eprintln!("{USAGE}");
+                return 2;
+            }
+        }
+    }
+    let (Some(name), Some(root)) = (name, root.or_else(unit::default_root)) else {
+        eprintln!("{USAGE}");
+        return 2;
+    };
+    let session = session.unwrap_or_else(|| format!("mt-bot-{name}-01"));
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("minimal-terminal"));
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    match unit_settings::build_for(&root, home.as_deref(), &exe, &name, &session) {
+        Ok(v) => {
+            println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+            0
+        }
+        Err(e) => {
+            eprintln!("minimal-terminal bot settings: {e}");
+            1
+        }
+    }
+}
+
+/// PreToolUse hook (`Bash`): the tool call arrives as JSON on stdin. Exit 2 (reason on stderr, which claude shows to
+/// the model) when a `bot send` is chained with other commands; anything unreadable passes (a hook must not stall claude).
+fn guard_send_cmd() -> i32 {
+    let mut input = String::new();
+    if std::io::Read::read_to_string(&mut std::io::stdin().lock(), &mut input).is_err() {
+        return 0;
+    }
+    let command = serde_json::from_str::<serde_json::Value>(&input)
+        .ok()
+        .and_then(|v| v["tool_input"]["command"].as_str().map(str::to_string))
+        .unwrap_or_default();
+    match unit_settings::guard_send(&command) {
+        Some(reason) => {
+            eprintln!("{reason}");
+            2
+        }
+        None => 0,
     }
 }
 
