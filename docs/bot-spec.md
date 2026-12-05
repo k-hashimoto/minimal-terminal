@@ -9,7 +9,7 @@ Orca の bot を参考に、「設定済みの Claude Code セッションを一
 
 | ファイル | 内容 |
 |---|---|
-| `bot.yaml` | `name`, `workdir` (絶対パス), `claude:` (任意。`model`, `permission_mode`, `extra_args`, `extra_write_paths`) |
+| `bot.yaml` | `name`, `workdir` (絶対パス), `agent:` (任意。`claude` (既定・省略可) / `agy`), `claude:` (任意。`model`, `permission_mode`, `extra_args`, `extra_write_paths`), `agy:` (任意。`sandbox`。#123) |
 | `CLAUDE.md` | `@AGENTS.md` の1行 (bot home を開いたとき用) |
 | `AGENTS.md` | create 時に生成。環境とツールの手順用 (ROLE.md は持ち主が頼んだときだけ変える / 絶対パスで書く / 秘密を書かない)。**記録のルールは書かず**、導入文に任せる。古い AGENTS.md に記録ルールが残っていても導入文を優先する (#61) |
 | `ROLE.md` | 役割。ユーザーが書く (create 後にエディタペインで開く) |
@@ -317,13 +317,26 @@ minimal-terminal team delete <name> [--yes]
 
 ## agy (Antigravity CLI) bot とサンドボックスの方針 (#122, 親 #82)
 
-> `agent: agy` による bot の起動切替は未実装 (#123)。ここは方針の記録で、実装は #123 に含める。
+> `agent: agy` の起動は #123 で実装した (下の「agent: agy」)。ここは方針の記録。
 
 - **上の「サンドボックス (#15)」は Claude Code 固有**: `claude` の `--settings` の `sandbox` キーで、**claude が実行する Bash ツールのコマンド**を包むもの。minimal-terminal が bot プロセス自体を包んでいるわけではない。agy にはこの仕組みが掛からない。
 - **既定は何も足さない**: agy bot はペインのシェルから `agy` を直接起動する。minimal-terminal のサンドボックスは掛からず、`~/.gemini` への書き込みやローカルの listen (言語サーバ) は通常ペインの agy と同じに動く。起動に必要な許可を足す必要はなく、`~/.gemini` 向けの `extra_write_paths` 相当も作らない。代わりに、**claude bot にある書き込み制限 (他 bot の memory / peers.yaml を壊さない等) は agy bot には無い**。
 - **制限したい場合は agy 自身の `--sandbox`**: bot.yaml の agy 設定で `sandbox: true` のとき `agy --sandbox` を付けて起動する (#123 で実装)。`--sandbox` 付きでも `bot send` (アプリの IPC ソケットへの接続、他 bot の `inbox/` への書き込み) が通るかは実機確認が必要 (確認手順は #123)。確認が済むまでは「動く」と書かない。
 - **確認で分かった落とし穴**: claude bot のサンドボックス内 (Bash ツール) から `agy` を起動すると、`~/.gemini/antigravity-cli/{log,crashes}/` への書き込みと `127.0.0.1` の bind が拒否されて起動できない (#121)。agy を bot のシェルから試すときは、サンドボックスの外 (通常ペイン) で行う。
 - **認証情報 (OAuth トークン等、`~/.gemini` 配下) の扱い**: minimal-terminal は agy の認証ファイルを**読まない・コピーしない・ログや通知に出さない**。agy bot は agy 自身の動作として `~/.gemini` を使えるので、agy が実行するコマンドがそれに触れうる点は、claude bot が `~/.claude` を書き込み許可にしているのと同じ性質で避けられない。許可を `antigravity-cli/` 配下に絞る設計は、agy を包む仕組みが無いため対象外。
+
+### agent: agy の bot (#123)
+
+`bot.yaml` に `agent: agy` を書くと、その bot は `claude` の代わりに Antigravity CLI (`agy`) で起動する (`bot create --agent agy` でも作れる)。`agent` 省略 = claude で、既存 bot の挙動・`bot.yaml` の書式は変わらない (`claude` のとき `agent` は書き出さない)。対象は claude / agy の 2 種だけ (汎用のカスタム CLI 定義は無い)。
+
+- **起動** (`bot::agy_command`): `MINIMAL_TERMINAL_BOT_SESSION=<セッション名> agy [--mode M] [--sandbox] -i '<初回プロンプト>'`。cwd は workdir。初回プロンプトは `<home>/.run/<session>.intro.md` を読んで従え、という 1 行 (起動行は 1 KB 制限のため、導入文・記録ルール・`bot send` の案内・agy 向けの追記はファイルに置く。ファイルを書けないときは短い導入文を直接渡す)。claude との違い: agy には `--append-system-prompt` も SessionStart フックも無いので、`AGENTS.md`・`ROLE.md`・`MEMORY.md`・直近の journal・`inbox/pending/` の未読は **agy が自分で読む** (導入文の追記で指示する)。`AGENTS.md` は agy が cwd から自動で読む (実機確認済み、#121) が、bot の AGENTS.md は home 側にあるので導入文で読ませている。
+- **再開**: `--continue` → `agy --continue`、`--resume ID` → `agy --conversation ID` (初回プロンプトは付けない)。会話は cwd (workdir) 単位。**制約**: 再開では導入文を渡し直さないので、再開した会話は元のセッション名で journal を書き続ける一方、`bot send` のヘッダ (`MINIMAL_TERMINAL_BOT_SESSION`) は新しいセッション名になる。
+- **権限**: `claude.permission_mode` を `--mode` に対応づける (`acceptEdits`/`accept-edits` → `accept-edits`, `auto`, `plan`)。対応しない値 (`bypassPermissions` 等。`default` は警告なしで何も付けない) は警告 (CLI は stderr、アプリは通知) を出して agy の既定で起動する。
+- **サンドボックス**: `agy.sandbox: true` で `agy --sandbox` を付ける (既定 false)。上の方針のとおり minimal-terminal のサンドボックスは agy には掛からない。**`--sandbox` 付きで `bot send` (IPC・他 bot の inbox 書き込み) が通るかは持ち主の実機確認待ち (#123)**。結果が出るまで「通る」とは書かない。
+- **claude 専用で agy bot には効かないもの**: `claude.model` / `extra_args` / `extra_write_paths`、サンドボックス設定、`--settings` のフック (作業状況の表示、使用量、承認待ち検出)、スキル配布、セッション一覧 (`bot sessions`) / 再開 UI。これらは agy bot では表示が出ない・使えないだけで、壊れはしない。
+- **agy が無いとき**: `bot run` / サイドバー起動は「`agent: agy` だが `agy` が無い」と分かるエラーで止まる (PATH と `~/.local/bin/agy` を見る。`bot::agent_preflight`)。PATH に無く `~/.local/bin/agy` だけにあるときは、起動行にその絶対パスを使う (`bot::agy_program`)。
+- **メッセージ**: 受信 (pane への `@file` 入力) は agy でも動くことを #121 で確認済み (手動起動した agy → bot / bot の返信 → agy)。`bot send` の有効判定は `claude` か `agy` のどちらかがあればよい (`bot::messaging_available`)。
+- **`bot list`**: claude 以外の bot の行の末尾に `[agy]` を足す (claude の行は従来どおり)。
 
 ## サンドボックス (#15)
 

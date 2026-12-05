@@ -11,7 +11,7 @@ const USAGE: &str = "\
 usage: minimal-terminal bot <command>
 
 commands:
-  create [NAME] [--workdir DIR]   make a bot (asks for what is not given), then open its ROLE.md in an editor pane
+  create [NAME] [--workdir DIR] [--agent claude|agy]   make a bot (asks for what is not given), then open its ROLE.md in an editor pane
   run <name> [--continue | --resume ID]
                                   open a pane in the bot's workdir and start `claude` with the bot's context
                                   (--resume ID: pick up one of the sessions shown by `sessions`)
@@ -115,11 +115,18 @@ fn send(req: &Request) -> Result<(), String> {
 }
 
 fn create_cmd(root: &Path, args: &[String]) -> Result<(), String> {
-    let (mut name, mut workdir) = (None, None);
+    let (mut name, mut workdir, mut agent) = (None, None, bot::Agent::Claude);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--workdir" => workdir = Some(it.next().ok_or("--workdir needs a value")?.clone()),
+            "--agent" => {
+                agent = match it.next().ok_or("--agent needs a value")?.as_str() {
+                    "claude" => bot::Agent::Claude,
+                    "agy" => bot::Agent::Agy,
+                    o => return Err(format!("unknown agent `{o}` (claude | agy)")),
+                }
+            }
             s if s.starts_with('-') => return Err(format!("unknown option `{s}`")),
             s if name.is_none() => name = Some(s.to_string()),
             s => return Err(format!("unexpected argument `{s}`")),
@@ -142,7 +149,7 @@ fn create_cmd(root: &Path, args: &[String]) -> Result<(), String> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     let workdir = bot::resolve_workdir(&workdir, home.as_deref(), &cwd)?;
-    let dir = bot::create(root, &name, &workdir)?;
+    let dir = bot::create_agent(root, &name, &workdir, agent)?;
     println!("created {}", dir.display());
     let role = dir.join("ROLE.md");
     send(&Request::open(vec![FileSpec { path: role.to_string_lossy().into_owned(), line: None }], pane, false))
@@ -297,6 +304,9 @@ fn run_cmd(root: &Path, args: &[String]) -> Result<(), String> {
         (None, true) => bot::Resume::Last,
         _ => bot::Resume::New,
     };
+    for w in bot::agent_preflight(&cfg)? {
+        eprintln!("warning: {w}");
+    }
     let session = bot::pick_session_name(&cfg, &home, resume, &[]);
     let command = bot::run_command(&cfg, &home, &exe, resume, &session);
     let (_, pane) = app()?;
@@ -405,7 +415,11 @@ fn list_cmd(root: &Path) -> Result<(), String> {
         println!("no bots in {} (create one: minimal-terminal bot create)", root.display());
     }
     for (cfg, role) in bots {
-        println!("{}\t{}\t{}", cfg.name, cfg.workdir, role);
+        // The agent is appended only for non-claude bots, so existing output (and anything parsing it) is unchanged.
+        match cfg.agent {
+            bot::Agent::Claude => println!("{}\t{}\t{}", cfg.name, cfg.workdir, role),
+            a => println!("{}\t{}\t{}\t[{}]", cfg.name, cfg.workdir, role, a.name()),
+        }
     }
     Ok(())
 }
@@ -418,8 +432,8 @@ fn peers_cmd(root: &Path, args: &[String]) -> Result<(), String> {
     }
     let [name] = args else { return Err("usage: bot peers <name>".into()) };
     bot::load(root, name)?;
-    if !bot::claude_available() {
-        println!("messaging is disabled: `claude` (Claude Code) is not on PATH");
+    if !bot::messaging_available() {
+        println!("messaging is disabled: neither `claude` (Claude Code) nor `agy` (Antigravity CLI) is on PATH");
     }
     let peers = bot::load_peers(&root.join(name))?;
     if peers.is_empty() {
@@ -453,8 +467,8 @@ fn send_cmd(root: &Path, args: &[String]) -> Result<(), String> {
     } else {
         rest.join(" ")
     };
-    if !bot::claude_available() {
-        return Err("bot messaging is disabled: `claude` (Claude Code) is not installed / not on PATH".into());
+    if !bot::messaging_available() {
+        return Err("bot messaging is disabled: neither `claude` (Claude Code) nor `agy` (Antigravity CLI) is installed / on PATH".into());
     }
     if let Some(n) = bot::pane_id(&from) {
         // A pane may only name itself (no impersonating another pane).
@@ -536,7 +550,7 @@ fn reply_to_pane(root: &Path, from: &str, pane: &str, body: &str) -> Result<(), 
 }
 
 fn require_claude() -> Result<(), String> {
-    if bot::claude_available() {
+    if bot::messaging_available() {
         Ok(())
     } else {
         Err("bot messaging is disabled: `claude` (Claude Code) is not installed / not on PATH".into())

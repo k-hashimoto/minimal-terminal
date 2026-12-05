@@ -30,8 +30,49 @@ pub struct ClaudeOpts {
 pub struct BotConfig {
     pub name: String,
     pub workdir: String,
+    /// Which CLI the bot runs: `claude` (default, omitted from bot.yaml) or `agy` (Antigravity CLI, #123).
+    #[serde(default, skip_serializing_if = "Agent::is_claude")]
+    pub agent: Agent,
     #[serde(default)]
     pub claude: ClaudeOpts,
+    /// Options of an `agent: agy` bot.
+    #[serde(default, skip_serializing_if = "AgyOpts::is_default")]
+    pub agy: AgyOpts,
+}
+
+/// The CLI a bot runs in its pane.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Agent {
+    #[default]
+    Claude,
+    Agy,
+}
+
+impl Agent {
+    fn is_claude(&self) -> bool {
+        *self == Agent::Claude
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Agent::Claude => "claude",
+            Agent::Agy => "agy",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgyOpts {
+    /// Start agy with its own `--sandbox` (minimal-terminal's bot sandbox only wraps claude's Bash tool; see docs).
+    #[serde(default)]
+    pub sandbox: bool,
+}
+
+impl AgyOpts {
+    fn is_default(&self) -> bool {
+        *self == AgyOpts::default()
+    }
 }
 
 /// `$MINIMAL_TERMINAL_BOTS_DIR`, else `<home>/.minimal-terminal/bots`.
@@ -146,14 +187,23 @@ pub fn create(root: &Path, name: &str, workdir: &Path) -> Result<PathBuf, String
     create_with(root, name, workdir, ClaudeOpts::default())
 }
 
+/// [`create`] for a bot that runs `agent` (`bot create --agent agy`).
+pub fn create_agent(root: &Path, name: &str, workdir: &Path, agent: Agent) -> Result<PathBuf, String> {
+    create_with_agent(root, name, workdir, ClaudeOpts::default(), agent)
+}
+
 /// [`create`] with the `claude:` section of bot.yaml given (shared with `team create`).
 pub fn create_with(root: &Path, name: &str, workdir: &Path, claude: ClaudeOpts) -> Result<PathBuf, String> {
+    create_with_agent(root, name, workdir, claude, Agent::Claude)
+}
+
+fn create_with_agent(root: &Path, name: &str, workdir: &Path, claude: ClaudeOpts, agent: Agent) -> Result<PathBuf, String> {
     validate_name(name)?;
     let home = root.join(name);
     if home.exists() {
         return Err(format!("bot `{name}` already exists: {}", home.display()));
     }
-    let cfg = BotConfig { name: name.into(), workdir: workdir.to_string_lossy().into_owned(), claude };
+    let cfg = BotConfig { name: name.into(), workdir: workdir.to_string_lossy().into_owned(), claude, agent, agy: AgyOpts::default() };
     let yaml = serde_yaml_ng::to_string(&cfg).map_err(|e| e.to_string())?;
     let io = |e: std::io::Error| format!("cannot write {}: {e}", home.display());
     std::fs::create_dir_all(home.join("memory/journal")).map_err(io)?;
@@ -294,7 +344,7 @@ fn copy_bot_in(root: &Path, src: &str, new_name: &str, opts: &CopyOpts, workdirs
         let _ = std::fs::remove_dir_all(&tmp);
         let io = |e: std::io::Error| format!("cannot write {}: {e}", tmp.display());
         std::fs::create_dir_all(tmp.join("memory/journal")).map_err(io)?;
-        let new_cfg = BotConfig { name: new_name.into(), workdir: workdir.to_string_lossy().into_owned(), claude: cfg.claude.clone() };
+        let new_cfg = BotConfig { name: new_name.into(), workdir: workdir.to_string_lossy().into_owned(), claude: cfg.claude.clone(), agent: cfg.agent, agy: cfg.agy.clone() };
         std::fs::write(tmp.join("bot.yaml"), serde_yaml_ng::to_string(&new_cfg).map_err(|e| e.to_string())?).map_err(io)?;
         std::fs::write(tmp.join("CLAUDE.md"), "@AGENTS.md\n").map_err(io)?;
         std::fs::write(tmp.join("AGENTS.md"), AGENTS_MD.replace("{name}", new_name)).map_err(io)?;
@@ -912,7 +962,7 @@ pub fn context_for(home: &Path, part: &str, session: Option<&str>) -> String {
         return journal_context(home, session);
     }
     if part == UNREAD_PART {
-        return if claude_available() { unread_section(home) } else { String::new() };
+        return if messaging_available() { unread_section(home) } else { String::new() };
     }
     let Some((file, n)) = part.rsplit_once(':') else { return String::new() };
     let (Some((_, slots)), Ok(n)) = (CONTEXT_SLOTS.iter().find(|(f, _)| *f == file), n.parse::<usize>()) else { return String::new() };
@@ -1151,6 +1201,63 @@ pub fn claude_on_path(path: Option<&std::ffi::OsStr>) -> bool {
 
 pub fn claude_available() -> bool {
     claude_on_path(std::env::var_os("PATH").as_deref())
+}
+
+fn is_exec(p: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+/// Is an `agy` (Antigravity CLI) executable on `path`, or in `<home>/.local/bin` (where its installer puts it and a
+/// GUI app's PATH often lacks)?
+pub fn agy_on_path(path: Option<&std::ffi::OsStr>, home: Option<&Path>) -> bool {
+    path.is_some_and(|p| std::env::split_paths(p).any(|d| is_exec(&d.join("agy")))) || home.is_some_and(|h| is_exec(&h.join(".local/bin/agy")))
+}
+
+/// What the pane's shell should run: plain `agy` when it is on PATH, else the absolute `~/.local/bin/agy` (quoted)
+/// that `agy_available` found, so a GUI app / shell whose PATH lacks `~/.local/bin` still starts it.
+fn agy_program(path: Option<&std::ffi::OsStr>, home: Option<&Path>) -> String {
+    let on_path = path.is_some_and(|p| std::env::split_paths(p).any(|d| is_exec(&d.join("agy"))));
+    match home.map(|h| h.join(".local/bin/agy")).filter(|p| !on_path && is_exec(p)) {
+        Some(p) => shell_quote(&p.to_string_lossy()),
+        None => "agy".to_string(),
+    }
+}
+
+pub fn agy_available() -> bool {
+    agy_on_path(std::env::var_os("PATH").as_deref(), std::env::var_os("HOME").map(PathBuf::from).as_deref())
+}
+
+/// Bot messaging needs one of the supported CLIs.
+pub fn messaging_available() -> bool {
+    claude_available() || agy_available()
+}
+
+/// Before starting a bot: its CLI must be installed (a clear error otherwise). `Ok` carries warnings to show
+/// (an unsupported `permission_mode` for agy).
+pub fn agent_preflight(cfg: &BotConfig) -> Result<Vec<String>, String> {
+    if cfg.agent == Agent::Agy {
+        if !agy_available() {
+            return Err(format!("bot `{}` has `agent: agy` but `agy` (Antigravity CLI) is not installed / not on PATH (install it, or remove `agent:` from bot.yaml to use claude)", cfg.name));
+        }
+        if let Some(m) = &cfg.claude.permission_mode {
+            // `default` is claude's "ask as usual" = agy's own default: nothing to map, nothing to warn about.
+            if agy_mode(m).is_none() && m != "default" {
+                return Ok(vec![format!("bot `{}`: claude.permission_mode `{m}` has no agy equivalent (accept-edits / auto / plan); agy starts with its default mode", cfg.name)]);
+            }
+        }
+    }
+    Ok(Vec::new())
+}
+
+/// claude's `permission_mode` -> agy's `--mode` (None = no equivalent).
+pub fn agy_mode(m: &str) -> Option<&'static str> {
+    match m {
+        "acceptEdits" | "accept-edits" => Some("accept-edits"),
+        "auto" => Some("auto"),
+        "plan" => Some("plan"),
+        _ => None,
+    }
 }
 
 /// Set in the environment of a bot's `claude` run to its session name (`mt-bot-<bot>-NN`).
@@ -1579,10 +1686,55 @@ fn full_intro(cfg: &BotConfig, home: &Path, exe: &Path, session: &str, rules: bo
     text
 }
 
+/// What an agy bot reads first (agy has no SessionStart hook: the context claude gets injected, it reads itself).
+fn agy_addendum(home: &Path) -> String {
+    let h = home.display();
+    format!(
+        " 【agy 向け】SessionStart フックが無いので、最初に自分で次を読むこと: {h}/AGENTS.md・{h}/ROLE.md・{h}/MEMORY.md、{h}/memory/journal/ の直近のファイル (前のセッションの作業の記録。`[開始]`/`[途中]` のまま終わった作業は持ち主に確認せずに引き継がない)、{h}/inbox/pending/ の未読メッセージ (読んだら対応し、`inbox/delivered/` へ移す)。"
+    )
+}
+
+/// The command line of an `agent: agy` bot: `agy -i "<first prompt>"` (the intro, with the recording rules and the
+/// messaging how-to, is a file under `<home>/.run/` that the prompt points at: the line is limited to 1 KB).
+/// Resuming uses `--continue` / `--conversation <id>` without a first prompt. `--mode` comes from
+/// `claude.permission_mode`, `--sandbox` from `agy.sandbox`; claude-only options (hooks, model, extra args) do not apply.
+fn agy_command(cfg: &BotConfig, home: &Path, exe: &Path, resume: Resume, session_name: &str, program: &str) -> String {
+    let mut text = full_intro(cfg, home, exe, session_name, true);
+    text.push_str(&agy_addendum(home));
+    let dir = home.join(".run");
+    let intro_file = dir.join(format!("{session_name}.intro.md"));
+    let files_ok = std::fs::create_dir_all(&dir).is_ok() && std::fs::write(&intro_file, &text).is_ok();
+    let mut parts = vec![format!("{ENV_BOT_SESSION}={}", shell_quote(session_name)), program.to_string()];
+    if let Some(m) = cfg.claude.permission_mode.as_deref().and_then(agy_mode) {
+        parts.extend(["--mode".into(), m.into()]);
+    }
+    if cfg.agy.sandbox {
+        parts.push("--sandbox".into());
+    }
+    match resume {
+        Resume::New => {
+            let prompt = if files_ok {
+                format!("`{}` を読み、その指示に従ってください (あなたは bot {}、セッション名 {session_name})。", intro_file.display(), cfg.name)
+            } else {
+                // The rules and peers paragraph would overflow the line: the short intro only.
+                format!("{}{}", intro(&cfg.name, session_name, home), agy_addendum(home))
+            };
+            parts.extend(["-i".into(), shell_quote(&prompt)]);
+        }
+        Resume::Last => parts.push("--continue".into()),
+        Resume::Id(id) => parts.extend(["--conversation".into(), shell_quote(id)]),
+    }
+    parts.join(" ")
+}
+
 /// Command line typed into the new pane's shell (cwd = workdir). `exe` is this binary (hook runner).
 /// Every run is named `session_name` (`--name`, `mt-bot-<name>-NN`), which is how the bot's sessions are told apart
 /// from other sessions in the same workdir (bot_sessions).
 pub fn run_command(cfg: &BotConfig, home: &Path, exe: &Path, resume: Resume, session_name: &str) -> String {
+    if cfg.agent == Agent::Agy {
+        let prog = agy_program(std::env::var_os("PATH").as_deref(), std::env::var_os("HOME").map(PathBuf::from).as_deref());
+        return agy_command(cfg, home, exe, resume, session_name, &prog);
+    }
     // The line goes through the pty's canonical-mode line buffer (MAX_CANON, 1024 bytes on macOS); anything beyond
     // is dropped, which left the shell at a `quote>` prompt. So the long texts live in files under `<home>/.run/`
     // and the line only references them. If the files cannot be written, fall back to inline arguments.
@@ -2131,7 +2283,7 @@ mod tests {
     fn hook_settings_and_context() {
         let exe = Path::new("/app/Mini Terminal/it's");
         let home = Path::new("/h/my bot");
-        let v: serde_json::Value = serde_json::from_str(&settings_json(exe, home, "mt-bot-b-01", &BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default() })).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&settings_json(exe, home, "mt-bot-b-01", &BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default(), agent: Agent::Claude, agy: AgyOpts::default() })).unwrap();
         let e = &v["hooks"]["SessionStart"][0];
         assert_eq!(e["matcher"], "startup|resume|clear|compact");
         assert_eq!(v["statusLine"]["command"], "'/app/Mini Terminal/it'\\''s' usage tee");
@@ -2139,8 +2291,8 @@ mod tests {
         assert_eq!(e["hooks"][0]["command"], r"'/app/Mini Terminal/it'\''s' bot context --home '/h/my bot' --session 'mt-bot-b-01' --part AGENTS.md:1");
         assert_eq!(e["hooks"].as_array().unwrap().len(), context_parts().len());
         // the whole --settings argument survives one level of shell quoting
-        assert!(run_command(&BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default() }, home, exe, Resume::New, "mt-bot-b-01")
-            .contains(&shell_quote(&settings_json(exe, home, "mt-bot-b-01", &BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default() }))));
+        assert!(run_command(&BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default(), agent: Agent::Claude, agy: AgyOpts::default() }, home, exe, Resume::New, "mt-bot-b-01")
+            .contains(&shell_quote(&settings_json(exe, home, "mt-bot-b-01", &BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default(), agent: Agent::Claude, agy: AgyOpts::default() }))));
 
         let d = tmp("ctx");
         assert_eq!(context(&d), "");
@@ -2261,7 +2413,7 @@ mod tests {
 
     #[test]
     fn run_command_line() {
-        let mut cfg = BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default() };
+        let mut cfg = BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default(), agent: Agent::Claude, agy: AgyOpts::default() };
         let home = Path::new("/h/b");
         let exe = Path::new("/app/Mini Terminal/minimal-terminal");
         let c = run_command(&cfg, home, exe, Resume::New, "mt-bot-b-01");
@@ -2283,7 +2435,7 @@ mod tests {
         let home = root.join("b");
         std::fs::create_dir_all(&home).unwrap();
         let exe = Path::new("/app/mt");
-        let cfg = BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default() };
+        let cfg = BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default(), agent: Agent::Claude, agy: AgyOpts::default() };
         let c = run_command(&cfg, &home, exe, Resume::New, "mt-bot-b-07");
         assert!(!c.contains("持ち主"), "rules stay out of the command line");
         let t = std::fs::read_to_string(home.join(".run/mt-bot-b-07.intro.md")).unwrap();
@@ -2305,7 +2457,7 @@ mod tests {
     #[test]
     fn inline_fallback_drops_rules_and_keeps_session_name() {
         // /h/b cannot be created, so the intro goes inline.
-        let cfg = BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default() };
+        let cfg = BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default(), agent: Agent::Claude, agy: AgyOpts::default() };
         let c = run_command(&cfg, Path::new("/nonexistent-root/b"), Path::new("/app/mt"), Resume::New, "mt-bot-b-01");
         assert!(c.contains("--append-system-prompt '") && c.contains("このセッションの名前は mt-bot-b-01"));
         assert!(!c.contains("記録のルール"));
@@ -2356,7 +2508,7 @@ mod tests {
         let peers: Vec<String> =
             (0..30).map(|i| format!("  - bot: peer{i}\n    alias: [呼び名{i}]\n    description: 長めの説明文{i}\n")).collect();
         std::fs::write(home.join("peers.yaml"), format!("peers:\n{}", peers.concat())).unwrap();
-        let cfg = BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default() };
+        let cfg = BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default(), agent: Agent::Claude, agy: AgyOpts::default() };
         let c = run_command(&cfg, &home, exe, Resume::Id("abc-1"), "mt-bot-b-01");
         assert!(c.len() < 1024, "command line is {} bytes", c.len());
         assert!(c.contains("--append-system-prompt-file '") && !c.contains("SessionStart"));
@@ -2370,7 +2522,7 @@ mod tests {
         let root = tmp("concurrent");
         let home = root.join("b");
         std::fs::create_dir_all(&home).unwrap();
-        let cfg = BotConfig { name: "b".into(), workdir: root.join("no-such-workdir").to_string_lossy().into_owned(), claude: ClaudeOpts::default() };
+        let cfg = BotConfig { name: "b".into(), workdir: root.join("no-such-workdir").to_string_lossy().into_owned(), claude: ClaudeOpts::default(), agent: Agent::Claude, agy: AgyOpts::default() };
         let names: Vec<String> = std::thread::scope(|sc| {
             let hs: Vec<_> = (0..16).map(|_| sc.spawn(|| pick_session_name(&cfg, &home, Resume::New, &[]))).collect();
             hs.into_iter().map(|h| h.join().unwrap()).collect()
@@ -2463,7 +2615,7 @@ mod tests {
     fn activity_hooks_in_settings() {
         let exe = Path::new("/app/it's/minimal-terminal");
         let home = Path::new("/h/my bot");
-        let v: serde_json::Value = serde_json::from_str(&settings_json(exe, home, "mt-bot-b-01", &BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default() })).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&settings_json(exe, home, "mt-bot-b-01", &BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default(), agent: Agent::Claude, agy: AgyOpts::default() })).unwrap();
         let cmd = |ev: &str| v["hooks"][ev][0]["hooks"][0]["command"].as_str().unwrap().to_string();
         let base = r"'/app/it'\''s/minimal-terminal' bot state --home '/h/my bot' --session 'mt-bot-b-01'";
         assert_eq!(cmd("UserPromptSubmit"), format!("{base} working"));
@@ -2698,7 +2850,7 @@ mod tests {
         // Whatever the PATH of the app (claude installed or not), the paragraph and the real binary path are in,
         // in the file form and in the short inline fallback.
         let d = tmp("intro-send");
-        let cfg = BotConfig { name: "me".into(), workdir: d.to_string_lossy().into_owned(), claude: ClaudeOpts::default() };
+        let cfg = BotConfig { name: "me".into(), workdir: d.to_string_lossy().into_owned(), claude: ClaudeOpts::default(), agent: Agent::Claude, agy: AgyOpts::default() };
         let exe = Path::new("/Applications/x y/MinimalTerminal");
         for rules in [true, false] {
             let t = full_intro(&cfg, &d, exe, "mt-bot-me-01", rules);
@@ -2729,6 +2881,110 @@ mod tests {
         assert_eq!(live_tracked(&mut t, |_| false), None);
         assert_eq!(t, None);
         assert_eq!(live_tracked(&mut t, |_| true), None);
+    }
+
+    #[test]
+    fn agent_defaults_to_claude_and_is_omitted_from_yaml() {
+        let cfg: BotConfig = serde_yaml_ng::from_str("name: b\nworkdir: /w\n").unwrap();
+        assert_eq!((cfg.agent, cfg.agy.sandbox), (Agent::Claude, false));
+        let y = serde_yaml_ng::to_string(&cfg).unwrap();
+        assert!(!y.contains("agent") && !y.contains("agy"), "{y}");
+        let cfg: BotConfig = serde_yaml_ng::from_str("name: b\nworkdir: /w\nagent: agy\nagy:\n  sandbox: true\n").unwrap();
+        assert_eq!((cfg.agent, cfg.agy.sandbox), (Agent::Agy, true));
+        assert!(serde_yaml_ng::from_str::<BotConfig>("name: b\nworkdir: /w\nagent: gemini\n").is_err());
+        assert!(serde_yaml_ng::from_str::<BotConfig>("name: b\nworkdir: /w\nagy:\n  typo: 1\n").is_err());
+    }
+
+    #[test]
+    fn agy_command_line() {
+        let root = tmp("agy-cmd");
+        let home = root.join("b");
+        std::fs::create_dir_all(&home).unwrap();
+        let exe = Path::new("/app/mt");
+        let mut cfg = BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default(), agent: Agent::Agy, agy: AgyOpts::default() };
+        let c = agy_command(&cfg, &home, exe, Resume::New, "mt-bot-b-01", "agy");
+        assert!(c.starts_with("MINIMAL_TERMINAL_BOT_SESSION='mt-bot-b-01' agy -i '"), "{c}");
+        assert!(!c.contains(" claude ") && !c.contains("--sandbox") && !c.contains("--mode") && !c.contains("--settings"), "{c}");
+        assert!(c.len() < 900, "the pty line must stay short: {}", c.len());
+        let t = std::fs::read_to_string(home.join(".run/mt-bot-b-01.intro.md")).unwrap();
+        assert!(c.contains(&home.join(".run/mt-bot-b-01.intro.md").display().to_string()));
+        assert!(t.contains("このセッションの名前は mt-bot-b-01") && t.contains("学んだこと") && t.contains("bot send --from b"), "{t}");
+        assert!(t.contains("SessionStart フックが無い") && t.contains("inbox/pending/"), "{t}");
+        // options: permission_mode -> --mode, sandbox -> --sandbox
+        cfg.claude.permission_mode = Some("acceptEdits".into());
+        cfg.agy.sandbox = true;
+        let c = agy_command(&cfg, &home, exe, Resume::New, "mt-bot-b-01", "agy");
+        assert!(c.contains(" agy --mode accept-edits --sandbox -i '"), "{c}");
+        // resume: no first prompt
+        let c = agy_command(&cfg, &home, exe, Resume::Last, "mt-bot-b-01", "agy");
+        assert!(c.ends_with("agy --mode accept-edits --sandbox --continue"), "{c}");
+        let c = agy_command(&cfg, &home, exe, Resume::Id("abc-123"), "mt-bot-b-01", "agy");
+        assert!(c.ends_with("--conversation 'abc-123'"), "{c}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn claude_bot_command_is_unchanged_by_agent_support() {
+        let root = tmp("claude-cmd");
+        let home = root.join("b");
+        std::fs::create_dir_all(&home).unwrap();
+        let cfg = BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default(), agent: Agent::Claude, agy: AgyOpts { sandbox: true } };
+        let c = run_command(&cfg, &home, Path::new("/app/mt"), Resume::New, "mt-bot-b-01");
+        assert!(c.starts_with("MINIMAL_TERMINAL_BOT_SESSION='mt-bot-b-01' claude --name 'mt-bot-b-01' --append-system-prompt-file"), "{c}");
+        assert!(!c.contains("agy") && !c.contains("--sandbox"), "{c}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn agy_command_survives_shell_parsing_with_odd_paths() {
+        // home with a space and an apostrophe: run the line through sh with `agy` defined as a function that
+        // prints its arguments, and check the arguments arrive intact.
+        let root = tmp("agy-quote");
+        let home = root.join("my bot's home");
+        std::fs::create_dir_all(&home).unwrap();
+        let cfg = BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default(), agent: Agent::Agy, agy: AgyOpts { sandbox: true } };
+        let line = agy_command(&cfg, &home, Path::new("/app/mt"), Resume::Id("abc-1"), "mt-bot-b-01", "agy");
+        let script = format!("agy() {{ for a in \"$@\"; do printf '[%s]' \"$a\"; done; }}; {line}");
+        let out = std::process::Command::new("sh").arg("-c").arg(&script).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "[--sandbox][--conversation][abc-1]");
+        let line = agy_command(&cfg, &home, Path::new("/app/mt"), Resume::New, "mt-bot-b-01", "agy");
+        let script = format!("agy() {{ for a in \"$@\"; do printf '[%s]' \"$a\"; done; }}; {line}");
+        let out = String::from_utf8_lossy(&std::process::Command::new("sh").arg("-c").arg(&script).output().unwrap().stdout).into_owned();
+        assert!(out.starts_with("[--sandbox][-i][`") && out.contains("my bot's home/.run/mt-bot-b-01.intro.md` を読み"), "{out}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn agy_program_prefers_path_then_local_bin() {
+        let d = tmp("agy-prog");
+        let bin = d.join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("agy"), "#!/bin/sh\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(bin.join("agy"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(agy_program(Some(bin.as_os_str()), Some(&d)), "agy");
+        assert_eq!(agy_program(None, Some(&d)), shell_quote(&bin.join("agy").to_string_lossy()));
+        assert_eq!(agy_program(None, None), "agy");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn agy_mode_mapping_and_detection() {
+        assert_eq!(agy_mode("acceptEdits"), Some("accept-edits"));
+        assert_eq!(agy_mode("plan"), Some("plan"));
+        assert_eq!(agy_mode("auto"), Some("auto"));
+        assert_eq!(agy_mode("bypassPermissions"), None);
+        let d = tmp("agy-path");
+        assert!(!agy_on_path(Some(d.as_os_str()), Some(&d)));
+        let bin = d.join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("agy"), "#!/bin/sh\n").unwrap();
+        assert!(!agy_on_path(None, Some(&d)), "not executable yet");
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(bin.join("agy"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(agy_on_path(None, Some(&d)));
+        assert!(agy_on_path(Some(bin.as_os_str()), None));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

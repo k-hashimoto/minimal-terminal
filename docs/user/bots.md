@@ -8,7 +8,7 @@ bot は「役割 (ROLE.md) と記憶 (MEMORY.md) を持たせた Claude Code セ
 
 | ファイル | 内容 |
 |---|---|
-| `bot.yaml` | `name`、`workdir` (絶対パス)、任意で `claude:` (`model` / `permission_mode` / `extra_args` / `extra_write_paths`) |
+| `bot.yaml` | `name`、`workdir` (絶対パス)、任意で `agent:` (`claude` (既定) / `agy`)、`claude:` (`model` / `permission_mode` / `extra_args` / `extra_write_paths`)、`agy:` (`sandbox`) |
 | `ROLE.md` | 役割。自分で書く (作成後にエディタで開く) |
 | `MEMORY.md` | 長期記憶。「持ち主の指示」(bot は勝手に変えない) と「学んだこと」(bot が書く) |
 | `AGENTS.md` | 環境の説明。作成時に生成 |
@@ -23,7 +23,7 @@ bot は「役割 (ROLE.md) と記憶 (MEMORY.md) を持たせた Claude Code セ
 
 | コマンド | 内容 |
 |---|---|
-| `bot create [NAME] [--workdir DIR]` | bot を作る (足りない項目は対話で聞く)。作成後に `ROLE.md` をエディタペインで開く |
+| `bot create [NAME] [--workdir DIR] [--agent claude\|agy]` | bot を作る (足りない項目は対話で聞く)。作成後に `ROLE.md` をエディタペインで開く |
 | `bot run <name> [--continue \| --resume ID]` | workdir で新しいペインを開き、bot の文脈つきで `claude` を起動する。`--resume ID` は `sessions` に出る過去セッションを再開 |
 | `bot list` | bot と workdir、`ROLE.md` の 1 行目 |
 | `bot sessions <name>` | その bot の過去の Claude セッション (id・経過時間・要約)。新しい順 |
@@ -33,6 +33,24 @@ bot は「役割 (ROLE.md) と記憶 (MEMORY.md) を持たせた Claude Code セ
 | `bot send --from NAME <to> <message...>` | `NAME` の `peers.yaml` にある相手の開いているセッションへメッセージを送る (`-` で標準入力) |
 | `bot peers add FROM TO [--alias A]... [--description D]` / `peers remove FROM TO` / `peers <name>` | 送信先の登録・削除・一覧 |
 | `bot migrate` | 旧 `/tmp/minimal-terminal/bots/` 配下の workdir を `~/.minimal-terminal/workdirs/` へ移す |
+
+### Antigravity CLI (`agy`) で動かす
+
+`bot.yaml` に `agent: agy` を書く (または `bot create --agent agy`) と、その bot は `claude` の代わりに `agy` で起動します (`agy` が PATH か `~/.local/bin` に必要)。省略時は今までどおり claude です。
+
+```yaml
+name: reviewer
+workdir: /Users/me/.minimal-terminal/workdirs/xxxx
+agent: agy
+claude:
+  permission_mode: acceptEdits   # agy の --mode accept-edits になる (auto / plan も可)
+agy:
+  sandbox: false                 # true で agy 自身の --sandbox を付ける
+```
+
+- agy は役割・記憶・直近の journal・未読メッセージを自分で読みます (起動時の最初の指示でファイルを読ませます)。他の bot とのメッセージのやりとりは claude の bot と同じです。
+- 作業状況の表示・使用量・承認待ち検出・スキル配布・セッション一覧は agy の bot では使えません (表示が出ないだけです)。
+- bot のサンドボックス (下の節) は claude 用で、agy には掛かりません。制限したいときは `agy.sandbox: true` を使います。ただし `--sandbox` 付きで `bot send` が通るかは未確認です。
 
 ### 通常のペインの Claude Code から bot に送る
 
