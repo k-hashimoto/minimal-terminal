@@ -1214,6 +1214,16 @@ pub fn agy_on_path(path: Option<&std::ffi::OsStr>, home: Option<&Path>) -> bool 
     path.is_some_and(|p| std::env::split_paths(p).any(|d| is_exec(&d.join("agy")))) || home.is_some_and(|h| is_exec(&h.join(".local/bin/agy")))
 }
 
+/// What the pane's shell should run: plain `agy` when it is on PATH, else the absolute `~/.local/bin/agy` (quoted)
+/// that `agy_available` found, so a GUI app / shell whose PATH lacks `~/.local/bin` still starts it.
+fn agy_program(path: Option<&std::ffi::OsStr>, home: Option<&Path>) -> String {
+    let on_path = path.is_some_and(|p| std::env::split_paths(p).any(|d| is_exec(&d.join("agy"))));
+    match home.map(|h| h.join(".local/bin/agy")).filter(|p| !on_path && is_exec(p)) {
+        Some(p) => shell_quote(&p.to_string_lossy()),
+        None => "agy".to_string(),
+    }
+}
+
 pub fn agy_available() -> bool {
     agy_on_path(std::env::var_os("PATH").as_deref(), std::env::var_os("HOME").map(PathBuf::from).as_deref())
 }
@@ -1231,7 +1241,8 @@ pub fn agent_preflight(cfg: &BotConfig) -> Result<Vec<String>, String> {
             return Err(format!("bot `{}` has `agent: agy` but `agy` (Antigravity CLI) is not installed / not on PATH (install it, or remove `agent:` from bot.yaml to use claude)", cfg.name));
         }
         if let Some(m) = &cfg.claude.permission_mode {
-            if agy_mode(m).is_none() {
+            // `default` is claude's "ask as usual" = agy's own default: nothing to map, nothing to warn about.
+            if agy_mode(m).is_none() && m != "default" {
                 return Ok(vec![format!("bot `{}`: claude.permission_mode `{m}` has no agy equivalent (accept-edits / auto / plan); agy starts with its default mode", cfg.name)]);
             }
         }
@@ -1687,13 +1698,13 @@ fn agy_addendum(home: &Path) -> String {
 /// messaging how-to, is a file under `<home>/.run/` that the prompt points at: the line is limited to 1 KB).
 /// Resuming uses `--continue` / `--conversation <id>` without a first prompt. `--mode` comes from
 /// `claude.permission_mode`, `--sandbox` from `agy.sandbox`; claude-only options (hooks, model, extra args) do not apply.
-fn agy_command(cfg: &BotConfig, home: &Path, exe: &Path, resume: Resume, session_name: &str) -> String {
+fn agy_command(cfg: &BotConfig, home: &Path, exe: &Path, resume: Resume, session_name: &str, program: &str) -> String {
     let mut text = full_intro(cfg, home, exe, session_name, true);
     text.push_str(&agy_addendum(home));
     let dir = home.join(".run");
     let intro_file = dir.join(format!("{session_name}.intro.md"));
     let files_ok = std::fs::create_dir_all(&dir).is_ok() && std::fs::write(&intro_file, &text).is_ok();
-    let mut parts = vec![format!("{ENV_BOT_SESSION}={}", shell_quote(session_name)), "agy".to_string()];
+    let mut parts = vec![format!("{ENV_BOT_SESSION}={}", shell_quote(session_name)), program.to_string()];
     if let Some(m) = cfg.claude.permission_mode.as_deref().and_then(agy_mode) {
         parts.extend(["--mode".into(), m.into()]);
     }
@@ -1703,7 +1714,7 @@ fn agy_command(cfg: &BotConfig, home: &Path, exe: &Path, resume: Resume, session
     match resume {
         Resume::New => {
             let prompt = if files_ok {
-                format!("{} を読み、その指示に従ってください (あなたは bot {}、セッション名 {session_name})。", intro_file.display(), cfg.name)
+                format!("`{}` を読み、その指示に従ってください (あなたは bot {}、セッション名 {session_name})。", intro_file.display(), cfg.name)
             } else {
                 // The rules and peers paragraph would overflow the line: the short intro only.
                 format!("{}{}", intro(&cfg.name, session_name, home), agy_addendum(home))
@@ -1721,7 +1732,8 @@ fn agy_command(cfg: &BotConfig, home: &Path, exe: &Path, resume: Resume, session
 /// from other sessions in the same workdir (bot_sessions).
 pub fn run_command(cfg: &BotConfig, home: &Path, exe: &Path, resume: Resume, session_name: &str) -> String {
     if cfg.agent == Agent::Agy {
-        return agy_command(cfg, home, exe, resume, session_name);
+        let prog = agy_program(std::env::var_os("PATH").as_deref(), std::env::var_os("HOME").map(PathBuf::from).as_deref());
+        return agy_command(cfg, home, exe, resume, session_name, &prog);
     }
     // The line goes through the pty's canonical-mode line buffer (MAX_CANON, 1024 bytes on macOS); anything beyond
     // is dropped, which left the shell at a `quote>` prompt. So the long texts live in files under `<home>/.run/`
@@ -2890,7 +2902,7 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         let exe = Path::new("/app/mt");
         let mut cfg = BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default(), agent: Agent::Agy, agy: AgyOpts::default() };
-        let c = run_command(&cfg, &home, exe, Resume::New, "mt-bot-b-01");
+        let c = agy_command(&cfg, &home, exe, Resume::New, "mt-bot-b-01", "agy");
         assert!(c.starts_with("MINIMAL_TERMINAL_BOT_SESSION='mt-bot-b-01' agy -i '"), "{c}");
         assert!(!c.contains(" claude ") && !c.contains("--sandbox") && !c.contains("--mode") && !c.contains("--settings"), "{c}");
         assert!(c.len() < 900, "the pty line must stay short: {}", c.len());
@@ -2901,12 +2913,12 @@ mod tests {
         // options: permission_mode -> --mode, sandbox -> --sandbox
         cfg.claude.permission_mode = Some("acceptEdits".into());
         cfg.agy.sandbox = true;
-        let c = run_command(&cfg, &home, exe, Resume::New, "mt-bot-b-01");
+        let c = agy_command(&cfg, &home, exe, Resume::New, "mt-bot-b-01", "agy");
         assert!(c.contains(" agy --mode accept-edits --sandbox -i '"), "{c}");
         // resume: no first prompt
-        let c = run_command(&cfg, &home, exe, Resume::Last, "mt-bot-b-01");
+        let c = agy_command(&cfg, &home, exe, Resume::Last, "mt-bot-b-01", "agy");
         assert!(c.ends_with("agy --mode accept-edits --sandbox --continue"), "{c}");
-        let c = run_command(&cfg, &home, exe, Resume::Id("abc-123"), "mt-bot-b-01");
+        let c = agy_command(&cfg, &home, exe, Resume::Id("abc-123"), "mt-bot-b-01", "agy");
         assert!(c.ends_with("--conversation 'abc-123'"), "{c}");
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -2921,6 +2933,39 @@ mod tests {
         assert!(c.starts_with("MINIMAL_TERMINAL_BOT_SESSION='mt-bot-b-01' claude --name 'mt-bot-b-01' --append-system-prompt-file"), "{c}");
         assert!(!c.contains("agy") && !c.contains("--sandbox"), "{c}");
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn agy_command_survives_shell_parsing_with_odd_paths() {
+        // home with a space and an apostrophe: run the line through sh with `agy` defined as a function that
+        // prints its arguments, and check the arguments arrive intact.
+        let root = tmp("agy-quote");
+        let home = root.join("my bot's home");
+        std::fs::create_dir_all(&home).unwrap();
+        let cfg = BotConfig { name: "b".into(), workdir: "/w".into(), claude: ClaudeOpts::default(), agent: Agent::Agy, agy: AgyOpts { sandbox: true } };
+        let line = agy_command(&cfg, &home, Path::new("/app/mt"), Resume::Id("abc-1"), "mt-bot-b-01", "agy");
+        let script = format!("agy() {{ for a in \"$@\"; do printf '[%s]' \"$a\"; done; }}; {line}");
+        let out = std::process::Command::new("sh").arg("-c").arg(&script).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "[--sandbox][--conversation][abc-1]");
+        let line = agy_command(&cfg, &home, Path::new("/app/mt"), Resume::New, "mt-bot-b-01", "agy");
+        let script = format!("agy() {{ for a in \"$@\"; do printf '[%s]' \"$a\"; done; }}; {line}");
+        let out = String::from_utf8_lossy(&std::process::Command::new("sh").arg("-c").arg(&script).output().unwrap().stdout).into_owned();
+        assert!(out.starts_with("[--sandbox][-i][`") && out.contains("my bot's home/.run/mt-bot-b-01.intro.md` を読み"), "{out}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn agy_program_prefers_path_then_local_bin() {
+        let d = tmp("agy-prog");
+        let bin = d.join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("agy"), "#!/bin/sh\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(bin.join("agy"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(agy_program(Some(bin.as_os_str()), Some(&d)), "agy");
+        assert_eq!(agy_program(None, Some(&d)), shell_quote(&bin.join("agy").to_string_lossy()));
+        assert_eq!(agy_program(None, None), "agy");
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
