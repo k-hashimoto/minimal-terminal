@@ -964,19 +964,6 @@ pub fn live_tracked<T: Copy>(tracked: &mut Option<T>, alive: impl Fn(T) -> bool)
     None
 }
 
-/// Is a `claude` executable on `path` (a `PATH`-style value)? Messaging is Claude Code only and is off without it.
-pub fn claude_on_path(path: Option<&std::ffi::OsStr>) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    let Some(path) = path else { return false };
-    std::env::split_paths(path).any(|d| {
-        std::fs::metadata(d.join("claude")).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    })
-}
-
-pub fn claude_available() -> bool {
-    claude_on_path(std::env::var_os("PATH").as_deref())
-}
-
 fn is_exec(p: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
@@ -1000,11 +987,6 @@ fn agy_program(path: Option<&std::ffi::OsStr>, home: Option<&Path>) -> String {
 
 pub fn agy_available() -> bool {
     agy_on_path(std::env::var_os("PATH").as_deref(), std::env::var_os("HOME").map(PathBuf::from).as_deref())
-}
-
-/// Bot messaging needs one of the supported CLIs.
-pub fn messaging_available() -> bool {
-    claude_available() || agy_available()
 }
 
 /// Before starting a bot: its CLI must be installed (a clear error otherwise). `Ok` carries warnings to show
@@ -1935,18 +1917,6 @@ mod tests {
         std::fs::write(d.join("AGENTS.md"), "\n").unwrap();
         assert!(!context(&d).contains("AGENTS.md"));
         assert!(c.contains("Reviewer") && c.contains("- 2026-01-01 fact"));
-    }
-
-    #[test]
-    fn claude_is_found_only_as_an_executable_on_path() {
-        use std::os::unix::fs::PermissionsExt;
-        let d = tmp("path");
-        assert!(!claude_on_path(None));
-        assert!(!claude_on_path(Some(d.as_os_str())));
-        std::fs::write(d.join("claude"), "#!/bin/sh\n").unwrap();
-        assert!(!claude_on_path(Some(d.as_os_str())), "not executable");
-        std::fs::set_permissions(d.join("claude"), std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(claude_on_path(Some(d.as_os_str())));
     }
 
     #[test]
