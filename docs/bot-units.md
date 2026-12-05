@@ -98,3 +98,8 @@ bot は自分の送信箱以外には書けない(サンドボックスの `allo
 ## 持ち主向けのコマンド一覧
 
 `bot create` / `rename` / `delete` / `doctor` / `profiles` / `system` / `settings` / `send` / `inbox` / `unread` / `guard-send` と、bot が使う `lock` / `task` / `conversation`。使い方は `minimal-terminal bot` の出力。
+
+## 起動(`bot run`)と環境変数
+
+`bot run <name>`(サイドバーのクリックも同じ)は、manifest を読み、`fs.workdir` を確かめ、セッション名 `mt-bot-<name>-NN` を払い出して、`claude --name … --append-system-prompt-file .run/<session>.intro.md --settings .run/<session>.settings.json [--model M]` を workdir の新しいペインで実行する。`--settings` は起動のたびに manifest から作り直す(`bot settings` と同じ。manifest にエラーがあれば起動せず `bot doctor` を促す)。`--continue` / `--resume ID` で再開。セッションの環境変数: `MINIMAL_TERMINAL_BOT=<名前>`(`bot send` の `--from`、`bot unread` の `--bot` の省略時の値)と `MINIMAL_TERMINAL_BOT_SESSION=<セッション名>`。名前の省略は入力の手間を省くだけで、送り手の証明ではない(できることは権限とサンドボックスが決める)。
+manifest・プロファイルを編集すると、アプリが `.run/effective-grants.yaml` を作り直し、開いているセッションのサンドボックス・権限ルール・agent が変わった bot に「権限が変わりました。再起動で反映されます」を通知する。`links` の変更と新しい bot の追加は、再起動なしで効く。

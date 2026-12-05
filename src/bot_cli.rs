@@ -27,11 +27,11 @@ commands:
                                   open a pane in the bot's workdir and start `claude` with the bot's context
                                   (--resume ID: pick up one of the sessions shown by `sessions`)
   sessions <name>                 the bot's past Claude sessions (id, age, summary), newest first
-  copy <name> <new-name> [--workdir DIR] [--with-peers] [--no-owner-notes] [--yes]
+  copy <name> <new-name> [--workdir DIR] [--no-owner-notes] [--yes]
                                   copy a bot under a new name: bot.yaml and ROLE.md (marked as a copy); AGENTS.md and MEMORY.md
                                   are made anew; inbox, .run and the journal are not carried over. A new workdir is made unless
-                                  --workdir names an existing directory (sharing one asks first; --yes skips). --with-peers
-                                  copies peers.yaml and adds the original as a peer; --no-owner-notes leaves out its 持ち主の指示
+                                  --workdir names an existing directory (sharing one asks first; --yes skips). The copy keeps
+                                  the profiles and grants but has no links; --no-owner-notes leaves out its 持ち主の指示
   cleanup <name> [--dry-run] [--older-than 30d] [--clear-learned] [--permanent] [--yes]
                                   list what piled up for a bot (its old sessions, leftovers in its workdir, memory/journal and
                                   memory/*.md older than the age, default 30d), pick what to remove and confirm: it goes to the
@@ -222,13 +222,12 @@ fn send(req: &Request) -> Result<(), String> {
 }
 
 fn copy_cmd(root: &Path, args: &[String]) -> Result<(), String> {
-    const USAGE: &str = "usage: bot copy <name> <new-name> [--workdir DIR] [--with-peers] [--no-owner-notes] [--yes]";
+    const USAGE: &str = "usage: bot copy <name> <new-name> [--workdir DIR] [--no-owner-notes] [--yes]";
     let (mut names, mut workdir, mut opts, mut yes) = (Vec::new(), None, bot::CopyOpts::default(), false);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--workdir" => workdir = Some(it.next().ok_or("--workdir needs a value")?.clone()),
-            "--with-peers" => opts.with_peers = true,
             "--no-owner-notes" => opts.no_owner_notes = true,
             "--yes" | "-y" => yes = true,
             s if s.starts_with('-') => return Err(format!("unknown option `{s}`")),
@@ -371,7 +370,7 @@ fn run_cmd(root: &Path, args: &[String]) -> Result<(), String> {
         eprintln!("warning: {w}");
     }
     let session = bot::pick_session_name(&cfg, &home, resume, &[]);
-    let command = bot::run_command(&cfg, &home, &exe, resume, &session);
+    let command = bot::run_command(&cfg, &home, &exe, resume, &session)?;
     let (_, pane) = app()?;
     send(&Request::term(cfg.workdir.clone(), command, pane))
 }
@@ -513,7 +512,8 @@ fn send_cmd(args: &[String]) -> i32 {
     }
     // Without --from the sender is the terminal pane this runs in (`pane-<n>`): the owner at work.
     let pane = std::env::var(ENV_PANE).ok().and_then(|p| p.parse::<u64>().ok());
-    let from = from.or_else(|| pane.map(|n| format!("pane-{n}")));
+    // Inside a bot session `MINIMAL_TERMINAL_BOT` names the bot (a shorthand, not a proof); otherwise the pane.
+    let from = from.or_else(|| std::env::var(bot::ENV_BOT).ok().filter(|b| !b.is_empty())).or_else(|| pane.map(|n| format!("pane-{n}")));
     let (Some(from), Some((to, rest))) = (from, pos.split_first()) else {
         eprintln!("minimal-terminal bot send: --from (a bot) and a destination are required\n{USAGE}");
         return 2;
@@ -1005,6 +1005,7 @@ fn unread_cmd(args: &[String]) -> i32 {
             }
         }
     }
+    let bot_name = bot_name.or_else(|| std::env::var(bot::ENV_BOT).ok().filter(|b| !b.is_empty()));
     let (Some(bot_name), Some(root)) = (bot_name, root.or_else(unit::default_root)) else {
         eprintln!("usage: bot unread --bot NAME [--root DIR]");
         return 2;
