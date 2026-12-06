@@ -5597,10 +5597,13 @@ impl Workspace {
         if self.prompt.is_some() {
             return self.on_prompt_key(ks, window, cx);
         }
-        if self.bot_panel.is_some() {
+        // The right panel takes keys only while it holds the focus (#183): with a pane focused, Space and the
+        // other keys belong to the pane (this handler also sees the keys bubbling up from it).
+        let panel_focused = self.focus_handle.is_focused(window);
+        if self.bot_panel.is_some() && panel_focused {
             return self.on_panel_key(ks, window, cx);
         }
-        if self.bot_edit.is_some() {
+        if self.bot_edit.is_some() && panel_focused {
             return self.on_edit_key(ks, window, cx);
         }
         if self.renaming.is_some() {
