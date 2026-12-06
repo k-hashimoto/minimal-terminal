@@ -15,6 +15,7 @@ use gpui_kit::{
 use gpui_kit::base::ElementExt as _;
 use std::{ops::Range, path::PathBuf, rc::Rc};
 
+use crate::botedit::{self, EditForm, EditState, Pending};
 use crate::botpanel::{self, ClonePhase, NbField, NewBotForm, NewBotPlan};
 use crate::config::{self, PaneBorder};
 use crate::editor::{self, EditorPane};
@@ -913,6 +914,13 @@ pub struct Workspace {
     resizing_sidebar: bool,
     /// The right panel in its creation mode (#172): the bot-creation form. Not restored after a restart.
     bot_panel: Option<NewBotForm>,
+    /// The right panel in its edit mode (#173): one bot's agent, model, profiles and links. Shares the panel with
+    /// `bot_panel` (only one of them is open).
+    bot_edit: Option<EditForm>,
+    /// Profile files and bots offered by whichever mode is open, read when the panel opens.
+    panel_catalog: botedit::Catalog,
+    /// Profiles whose allows / denies are unfolded.
+    panel_expanded: std::collections::HashSet<String>,
     /// Right panel width set by dragging its left edge.
     panel_width: f32,
     resizing_panel: bool,
@@ -1045,6 +1053,9 @@ impl Workspace {
             sidebar_width: None,
             resizing_sidebar: false,
             bot_panel: None,
+            bot_edit: None,
+            panel_catalog: Default::default(),
+            panel_expanded: Default::default(),
             panel_width: PANEL_W_DEFAULT,
             resizing_panel: false,
             focus_handle: cx.focus_handle(),
@@ -2605,20 +2616,21 @@ impl Workspace {
 
     fn run_new_bot_plan(&mut self, plan: NewBotPlan, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
         match plan {
-            NewBotPlan::Team { name } => {
+            NewBotPlan::Team { name, profiles, links } => {
+                let opts = crate::team::TeamOpts { profiles: Some(profiles), links };
                 let cfg = crate::bot::default_root()
                     .and_then(|r| crate::team::teams_root(&r).map(|t| (r, t)))
                     .ok_or_else(|| "$HOME is not set".to_string())
-                    .and_then(|(r, t)| crate::team::create_from_input(&r, &t, &name, &crate::bot::default_workdirs_root()))?;
+                    .and_then(|(r, t)| crate::team::create_from_input(&r, &t, &name, &crate::bot::default_workdirs_root(), &opts))?;
                 self.bot_panel = None;
                 self.refresh_bots();
                 self.focus_active(window, cx);
                 self.set_notice(format!("Team {} created: {} / {}", cfg.name, cfg.lead, cfg.worker), cx);
             }
-            NewBotPlan::Bot { name, agent, model, existing, clone } => {
+            NewBotPlan::Bot { name, opts, existing, clone } => {
                 let root = crate::bot::default_root().ok_or_else(|| "$HOME is not set".to_string())?;
                 let (home, workdir) =
-                    crate::bot::create_standalone(&root, &name, existing.as_deref(), &crate::bot::default_workdirs_root(), agent, model)?;
+                    crate::bot::create_standalone(&root, &name, existing.as_deref(), &crate::bot::default_workdirs_root(), &opts)?;
                 self.refresh_bots();
                 match clone {
                     Some(c) => self.start_clone(home, c.clone_opts(&workdir), window, cx),
@@ -2633,29 +2645,181 @@ impl Workspace {
         Ok(())
     }
 
-    /// Open the right panel in its creation mode (BOTS "＋"). An open panel just gets the focus back.
+    /// Open the right panel in its creation mode (BOTS "＋"). An open panel just gets the focus back. Another mode
+    /// with unsaved changes asks first.
     fn open_bot_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_rename();
         self.drop_confirm();
         self.drop_large();
         self.rename_marked = None;
-        if self.bot_panel.is_none() {
-            self.bot_panel = Some(NewBotForm::default());
+        if let Some(e) = self.bot_edit.as_mut().filter(|e| e.is_dirty()) {
+            e.pending = Some(Pending::Create);
+        } else if self.bot_panel.is_none() {
+            self.bot_edit = None;
+            self.load_panel_catalog();
+            self.bot_panel = Some(NewBotForm::with_catalog(&self.panel_catalog));
         }
         // Keystrokes (and IME) go to the workspace while the panel has the keyboard.
         window.focus(&self.focus_handle, cx);
         cx.notify();
     }
 
-    /// × / Esc. Refused while a clone runs: Esc there cancels the clone first (#161).
+    fn load_panel_catalog(&mut self) {
+        self.panel_catalog = crate::unit::default_root().map(|r| botedit::load_catalog(&r)).unwrap_or_default();
+    }
+
+    /// A bot row's ⚙: the right panel in its edit mode for that bot. Another bot with unsaved changes asks first.
+    fn open_bot_edit(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_rename();
+        self.drop_confirm();
+        self.drop_large();
+        self.rename_marked = None;
+        if self.bot_panel.as_ref().is_some_and(|f| f.busy()) {
+            return self.set_notice("clone 中は編集に切り替えられません(Esc でキャンセルできます)".into(), cx);
+        }
+        if let Some(e) = self.bot_edit.as_mut().filter(|e| e.name != name && e.is_dirty()) {
+            e.pending = Some(Pending::Edit(name.to_string()));
+        } else if self.bot_edit.as_ref().is_none_or(|e| e.name != name) {
+            self.bot_panel = None;
+            self.load_panel_catalog();
+            self.bot_edit = crate::unit::default_root().map(|r| EditForm::load(&r, name, &self.panel_catalog));
+        }
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    /// × / Esc. Refused while a clone runs: Esc there cancels the clone first (#161). An edit with unsaved changes asks.
     fn close_bot_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.bot_panel.as_ref().is_some_and(|f| matches!(f.phase, ClonePhase::Running { .. })) {
             return;
         }
+        if let Some(e) = self.bot_edit.as_mut().filter(|e| e.is_dirty()) {
+            e.pending = Some(Pending::Close);
+            return cx.notify();
+        }
         self.bot_panel = None;
+        self.bot_edit = None;
         self.rename_marked = None;
         self.resizing_panel = false;
         self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    /// The answer to "未保存の変更があります": `discard` goes on with what was asked, otherwise stay.
+    fn resolve_pending(&mut self, discard: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(e) = self.bot_edit.as_mut() else { return };
+        let Some(p) = e.pending.take() else { return };
+        if discard {
+            self.bot_edit = None;
+            match p {
+                Pending::Close => self.close_bot_panel(window, cx),
+                Pending::Edit(n) => self.open_bot_edit(&n, window, cx),
+                Pending::Create => self.open_bot_panel(window, cx),
+            }
+        }
+        cx.notify();
+    }
+
+    /// "保存": the check and the write are `unit_ops::save_manifest` (the same `unit::check` as every operation).
+    fn save_bot_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(edit) = self.bot_edit.as_mut() else { return };
+        let name = edit.name.clone();
+        let EditState::Form(body) = &mut edit.state else { return };
+        let new = body.to_manifest();
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let Some(root) = crate::unit::default_root() else {
+            body.error = Some("$HOME is not set".into());
+            return cx.notify();
+        };
+        match crate::unit_ops::save_manifest(&root, home.as_deref(), &name, &new) {
+            Err(e) => body.error = Some(e),
+            Ok(saved) => {
+                let fresh = EditForm::load(&root, &name, &self.panel_catalog);
+                if let Some(e) = self.bot_edit.as_mut() {
+                    let pending = e.pending.take();
+                    *e = fresh;
+                    e.pending = pending;
+                }
+                // The refresh of the effective grants has nothing left to report: this save already did.
+                self.grants_stamp = crate::unit::manifest_stamp(&root);
+                self.grants_problem = None;
+                self.refresh_bots();
+                let live: Vec<EntityId> = self.all_panes().iter().map(|p| p.id()).collect();
+                let open = |b: &str| self.bot_panes.any_live(b, |id| live.contains(&id));
+                let msg = crate::profiles::restart_notice(&saved.changes, &open).unwrap_or_else(|| {
+                    if saved.regenerated { format!("{name} の設定を保存しました") } else { format!("{name} の設定を保存しました(権限の一覧は更新されていません: {})", saved.warnings.join("; ")) }
+                });
+                self.set_notice(msg, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// The panel's `bot.yaml` changed outside (called from the poll tick).
+    fn poll_bot_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = crate::unit::default_root() else { return };
+        let catalog = &self.panel_catalog;
+        if self.bot_edit.as_mut().is_some_and(|e| e.follow_disk(&root, catalog)) {
+            cx.notify();
+        }
+    }
+
+    /// Banner "読み直す": drop the unsaved changes and read the file again.
+    fn reload_bot_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = crate::unit::default_root() else { return };
+        self.load_panel_catalog();
+        if let Some(e) = self.bot_edit.as_mut() {
+            let pending = e.pending.take();
+            *e = EditForm::load(&root, &e.name, &self.panel_catalog);
+            e.pending = pending;
+        }
+        cx.notify();
+    }
+
+    /// Banner "自分の変更を残す": keep the form; the next save overwrites the outside change.
+    fn keep_bot_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = crate::unit::default_root() else { return };
+        if let Some(e) = self.bot_edit.as_mut() {
+            let stamp = std::fs::metadata(root.join("bots").join(&e.name).join("bot.yaml")).ok().and_then(|m| m.modified().ok());
+            if let EditState::Form(b) = &mut e.state {
+                b.stamp = stamp;
+                b.external = false;
+            }
+        }
+        cx.notify();
+    }
+
+    /// The link to ROLE.md of the bot being edited.
+    fn open_edit_role(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.bot_edit.as_ref().map(|e| e.name.clone()) else { return };
+        let Some(root) = crate::bot::default_root() else { return };
+        let role = root.join(&name).join("ROLE.md");
+        match editor::load(Some(&role)) {
+            Ok(buf) => self.open_loaded(buf, Some(role), OpenTarget::Tab, window, cx),
+            Err(e) => self.set_notice(format!("ROLE.md を開けません: {e}"), cx),
+        }
+    }
+
+    /// A click on a row of the panel (either mode): focus it, and flip it when `toggle` (a check box).
+    fn panel_click(&mut self, field: NbField, toggle: bool, cx: &mut Context<Self>) {
+        if let Some(f) = self.bot_panel.as_mut().filter(|f| !f.busy()) {
+            f.focus = field;
+            if toggle {
+                f.toggle(field);
+            }
+        } else if let Some(EditState::Form(b)) = self.bot_edit.as_mut().map(|e| &mut e.state) {
+            b.focus = field;
+            if toggle {
+                b.toggle(field);
+            }
+        }
+        cx.notify();
+    }
+
+    fn toggle_profile_detail(&mut self, name: &str, cx: &mut Context<Self>) {
+        if !self.panel_expanded.remove(name) {
+            self.panel_expanded.insert(name.to_string());
+        }
         cx.notify();
     }
 
@@ -3170,11 +3334,79 @@ impl Workspace {
 
     /// Tab with the right panel open: next field. False when there is no panel to take it.
     fn panel_tab(&mut self) -> bool {
-        let Some(f) = self.bot_panel.as_mut() else { return false };
-        if !f.busy() {
-            f.step_focus(false);
+        if let Some(f) = self.bot_panel.as_mut() {
+            if !f.busy() {
+                f.step_focus(false);
+            }
+            return true;
         }
-        true
+        match self.bot_edit.as_mut().map(|e| &mut e.state) {
+            Some(EditState::Form(b)) => {
+                b.step_focus(false);
+                true
+            }
+            Some(_) => true,
+            None => false,
+        }
+    }
+
+    /// Keys while the right panel in edit mode has the keyboard: ↑↓ / Tab move, Space flips a check box, Enter saves,
+    /// Esc closes (asking first when there are unsaved changes).
+    fn on_edit_key(&mut self, ks: &gpui_kit::Keystroke, window: &mut Window, cx: &mut Context<Self>) {
+        let m = &ks.modifiers;
+        let Some(edit) = self.bot_edit.as_mut() else { return };
+        if edit.pending.is_some() {
+            match ks.key.as_str() {
+                "enter" => self.resolve_pending(true, window, cx),
+                "escape" => self.resolve_pending(false, window, cx),
+                _ => {}
+            }
+            cx.stop_propagation();
+            return cx.notify();
+        }
+        let EditState::Form(b) = &mut edit.state else {
+            if ks.key == "escape" {
+                self.close_bot_panel(window, cx);
+                cx.stop_propagation();
+            }
+            return;
+        };
+        match ks.key.as_str() {
+            "enter" => {
+                self.save_bot_edit(cx);
+                return cx.stop_propagation();
+            }
+            "escape" => {
+                self.close_bot_panel(window, cx);
+                return cx.stop_propagation();
+            }
+            "down" => b.step_focus(false),
+            "up" => b.step_focus(true),
+            "space" if b.active_input().is_none() => {
+                let fld = b.focus;
+                b.toggle(fld);
+            }
+            "backspace" if m.platform => b.active_input().map_or((), |i| i.delete_to_start()),
+            "backspace" => b.active_input().map_or((), |i| i.backspace()),
+            "delete" => b.active_input().map_or((), |i| i.delete()),
+            "left" if m.platform => b.active_input().map_or((), |i| i.home()),
+            "left" => b.active_input().map_or((), |i| i.left()),
+            "right" if m.platform => b.active_input().map_or((), |i| i.end()),
+            "right" => b.active_input().map_or((), |i| i.right()),
+            "home" => b.active_input().map_or((), |i| i.home()),
+            "end" => b.active_input().map_or((), |i| i.end()),
+            "v" if m.platform => {
+                if let Some(t) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                    if let Some(i) = b.active_input() {
+                        i.insert(t.lines().next().unwrap_or(""));
+                    }
+                }
+            }
+            _ => return,
+        }
+        b.error = None;
+        cx.stop_propagation();
+        cx.notify();
     }
 
     /// Keys while the right panel (creation mode) has the keyboard. While a clone runs or after it failed
@@ -3273,188 +3505,45 @@ impl Workspace {
         self.panel_width.min(window_w - left - PANEL_PANES_MIN).max(PANEL_W_MIN)
     }
 
-    /// The right panel in its creation mode (#172): the bot-creation form. It sits beside the panes (they shrink).
+    /// The right panel (#172, #173): the creation form or the edit form of one bot. It sits beside the panes
+    /// (they shrink).
     fn render_bot_panel(&self, window_w: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let f = self.bot_panel.as_ref()?;
+        if self.bot_panel.is_none() && self.bot_edit.is_none() {
+            return None;
+        }
         let th = &config::get().theme;
         let towards = if luminance(th.background) < 0.5 { 0xffffff } else { 0x000000 };
-        let fg = hsla(th.foreground);
-        let fg_dim = hsla(mix(th.foreground, th.background, ui_tokens::TEXT_DIM));
-        let edge = hsla(mix(th.background, towards, ui_tokens::BORDER));
-        let input_bg = hsla(mix(th.background, towards, ui_tokens::SURFACE_1));
-        let btn_bg = hsla(mix(th.background, towards, ui_tokens::SURFACE_3));
-        let btn_hover = hsla(mix(th.background, towards, ui_tokens::SURFACE_4));
-        let accent = hsla(ui_tokens::ACCENT);
         let this = cx.entity();
-        let marked = self.rename_marked.as_ref().map(|(m, _)| m.clone());
-        let busy = f.busy();
-
-        let box_style = move |focused: bool| {
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .flex_1()
-                .min_w(px(0.))
-                .h(px(28.))
-                .px(px(8.))
-                .rounded(px(ui_tokens::radius_md()))
-                .bg(input_bg)
-                .border_1()
-                .border_color(if focused { accent } else { edge })
-                .text_size(px(13.))
-                .text_color(fg)
-                .whitespace_nowrap()
-                .overflow_hidden()
+        let focus = match (&self.bot_panel, self.bot_edit.as_ref().map(|e| &e.state)) {
+            (Some(f), _) => f.focus,
+            (None, Some(EditState::Form(b))) => b.focus,
+            _ => NbField::Name,
         };
-        let text_row = |label: &str, inp: &LineInput, field: NbField, placeholder: &str| -> AnyElement {
-            let focused = f.focus == field;
-            let t = this.clone();
-            let mut b = box_style(focused);
-            if focused {
-                b = b
-                    .child(inp.before())
-                    .children(marked.clone().map(|m| div().underline().child(m)))
-                    .child(div().flex_none().w(px(1.5)).h(px(16.)).bg(fg))
-                    .child(inp.after());
-            } else if inp.text().is_empty() {
-                b = b.text_color(fg_dim).child(placeholder.to_string());
-            } else {
-                b = b.child(inp.text());
-            }
-            div()
-                .id(("nb-field", field as usize))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(8.))
-                .child(div().flex_none().w(px(PROMPT_LABEL_W)).text_size(px(11.)).text_color(fg_dim).child(label.to_string()))
-                .child(b)
-                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    t.update(cx, |this, cx| {
-                        if let Some(f) = this.bot_panel.as_mut().filter(|f| !f.busy()) {
-                            f.focus = field;
-                        }
-                        cx.notify();
-                    });
-                })
-                .into_any_element()
+        let ui = PanelUi {
+            this: this.clone(),
+            fg: hsla(th.foreground),
+            fg_dim: hsla(mix(th.foreground, th.background, ui_tokens::TEXT_DIM)),
+            edge: hsla(mix(th.background, towards, ui_tokens::BORDER)),
+            input_bg: hsla(mix(th.background, towards, ui_tokens::SURFACE_1)),
+            btn_bg: hsla(mix(th.background, towards, ui_tokens::SURFACE_3)),
+            btn_hover: hsla(mix(th.background, towards, ui_tokens::SURFACE_4)),
+            accent: hsla(ui_tokens::ACCENT),
+            marked: self.rename_marked.as_ref().map(|(m, _)| m.clone()),
+            focus,
         };
-        // A check box (or the agent switch): `mark` is the box glyph, or empty for a plain label.
-        let check_row = |label: String, mark: &'static str, field: NbField| -> AnyElement {
-            let focused = f.focus == field;
-            let t = this.clone();
-            div()
-                .id(("nb-field", field as usize))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(8.))
-                .px(px(8.))
-                .h(px(24.))
-                .rounded(px(ui_tokens::radius_md()))
-                .border_1()
-                .border_color(if focused { accent } else { edge })
-                .text_size(px(12.))
-                .cursor_pointer()
-                .child(mark)
-                .child(label)
-                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    t.update(cx, |this, cx| {
-                        if let Some(f) = this.bot_panel.as_mut().filter(|f| !f.busy()) {
-                            f.focus = field;
-                            f.toggle(field);
-                        }
-                        cx.notify();
-                    });
-                })
-                .into_any_element()
-        };
-        let button = |id: &'static str, text: &'static str, primary: bool| {
-            div()
-                .id(id)
-                .px(px(12.))
-                .py(px(5.))
-                .rounded(px(ui_tokens::radius_md()))
-                .text_size(px(12.))
-                .cursor_pointer()
-                .text_color(fg)
-                .bg(if primary { accent } else { btn_bg })
-                .hover(|h| h.bg(if primary { accent } else { btn_hover }))
-                .child(text)
-        };
-        let buttons = |items: Vec<AnyElement>| div().flex().flex_row().justify_end().gap(px(8.)).children(items).into_any_element();
-
-        let (body, hint): (Vec<AnyElement>, &str) = match &f.phase {
-            ClonePhase::Edit => {
-                let mut rows = vec![
-                    text_row(if f.team { "チーム名" } else { "名前" }, &f.name, NbField::Name, if f.team { "team name" } else { "bot name" }),
-                    check_row("チームとして作る(<名前>-lead と <名前>-w1)".into(), if f.team { "☑" } else { "☐" }, NbField::Team),
-                ];
-                if !f.team {
-                    rows.push(check_row(format!("エージェント: {}(クリック / Space で切替)", f.agent.name()), "⇄", NbField::Agent));
-                    rows.push(text_row("モデル", &f.model, NbField::Model, "(エージェントの既定)"));
-                    rows.push(check_row("workdir に既存のディレクトリを使う(オフ: 専用ディレクトリを自動作成)".into(), if f.use_existing { "☑" } else { "☐" }, NbField::UseExisting));
-                    if f.use_existing {
-                        rows.push(text_row("workdir", &f.workdir, NbField::Workdir, "/path/to/dir"));
-                    }
-                    rows.push(check_row("リポジトリを clone する".into(), if f.clone_on { "☑" } else { "☐" }, NbField::CloneOn));
-                    if f.clone_on {
-                        rows.push(text_row("URL", &f.url, NbField::Url, "https://github.com/owner/repo.git"));
-                        rows.push(text_row("ブランチ", &f.branch, NbField::Branch, "(repo の既定ブランチ)"));
-                        rows.push(text_row("clone 先", &f.dest, NbField::Dest, "<workdir>/<repo名>"));
-                        rows.push(check_row("浅い clone (--depth 1)".into(), if f.shallow { "☑" } else { "☐" }, NbField::Shallow));
-                    }
-                }
-                let c = this.clone();
-                rows.push(buttons(vec![button("nb-create", "作成 (Enter)", true)
-                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                        c.update(cx, |this, cx| this.commit_new_bot(window, cx));
-                    })
-                    .into_any_element()]));
-                (rows, "Enter: 作成  ·  ↑↓/Tab: 項目  ·  Space: 切替  ·  Esc: 閉じる")
+        let (title, body, hint, error, closable) = match (&self.bot_panel, &self.bot_edit) {
+            (Some(f), _) => {
+                let (body, hint) = self.create_body(&ui, f);
+                ("Bot を作成".to_string(), body, hint, f.error.clone(), !matches!(f.phase, ClonePhase::Running { .. }))
             }
-            ClonePhase::Running { progress, .. } => {
-                let c = this.clone();
-                (
-                    vec![
-                        div().text_size(px(12.)).child(format!("Bot {} を作成しました。clone 中: {}", f.name.text().trim(), f.url.text().trim())).into_any_element(),
-                        div().text_size(px(11.)).text_color(fg_dim).child(if progress.is_empty() { "…".to_string() } else { progress.clone() }).into_any_element(),
-                        buttons(vec![button("nb-cancel", "キャンセル (Esc)", false)
-                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                c.update(cx, |this, cx| this.cancel_clone(cx));
-                            })
-                            .into_any_element()]),
-                    ],
-                    "clone 中は閉じられません。Esc: キャンセル(途中の clone 先は削除)",
-                )
+            (None, Some(e)) => {
+                let (body, hint, error) = self.edit_body(&ui, e);
+                (format!("{} の設定", e.name), body, hint, error, true)
             }
-            ClonePhase::Failed { error, home, .. } => {
-                let name = home.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let (r, k) = (this.clone(), this.clone());
-                (
-                    vec![
-                        div().text_size(px(12.)).child(format!("Bot {name} は作成済みですが、clone は完了しませんでした")).into_any_element(),
-                        div().text_size(px(11.)).text_color(hsla(ui_tokens::STATE_DANGER)).child(error.clone()).into_any_element(),
-                        buttons(vec![
-                            button("nb-skip", "clone なしで続行 (Esc)", false)
-                                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                                    k.update(cx, |this, cx| this.skip_clone(window, cx));
-                                })
-                                .into_any_element(),
-                            button("nb-retry", "再試行 (Enter)", true)
-                                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                                    r.update(cx, |this, cx| this.retry_clone(window, cx));
-                                })
-                                .into_any_element(),
-                        ]),
-                    ],
-                    "Enter: 再試行  ·  Esc: clone なしで続行",
-                )
-            }
+            _ => return None,
         };
 
-        let (grab, close, focus) = (this.clone(), this.clone(), this.clone());
+        let (grab, close, focus_h) = (this.clone(), this.clone(), this.clone());
         let close_btn = div()
             .id("bot-panel-close")
             .size(px(20.))
@@ -3463,8 +3552,8 @@ impl Workspace {
             .items_center()
             .justify_center()
             .text_size(px(13.))
-            .text_color(if busy && matches!(f.phase, ClonePhase::Running { .. }) { fg_dim } else { fg })
-            .hover(|h| h.bg(btn_hover))
+            .text_color(if closable { ui.fg } else { ui.fg_dim })
+            .hover(|h| h.bg(ui.btn_hover))
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 cx.stop_propagation();
                 close.update(cx, |this, cx| this.close_bot_panel(window, cx));
@@ -3485,10 +3574,10 @@ impl Workspace {
                 .overflow_hidden()
                 .bg(hsla(mix(th.background, towards, ui_tokens::SURFACE_2)))
                 .border_l_1()
-                .border_color(edge)
-                .text_color(fg)
+                .border_color(ui.edge)
+                .text_color(ui.fg)
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                    focus.update(cx, |this, cx| {
+                    focus_h.update(cx, |this, cx| {
                         window.focus(&this.focus_handle, cx);
                         cx.notify();
                     });
@@ -3499,13 +3588,25 @@ impl Workspace {
                         .flex_row()
                         .items_center()
                         .justify_between()
+                        .flex_none()
                         .h(px(24.))
-                        .child(div().text_size(px(12.)).font_weight(gpui_kit::FontWeight::SEMIBOLD).child("Bot を作成"))
+                        .child(div().text_size(px(12.)).font_weight(gpui_kit::FontWeight::SEMIBOLD).child(title))
                         .child(close_btn),
                 )
-                .children(body)
-                .children(f.error.clone().map(|e| div().text_size(px(11.)).text_color(hsla(ui_tokens::STATE_DANGER)).child(e)))
-                .child(div().text_size(px(11.)).text_color(fg_dim).child(hint))
+                .child(
+                    // The rows scroll when they do not fit (many profiles and bots).
+                    div()
+                        .id("bot-panel-body")
+                        .flex_1()
+                        .min_h(px(0.))
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .children(body),
+                )
+                .children(error.map(|e| div().flex_none().text_size(px(11.)).text_color(hsla(ui_tokens::STATE_DANGER)).child(e)))
+                .child(div().flex_none().text_size(px(11.)).text_color(ui.fg_dim).child(hint))
                 .child(
                     // Drag handle on the left edge.
                     div()
@@ -3526,6 +3627,134 @@ impl Workspace {
                 )
                 .into_any_element(),
         )
+    }
+
+    /// Rows of the creation mode and its hint.
+    fn create_body(&self, ui: &PanelUi, f: &NewBotForm) -> (Vec<AnyElement>, &'static str) {
+        match &f.phase {
+            ClonePhase::Edit => {
+                let mut rows = vec![
+                    ui.text_row(if f.team { "チーム名" } else { "名前" }, &f.name, NbField::Name, if f.team { "team name" } else { "bot name" }),
+                    ui.check_row("チームとして作る(<名前>-lead と <名前>-w1)".into(), if f.team { "☑" } else { "☐" }, NbField::Team),
+                ];
+                if !f.team {
+                    rows.push(ui.check_row(format!("エージェント: {}(クリック / Space で切替)", f.agent.name()), "⇄", NbField::Agent));
+                    rows.push(ui.text_row("モデル", &f.model, NbField::Model, "(エージェントの既定)"));
+                    if f.agent == crate::bot::Agent::Agy {
+                        rows.push(ui.note(botedit::AGY_NOTE));
+                    }
+                }
+                rows.extend(ui.perms(&f.profiles, &f.links, &self.panel_catalog, &self.panel_expanded, !f.team && f.agent == crate::bot::Agent::Agy));
+                if !f.team {
+                    rows.push(ui.check_row("workdir に既存のディレクトリを使う(オフ: 専用ディレクトリを自動作成)".into(), if f.use_existing { "☑" } else { "☐" }, NbField::UseExisting));
+                    if f.use_existing {
+                        rows.push(ui.text_row("workdir", &f.workdir, NbField::Workdir, "/path/to/dir"));
+                    }
+                    rows.push(ui.check_row("リポジトリを clone する".into(), if f.clone_on { "☑" } else { "☐" }, NbField::CloneOn));
+                    if f.clone_on {
+                        rows.push(ui.text_row("URL", &f.url, NbField::Url, "https://github.com/owner/repo.git"));
+                        rows.push(ui.text_row("ブランチ", &f.branch, NbField::Branch, "(repo の既定ブランチ)"));
+                        rows.push(ui.text_row("clone 先", &f.dest, NbField::Dest, "<workdir>/<repo名>"));
+                        rows.push(ui.check_row("浅い clone (--depth 1)".into(), if f.shallow { "☑" } else { "☐" }, NbField::Shallow));
+                    }
+                }
+                rows.push(ui.buttons(vec![ui.button("nb-create", "作成 (Enter)", true, |t, w, cx| t.commit_new_bot(w, cx))]));
+                (rows, "Enter: 作成  ·  ↑↓/Tab: 項目  ·  Space: 切替  ·  Esc: 閉じる")
+            }
+            ClonePhase::Running { progress, .. } => (
+                vec![
+                    div().text_size(px(12.)).child(format!("Bot {} を作成しました。clone 中: {}", f.name.text().trim(), f.url.text().trim())).into_any_element(),
+                    div().text_size(px(11.)).text_color(ui.fg_dim).child(if progress.is_empty() { "…".to_string() } else { progress.clone() }).into_any_element(),
+                    ui.buttons(vec![ui.button("nb-cancel", "キャンセル (Esc)", false, |t, _, cx| t.cancel_clone(cx))]),
+                ],
+                "clone 中は閉じられません。Esc: キャンセル(途中の clone 先は削除)",
+            ),
+            ClonePhase::Failed { error, home, .. } => {
+                let name = home.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                (
+                    vec![
+                        div().text_size(px(12.)).child(format!("Bot {name} は作成済みですが、clone は完了しませんでした")).into_any_element(),
+                        div().text_size(px(11.)).text_color(hsla(ui_tokens::STATE_DANGER)).child(error.clone()).into_any_element(),
+                        ui.buttons(vec![
+                            ui.button("nb-skip", "clone なしで続行 (Esc)", false, |t, w, cx| t.skip_clone(w, cx)),
+                            ui.button("nb-retry", "再試行 (Enter)", true, |t, w, cx| t.retry_clone(w, cx)),
+                        ]),
+                    ],
+                    "Enter: 再試行  ·  Esc: clone なしで続行",
+                )
+            }
+        }
+    }
+
+    /// Rows, hint and error of the edit mode.
+    fn edit_body(&self, ui: &PanelUi, e: &EditForm) -> (Vec<AnyElement>, &'static str, Option<String>) {
+        let name = e.name.clone();
+        let yaml_link = ui.link("edit-open-yaml", "bot.yaml をエディタで開く", {
+            let n = name.clone();
+            move |t, w, cx| t.open_bot_yaml(&n, w, cx)
+        });
+        if let Some(p) = &e.pending {
+            let what = match p {
+                Pending::Close => "閉じる".to_string(),
+                Pending::Edit(n) => format!("{n} の設定に切り替える"),
+                Pending::Create => "作成に切り替える".to_string(),
+            };
+            return (
+                vec![
+                    div().text_size(px(12.)).child(format!("未保存の変更があります。破棄して{what}?")).into_any_element(),
+                    ui.buttons(vec![
+                        ui.button("edit-stay", "戻る (Esc)", false, |t, w, cx| t.resolve_pending(false, w, cx)),
+                        ui.button("edit-discard", "破棄して続ける (Enter)", true, |t, w, cx| t.resolve_pending(true, w, cx)),
+                    ]),
+                ],
+                "Enter: 破棄して続ける  ·  Esc: 戻る",
+                None,
+            );
+        }
+        match &e.state {
+            EditState::Broken { error } => (
+                vec![
+                    div().text_size(px(12.)).child("bot.yaml を読めません。直すと自動で読み直します").into_any_element(),
+                    div().text_size(px(11.)).text_color(hsla(ui_tokens::STATE_DANGER)).child(error.clone()).into_any_element(),
+                    yaml_link,
+                ],
+                "Esc: 閉じる",
+                None,
+            ),
+            EditState::Form(b) => {
+                let mut rows: Vec<AnyElement> = Vec::new();
+                if b.external {
+                    rows.push(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .p(px(6.))
+                            .rounded(px(ui_tokens::radius_md()))
+                            .border_1()
+                            .border_color(hsla(ui_tokens::STATE_WARN))
+                            .child(div().text_size(px(11.)).text_color(hsla(ui_tokens::STATE_WARN)).child("bot.yaml が外から変更されました(未保存の変更があります)"))
+                            .child(ui.buttons(vec![
+                                ui.button("edit-keep", "自分の変更を残す", false, |t, _, cx| t.keep_bot_edit(cx)),
+                                ui.button("edit-reload", "読み直す", true, |t, _, cx| t.reload_bot_edit(cx)),
+                            ]))
+                            .into_any_element(),
+                    );
+                }
+                rows.push(div().text_size(px(12.)).child(format!("名前: {}", e.name)).into_any_element());
+                rows.push(ui.check_row(format!("エージェント: {}(クリック / Space で切替)", b.agent.name()), "⇄", NbField::Agent));
+                rows.push(ui.text_row("モデル", &b.model, NbField::Model, "(エージェントの既定)"));
+                rows.push(div().text_size(px(11.)).text_color(ui.fg_dim).child(format!("workdir: {}", b.workdir)).into_any_element());
+                rows.push(ui.link("edit-open-role", "ROLE.md を開く", |t, w, cx| t.open_edit_role(w, cx)));
+                rows.extend(ui.perms(&b.profiles, &b.links, &self.panel_catalog, &self.panel_expanded, b.agent == crate::bot::Agent::Agy));
+                rows.push(yaml_link);
+                rows.push(div().text_size(px(10.)).text_color(ui.fg_dim).child("保存すると bot.yaml を書き直します(コメントは残りません。repo・fs・grants など他の項目はそのままです)").into_any_element());
+                rows.push(ui.buttons(vec![
+                    ui.button("edit-save", "保存 (Enter)", true, |t, _, cx| t.save_bot_edit(cx)),
+                ]));
+                (rows, "Enter: 保存  ·  ↑↓/Tab: 項目  ·  Space: 切替  ·  Esc: 閉じる", b.error.clone())
+            }
+        }
     }
 
     /// Dimmed backdrop + the open/save prompt or the unsaved-changes dialog.
@@ -3790,6 +4019,7 @@ impl Workspace {
             cx.notify();
         }
         self.refresh_effective_grants(cx);
+        self.poll_bot_edit(cx);
         if self.refresh_bot_activity(cx) {
             cx.notify();
         }
@@ -5315,6 +5545,9 @@ impl Workspace {
         if self.bot_panel.is_some() {
             return self.on_panel_key(ks, window, cx);
         }
+        if self.bot_edit.is_some() {
+            return self.on_edit_key(ks, window, cx);
+        }
         if self.renaming.is_some() {
             match ks.key.as_str() {
                 "enter" => {
@@ -5814,7 +6047,7 @@ impl Workspace {
                         }).child(if expanded { "▾" } else { "▸" }))
                         .child(small_btn(7500 + i as u64).invisible().group_hover("bot", |d| d.visible()).on_mouse_down(MouseButton::Left, move |_, window, cx| {
                             cx.stop_propagation();
-                            cfg.update(cx, |t, cx| t.open_bot_yaml(&n_cfg, window, cx));
+                            cfg.update(cx, |t, cx| t.open_bot_edit(&n_cfg, window, cx));
                         }).child("⚙"))
                         .child(small_btn(7000 + i as u64).invisible().group_hover("bot", |d| d.visible()).on_mouse_down(MouseButton::Left, move |_, window, cx| {
                             cx.stop_propagation();
@@ -6822,7 +7055,7 @@ impl Render for Workspace {
         let bot_panel = self.render_bot_panel(window_w, cx);
 
         // Registers the IME input handler while a group name is being edited.
-        let renaming = self.renaming.is_some() || self.prompt.is_some() || self.bot_panel.is_some();
+        let renaming = self.renaming.is_some() || self.prompt.is_some() || self.bot_panel.is_some() || self.bot_edit.is_some();
         let (ime_entity, ime_focus) = (cx.entity(), self.focus_handle.clone());
         let ime_canvas = gpui_kit::canvas(
             |_, _, _| {},
@@ -6855,7 +7088,7 @@ impl Render for Workspace {
             .id("workspace")
             // "Prompt" lets a fixed `tab` binding (keymap.rs) beat gpui-base Root's focus-move
             // binding, which would otherwise swallow Tab before `on_key_down` sees it.
-            .key_context(if self.prompt.is_some() || self.bot_panel.is_some() { "Workspace Prompt" } else { "Workspace" })
+            .key_context(if self.prompt.is_some() || self.bot_panel.is_some() || self.bot_edit.is_some() { "Workspace Prompt" } else { "Workspace" })
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
             .on_action(cx.listener(|this, _: &PromptTab, _, cx| {
@@ -7144,6 +7377,11 @@ impl EntityInputHandler for Workspace {
                 i.insert(text);
             }
             f.error = None;
+        } else if let Some(EditState::Form(b)) = self.bot_edit.as_mut().map(|e| &mut e.state) {
+            if let Some(i) = b.active_input() {
+                i.insert(text);
+            }
+            b.error = None;
         } else if let Some((_, t)) = self.renaming.as_mut() {
             t.extend(text.chars().filter(|c| !c.is_control()));
         }
@@ -7192,6 +7430,18 @@ impl EntityInputHandler for Workspace {
             let left = f32::from(element_bounds.size.width) - self.panel_width;
             let x = left + 12.0 + 8.0 + PROMPT_LABEL_W + 8.0 + cols as f32 * PROMPT_COL_PX;
             let y = TITLEBAR_INSET + 40.0 + 12.0 + row as f32 * 34.0;
+            return Some(Bounds::new(
+                gpui_kit::point(element_bounds.origin.x + px(x), element_bounds.origin.y + px(y)),
+                gpui_kit::size(px(PROMPT_COL_PX), px(28.0)),
+            ));
+        }
+        if let Some(EditState::Form(b)) = self.bot_edit.as_ref().map(|e| &e.state) {
+            // The model row: the second field, below the header and the link rows.
+            let cols: usize = b.model.before().chars().map(crate::terminal::char_cols).sum::<usize>()
+                + self.rename_marked.as_ref().map_or(0, |(m, _)| m.chars().map(crate::terminal::char_cols).sum());
+            let left = f32::from(element_bounds.size.width) - self.panel_width;
+            let x = left + 12.0 + 8.0 + PROMPT_LABEL_W + 8.0 + cols as f32 * PROMPT_COL_PX;
+            let y = TITLEBAR_INSET + 40.0 + 12.0 + 4.0 * 34.0;
             return Some(Bounds::new(
                 gpui_kit::point(element_bounds.origin.x + px(x), element_bounds.origin.y + px(y)),
                 gpui_kit::size(px(PROMPT_COL_PX), px(28.0)),
@@ -7350,5 +7600,217 @@ mod reorder_tests {
         assert_eq!([0, 1, 2, 3].map(|i| reorder_index(i, 0, 2)), [2, 0, 1, 3]);
         // move d (3) to 1 -> [a d b c]
         assert_eq!([0, 1, 2, 3].map(|i| reorder_index(i, 3, 1)), [0, 2, 3, 1]);
+    }
+}
+
+/// Colors and click targets the right panel's rows share (both modes).
+struct PanelUi {
+    this: Entity<Workspace>,
+    fg: Hsla,
+    fg_dim: Hsla,
+    edge: Hsla,
+    input_bg: Hsla,
+    btn_bg: Hsla,
+    btn_hover: Hsla,
+    accent: Hsla,
+    /// IME composition text of the focused field.
+    marked: Option<String>,
+    focus: NbField,
+}
+
+impl PanelUi {
+    fn text_row(&self, label: &str, inp: &LineInput, field: NbField, placeholder: &str) -> AnyElement {
+        let focused = self.focus == field;
+        let t = self.this.clone();
+        let mut b = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_1()
+            .min_w(px(0.))
+            .h(px(28.))
+            .px(px(8.))
+            .rounded(px(ui_tokens::radius_md()))
+            .bg(self.input_bg)
+            .border_1()
+            .border_color(if focused { self.accent } else { self.edge })
+            .text_size(px(13.))
+            .text_color(self.fg)
+            .whitespace_nowrap()
+            .overflow_hidden();
+        if focused {
+            b = b
+                .child(inp.before())
+                .children(self.marked.clone().map(|m| div().underline().child(m)))
+                .child(div().flex_none().w(px(1.5)).h(px(16.)).bg(self.fg))
+                .child(inp.after());
+        } else if inp.text().is_empty() {
+            b = b.text_color(self.fg_dim).child(placeholder.to_string());
+        } else {
+            b = b.child(inp.text());
+        }
+        div()
+            .id(("nb-field", field.id()))
+            .flex_none()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .child(div().flex_none().w(px(PROMPT_LABEL_W)).text_size(px(11.)).text_color(self.fg_dim).child(label.to_string()))
+            .child(b)
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                t.update(cx, |this, cx| this.panel_click(field, false, cx));
+            })
+            .into_any_element()
+    }
+
+    /// A check box (or the agent switch): `mark` is the box glyph.
+    fn check_row(&self, label: String, mark: &'static str, field: NbField) -> AnyElement {
+        let t = self.this.clone();
+        div()
+            .id(("nb-field", field.id()))
+            .flex_none()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .px(px(8.))
+            .min_h(px(24.))
+            .rounded(px(ui_tokens::radius_md()))
+            .border_1()
+            .border_color(if self.focus == field { self.accent } else { self.edge })
+            .text_size(px(12.))
+            .cursor_pointer()
+            .child(div().flex_none().child(mark))
+            .child(div().flex_1().min_w(px(0.)).child(label))
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                t.update(cx, |this, cx| this.panel_click(field, true, cx));
+            })
+            .into_any_element()
+    }
+
+    fn note(&self, text: &str) -> AnyElement {
+        div().flex_none().text_size(px(10.)).text_color(self.fg_dim).child(text.to_string()).into_any_element()
+    }
+
+    fn heading(&self, text: &str) -> AnyElement {
+        div().flex_none().pt(px(4.)).text_size(px(11.)).font_weight(gpui_kit::FontWeight::SEMIBOLD).text_color(self.fg_dim).child(text.to_string()).into_any_element()
+    }
+
+    fn button(&self, id: &'static str, text: &'static str, primary: bool, on: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static) -> AnyElement {
+        let t = self.this.clone();
+        let (bg, hover) = (if primary { self.accent } else { self.btn_bg }, if primary { self.accent } else { self.btn_hover });
+        div()
+            .id(id)
+            .px(px(12.))
+            .py(px(5.))
+            .rounded(px(ui_tokens::radius_md()))
+            .text_size(px(12.))
+            .cursor_pointer()
+            .text_color(self.fg)
+            .bg(bg)
+            .hover(move |h| h.bg(hover))
+            .child(text)
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                cx.stop_propagation();
+                t.update(cx, |this, cx| on(this, window, cx));
+            })
+            .into_any_element()
+    }
+
+    fn buttons(&self, items: Vec<AnyElement>) -> AnyElement {
+        div().flex_none().flex().flex_row().justify_end().gap(px(8.)).children(items).into_any_element()
+    }
+
+    /// A text link row.
+    fn link(&self, id: &'static str, text: &str, on: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static) -> AnyElement {
+        let t = self.this.clone();
+        div()
+            .id(id)
+            .flex_none()
+            .text_size(px(12.))
+            .text_color(self.accent)
+            .cursor_pointer()
+            .underline()
+            .child(text.to_string())
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                cx.stop_propagation();
+                t.update(cx, |this, cx| on(this, window, cx));
+            })
+            .into_any_element()
+    }
+
+    /// The profile check boxes (each unfoldable to read its allows and denies, with its warning always shown) and the
+    /// link check boxes.
+    fn perms(&self, profiles: &[botedit::Choice], links: &[botedit::Choice], catalog: &botedit::Catalog, expanded: &std::collections::HashSet<String>, agy: bool) -> Vec<AnyElement> {
+        let warn = hsla(ui_tokens::STATE_WARN);
+        let mut rows = vec![self.heading("プロファイル")];
+        if agy {
+            rows.push(self.note(botedit::AGY_NOTE));
+        }
+        for (i, c) in profiles.iter().enumerate() {
+            let open = expanded.contains(&c.name);
+            let (t, n) = (self.this.clone(), c.name.clone());
+            let fold = div()
+                .id(("nb-fold", i))
+                .flex_none()
+                .w(px(20.))
+                .h(px(24.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(11.))
+                .text_color(self.fg_dim)
+                .cursor_pointer()
+                .child(if open { "▾" } else { "▸" })
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    cx.stop_propagation();
+                    t.update(cx, |this, cx| this.toggle_profile_detail(&n, cx));
+                });
+            rows.push(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(div().flex_1().min_w(px(0.)).flex().flex_col().child(self.check_row(c.name.clone(), if c.on { "☑" } else { "☐" }, NbField::Profile(i))))
+                    .child(fold)
+                    .into_any_element(),
+            );
+            if let Some(w) = botedit::profile_warning(&c.name) {
+                rows.push(div().flex_none().pl(px(8.)).text_size(px(10.)).text_color(warn).child(format!("⚠ {w}")).into_any_element());
+            }
+            if open {
+                let lines = |label: &str, v: &[String]| -> AnyElement {
+                    div()
+                        .flex_none()
+                        .flex()
+                        .flex_col()
+                        .child(div().text_size(px(10.)).text_color(self.fg_dim).child(label.to_string()))
+                        .children(v.iter().map(|l| div().pl(px(8.)).text_size(px(10.)).text_color(self.fg_dim).child(l.clone())))
+                        .into_any_element()
+                };
+                let body = match catalog.info(&c.name) {
+                    Some(info) if info.readable => div()
+                        .flex_none()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .pl(px(12.))
+                        .child(lines("許可", &info.allows))
+                        .child(lines("拒否 (deny)", &info.denies)),
+                    _ => div().flex_none().pl(px(12.)).text_size(px(10.)).text_color(warn).child("system/profiles/ にファイルが無いか、読めません"),
+                };
+                rows.push(body.into_any_element());
+            }
+        }
+        rows.push(self.note(botedit::PROFILE_GENERAL_NOTE));
+        rows.push(self.heading("連絡先 (links: 送ってよい相手。相手側にも同じ連絡先が付く)"));
+        for (i, c) in links.iter().enumerate() {
+            let label = if c.name == crate::unit::OWNER { "owner(持ち主)".to_string() } else { c.name.clone() };
+            rows.push(self.check_row(label, if c.on { "☑" } else { "☐" }, NbField::Link(i)));
+        }
+        rows
     }
 }

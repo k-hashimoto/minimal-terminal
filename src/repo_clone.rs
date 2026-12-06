@@ -320,7 +320,7 @@ mod tests {
         let t = tmpdir("plain");
         let root = bots_root(&t);
         let base = t.join("workdirs");
-        let home = crate::bot::create_standalone(&root, "plain", None, &base, crate::bot::Agent::Claude, None).unwrap().0;
+        let home = crate::bot::create_standalone(&root, "plain", None, &base, &crate::bot::NewOpts::default()).unwrap().0;
         let yaml = std::fs::read_to_string(home.join("bot.yaml")).unwrap();
         assert!(!yaml.contains("\nrepo:"), "{yaml}");
         let wd = std::fs::read_dir(&base).unwrap().next().unwrap().unwrap().path();
@@ -333,7 +333,7 @@ mod tests {
         let t = tmpdir("record");
         let src = source(&t);
         let root = bots_root(&t);
-        let (home, wd) = crate::bot::create_standalone(&root, "withrepo", None, &t.join("workdirs"), crate::bot::Agent::Claude, None).unwrap();
+        let (home, wd) = crate::bot::create_standalone(&root, "withrepo", None, &t.join("workdirs"), &crate::bot::NewOpts::default()).unwrap();
         let url = format!("file://{}", src.display());
         let o = CloneOpts { url: url.clone(), shallow: true, dest: default_dest(&wd, &url).unwrap(), ..Default::default() };
         clone_into_bot(&home, &o, &AtomicBool::new(false), |_| {}).unwrap();
@@ -355,7 +355,7 @@ mod tests {
         let t = tmpdir("stays");
         let src = source(&t);
         let root = bots_root(&t);
-        let (home, wd) = crate::bot::create_standalone(&root, "stays", None, &t.join("workdirs"), crate::bot::Agent::Claude, None).unwrap();
+        let (home, wd) = crate::bot::create_standalone(&root, "stays", None, &t.join("workdirs"), &crate::bot::NewOpts::default()).unwrap();
         let bad = CloneOpts { url: t.join("missing").to_string_lossy().into(), dest: wd.join("missing"), ..Default::default() };
         assert!(clone_into_bot(&home, &bad, &AtomicBool::new(false), |_| {}).is_err());
         assert!(home.join("bot.yaml").is_file() && wd.is_dir());

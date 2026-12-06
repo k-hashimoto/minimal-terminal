@@ -163,6 +163,20 @@ fn role_worker(team: &str, lead: &str, worker: &str) -> String {
 /// Make the team: both bots (sharing one new workdir `<workdir_base>/<random>`), linked both ways, ROLE.md, team file.
 /// Refuses an existing team or bot. On a failure half way, everything made so far is removed again.
 pub fn create(root: &Path, teams: &Path, name: &str, workdir_base: &Path) -> Result<TeamConfig, String> {
+    create_with(root, teams, name, workdir_base, &TeamOpts::default())
+}
+
+/// What the creation form decides for both bots of a team (#173): the same profiles and extra links on each.
+#[derive(Clone, Debug, Default)]
+pub struct TeamOpts {
+    /// `None`: `profiles::DEFAULT_PROFILES`.
+    pub profiles: Option<Vec<String>>,
+    /// Bots (or `owner`) both team bots may message, besides each other.
+    pub links: Vec<String>,
+}
+
+/// [`create`] with the profiles and links of the bots.
+pub fn create_with(root: &Path, teams: &Path, name: &str, workdir_base: &Path, opts: &TeamOpts) -> Result<TeamConfig, String> {
     validate_name(name)?;
     let cfg = TeamConfig { name: name.into(), lead: format!("{name}{LEAD_SUFFIX}"), worker: format!("{name}{WORKER_SUFFIX}") };
     let file = team_file(teams, name);
@@ -175,7 +189,7 @@ pub fn create(root: &Path, teams: &Path, name: &str, workdir_base: &Path) -> Res
         }
     }
     let mut made_dirs: Vec<PathBuf> = Vec::new();
-    let result = build(root, teams, &cfg, workdir_base, &mut made_dirs, &file);
+    let result = build(root, teams, &cfg, workdir_base, opts, &mut made_dirs, &file);
     if result.is_err() {
         let _ = std::fs::remove_file(&file);
         for d in made_dirs.iter().rev() {
@@ -190,6 +204,7 @@ fn build(
     teams: &Path,
     cfg: &TeamConfig,
     workdir_base: &Path,
+    opts: &TeamOpts,
     made: &mut Vec<PathBuf>,
     file: &Path,
 ) -> Result<(), String> {
@@ -202,8 +217,8 @@ fn build(
         let home = root.join(b);
         made.push(home.clone()); // before create: a half-written home is removed too
         // The worker is linked to the lead on creation, which links them both ways.
-        let links: Vec<String> = link.into_iter().cloned().collect();
-        bot::create_linked(root, b, &workdir, &links)?;
+        let links: Vec<String> = link.into_iter().cloned().chain(opts.links.iter().cloned()).collect();
+        bot::create_linked(root, b, &workdir, &links, opts.profiles.clone())?;
         std::fs::write(home.join("ROLE.md"), role).map_err(|e| format!("cannot write {}: {e}", home.display()))?;
     }
     std::fs::create_dir_all(teams).map_err(|e| format!("cannot create {}: {e}", teams.display()))?;
@@ -228,12 +243,12 @@ pub fn delete(root: &Path, teams: &Path, name: &str, trash: Option<&Path>) -> Re
 
 /// Sidebar "new team": the typed name (surrounding spaces ignored) goes through the same `create` as the CLI,
 /// The error is shown as is in the prompt.
-pub fn create_from_input(root: &Path, teams: &Path, input: &str, workdir_base: &Path) -> Result<TeamConfig, String> {
+pub fn create_from_input(root: &Path, teams: &Path, input: &str, workdir_base: &Path, opts: &TeamOpts) -> Result<TeamConfig, String> {
     let name = input.trim();
     if name.is_empty() {
         return Err("Enter a team name".into());
     }
-    create(root, teams, name, workdir_base)
+    create_with(root, teams, name, workdir_base, opts)
 }
 
 /// Sidebar delete: the same `delete` as the CLI, and the notice for the toast.
@@ -424,6 +439,28 @@ mod tests {
     }
 
     #[test]
+    fn a_team_gets_the_given_profiles_and_links_on_both_bots_and_defaults_have_no_write_profile() {
+        let (root, teams, wd) = setup("opts");
+        let ext_wd = wd.parent().unwrap().join("extwd");
+        std::fs::create_dir_all(&ext_wd).unwrap();
+        bot::create_linked(&root, "ext", &ext_wd, &[], None).unwrap();
+        let plain = create(&root, &teams, "p", &wd).unwrap();
+        for b in [&plain.lead, &plain.worker] {
+            let m = std::fs::read_to_string(root.join(b).join("bot.yaml")).unwrap();
+            assert!(m.contains("profiles:") && m.contains("git-read") && !m.contains("git-write") && !m.contains("gh-write"), "{b}: {m}");
+        }
+        let opts = TeamOpts { profiles: Some(vec!["base".into(), "git-write".into()]), links: vec!["ext".into(), "owner".into()] };
+        let cfg = create_with(&root, &teams, "q", &wd, &opts).unwrap();
+        let man = |b: &str| -> crate::unit::Manifest { serde_yaml_ng::from_str(&std::fs::read_to_string(root.join(b).join("bot.yaml")).unwrap()).unwrap() };
+        let (lead, worker, ext) = (man(&cfg.lead), man(&cfg.worker), man("ext"));
+        assert_eq!(lead.profiles, vec!["base", "git-write"]);
+        assert_eq!(worker.profiles, vec!["base", "git-write"]);
+        assert!(lead.links.contains(&"ext".to_string()) && lead.links.contains(&"owner".to_string()) && lead.links.contains(&cfg.worker));
+        assert!(worker.links.contains(&cfg.lead) && worker.links.contains(&"ext".to_string()));
+        assert!(ext.links.contains(&cfg.lead) && ext.links.contains(&cfg.worker), "links are two-way: {:?}", ext.links);
+    }
+
+    #[test]
     fn delete_removes_bots_and_team_file_but_not_workdirs() {
         let (root, teams, wd) = setup("del");
         let cfg = create(&root, &teams, "e", &wd).unwrap();
@@ -472,15 +509,15 @@ mod tests {
     #[test]
     fn sidebar_create_trims_validates_and_reuses_create() {
         let (root, teams, wd) = setup("ui-create");
-        assert!(create_from_input(&root, &teams, "  ", &wd).unwrap_err().contains("Enter"));
+        assert!(create_from_input(&root, &teams, "  ", &wd, &TeamOpts::default()).unwrap_err().contains("Enter"));
         for bad in ["a b", "../x", "-a", &"a".repeat(64)] {
-            assert!(create_from_input(&root, &teams, bad, &wd).is_err(), "{bad}");
+            assert!(create_from_input(&root, &teams, bad, &wd, &TeamOpts::default()).is_err(), "{bad}");
         }
         assert!(!teams.exists() && std::fs::read_dir(&root).unwrap().next().is_none());
-        let cfg = create_from_input(&root, &teams, " alpha ", &wd).unwrap();
+        let cfg = create_from_input(&root, &teams, " alpha ", &wd, &TeamOpts::default()).unwrap();
         assert_eq!((cfg.name.as_str(), cfg.lead.as_str(), cfg.worker.as_str()), ("alpha", "alpha-lead", "alpha-w1"));
         assert!(root.join("alpha-lead/bot.yaml").is_file() && root.join("alpha-w1/bot.yaml").is_file());
-        assert!(create_from_input(&root, &teams, "alpha", &wd).unwrap_err().contains("already exists"));
+        assert!(create_from_input(&root, &teams, "alpha", &wd, &TeamOpts::default()).unwrap_err().contains("already exists"));
     }
 
     #[test]

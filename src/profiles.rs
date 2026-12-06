@@ -20,9 +20,12 @@ use crate::unit::Effective;
 
 /// Every standard profile, in the order they are listed.
 pub const STANDARD: [&str; 6] = ["base", "git-read", "git-write", "git-push", "gh-read", "gh-write"];
-/// What a new bot gets: `base`, the read-only `git-read` / `gh-read`, and `git-write` / `gh-write` (which also open
-/// `~/Library/Keychains` and `~/.config/gh` for reading). `git-push` is never a default.
-pub const DEFAULT_PROFILES: [&str; 5] = ["base", "git-read", "git-write", "gh-read", "gh-write"];
+/// What a new bot gets (GUI and `bot create`): `base` and the read-only `git-read` / `gh-read`. The write profiles
+/// (`git-write`, `gh-write`, which also open `~/Library/Keychains` and `~/.config/gh` for reading) and `git-push`
+/// are off until the owner adds them (#173).
+pub const DEFAULT_PROFILES: [&str; 3] = ["base", "git-read", "gh-read"];
+/// The profiles of the sample bots `mt-pdm` / `mt-dev`: they commit, push and open PRs.
+pub const SAMPLE_PROFILES: [&str; 6] = ["base", "git-read", "git-write", "git-push", "gh-read", "gh-write"];
 
 fn exec(cmd: &str, args: &[&str]) -> ProfileGrant {
     ProfileGrant::Exec(ExecRule { exec: cmd.to_string(), args: args.iter().map(|a| a.to_string()).collect() })
@@ -381,6 +384,9 @@ mod tests {
         // `git-push` alone: no profile denies every push (a deny would win over the allow).
         assert!(DEFAULT_PROFILES.iter().all(|d| STANDARD.contains(d)));
         assert!(!DEFAULT_PROFILES.contains(&"git-push"));
+        // No write profile by default (#173); the samples keep theirs.
+        assert_eq!(DEFAULT_PROFILES, ["base", "git-read", "gh-read"]);
+        assert!(SAMPLE_PROFILES.iter().all(|d| STANDARD.contains(d)));
         assert_eq!(STANDARD.len(), 6);
         for n in STANDARD {
             assert!(!all_deny(&standard(n).unwrap()).contains(&"git push*".to_string()), "{n}");
