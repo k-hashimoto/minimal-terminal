@@ -66,11 +66,22 @@ pub fn manifest_yaml(m: &Manifest) -> String {
     if !m.links.is_empty() {
         top.insert(s("links"), Value::Sequence(m.links.iter().map(|x| s(x)).collect()));
     }
+    if let Some(r) = &m.repo {
+        top.insert(s("repo"), s(r));
+    }
     serde_yaml_ng::to_string(&Value::Mapping(top)).unwrap_or_default()
 }
 
 fn manifest_path(root: &Path, name: &str) -> PathBuf {
     root.join("bots").join(name).join("bot.yaml")
+}
+
+/// Record `repo: <url>` in the bot.yaml of the bot home `home` (after a successful clone, #161).
+pub fn set_repo(home: &Path, url: &str) -> Result<(), String> {
+    let path = home.join("bot.yaml");
+    let mut m = read_manifest(&path)?;
+    m.repo = Some(url.to_string());
+    std::fs::write(&path, manifest_yaml(&m)).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
 fn read_manifest(path: &Path) -> Result<Manifest, String> {
@@ -330,6 +341,7 @@ pub fn create(root: &Path, user_home: Option<&Path>, o: &CreateOpts) -> Result<C
             profiles: profiles.clone(),
             grants: vec![],
             links: o.links.clone(),
+            repo: None,
         };
         let staging = root.join("bots").join(format!(".new-{name}-{}", bot::random_suffix()));
         tx.create_dir(&staging)?;
@@ -635,6 +647,7 @@ mod tests {
             profiles: vec!["base".into()],
             grants: vec![Grant { path: "locks/**".into(), verbs: vec![unit::Verb::Lock, unit::Verb::Read] }],
             links: vec!["b".into(), "owner".into()],
+            repo: Some("https://h/o/r.git".into()),
         };
         let y = manifest_yaml(&m);
         assert_eq!(serde_yaml_ng::from_str::<Manifest>(&y).unwrap(), m);
@@ -642,6 +655,9 @@ mod tests {
         let bare = Manifest { agent: None, profiles: vec![], grants: vec![], links: vec![], fs: unit::Fs { home: Some("bots/a".into()), ..Default::default() }, ..m };
         let y = manifest_yaml(&bare);
         assert!(!y.contains("profiles") && !y.contains("grants") && !y.contains("links") && !y.contains("workdir"), "{y}");
+        assert!(y.contains("repo: https://h/o/r.git"), "{y}");
+        let no_repo = Manifest { repo: None, ..bare };
+        assert!(!manifest_yaml(&no_repo).contains("repo"));
     }
 
     #[test]

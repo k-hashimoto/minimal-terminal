@@ -36,9 +36,11 @@ profiles: [base, git-read, gh-read]    # 新しい bot の既定
 grants:                                # 個別の権限(path + verbs)
   - { path: ~/work/shared, verbs: [read, write] }
 links: [mt-dev, owner]                 # 送ってよい相手
+repo: https://github.com/owner/repo.git   # 任意。作成時に workdir へ clone した repo(#161)
 ```
 
 - `grants` の `verbs` は `read` / `write` / `create`。**どの bot の送信箱・受信箱・ホームに対する権限も書けない**(`grant-channel`、`grant-own-place`)。所有者のいない場所も書けない(`grant-ownerless`)。
+- `repo` は作成時の clone が成功したときだけアプリ/`bot create --repo` が書く記録で、`bot doctor` は中身を検査しない(任意の文字列)。`bot copy` は引き継がない。
 - `links` は双方向のときだけ成立する(自分が相手を、相手が自分を持つ)。片側だけだと `link-one-sided`。`owner` は持ち主宛てで、`bot create` の既定には入らない(`--link owner` か manifest に足す)。
 - 検査は `bot doctor [--write]`。`--write` で、エラーが無いときに `.run/effective-grants.yaml`(各権限の出どころつき)を作り直し、前回からの変更を bot ごとに表示する。サンドボックスや権限ルールが変わった bot は、実行中のセッションを再起動するまで古いまま。`links` は次の配送から効く。
 

@@ -31,6 +31,7 @@ mod ipc_proto;
 mod largefile;
 mod openplan;
 mod profiles;
+mod repo_clone;
 mod shared;
 mod prompt;
 mod search;

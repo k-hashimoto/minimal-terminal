@@ -109,6 +109,9 @@ pub struct Manifest {
     pub grants: Vec<Grant>,
     #[serde(default)]
     pub links: Vec<String>,
+    /// The repository cloned into the workdir when the bot was created (#161). Free text, not checked by doctor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
 }
 
 /// A command permission (`git status*`): an allow in a profile's `grants`, or an entry of its `deny`.
