@@ -17,7 +17,7 @@ const USAGE: &str = "\
 usage: minimal-terminal bot <command>
 
 commands:
-  create [NAME] [--workdir DIR] [--agent claude|agy] [--model M] [--profile P]... [--no-profiles] [--link BOT]... [--root DIR] [--no-open]
+  create [NAME] [--workdir DIR] [--repo URL [--branch B] [--depth 1]] [--agent claude|agy] [--model M] [--profile P]... [--no-profiles] [--link BOT]... [--root DIR] [--no-open]
                                   make a bot unit: home, outbox, mailbox and manifest together (asks for what is not given;
                                   an empty workdir = a new one under the root's workdirs/). --link also adds the new bot to
                                   the other side's links; profiles default to base, git-read and gh-read (--profile replaces them,
@@ -572,11 +572,18 @@ fn create_cmd(args: &[String]) -> Result<(), String> {
     use std::io::IsTerminal;
     owner_only()?;
     let (mut name, mut workdir, mut root, mut open) = (None, None, None, true);
+    let (mut repo, mut branch, mut shallow) = (None::<String>, None::<String>, false);
     let mut opts = unit_ops::CreateOpts::default();
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--workdir" => workdir = Some(it.next().ok_or("--workdir needs a value")?.clone()),
+            "--repo" => repo = Some(it.next().ok_or("--repo needs a value")?.clone()),
+            "--branch" => branch = Some(it.next().ok_or("--branch needs a value")?.clone()),
+            "--depth" => match it.next().map(String::as_str) {
+                Some("1") => shallow = true,
+                _ => return Err("--depth only accepts 1".into()),
+            },
             "--agent" => opts.agent_kind = it.next().ok_or("--agent needs a value")?.clone(),
             "--model" => opts.model = Some(it.next().ok_or("--model needs a value")?.clone()),
             "--profile" => opts.profiles.get_or_insert_with(Vec::new).push(it.next().ok_or("--profile needs a value")?.clone()),
@@ -605,6 +612,20 @@ fn create_cmd(args: &[String]) -> Result<(), String> {
         let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
         opts.workdir = Some(bot::resolve_workdir(&workdir, user_home().as_deref(), &cwd)?);
     }
+    if repo.is_none() && (branch.is_some() || shallow) {
+        return Err("--branch and --depth need --repo".into());
+    }
+    // Refuse a clone that cannot happen before anything is made (same rules as the new-bot dialog).
+    let planned = match &repo {
+        Some(url) => {
+            if opts.workdir.as_deref().is_some_and(|w| !crate::repo_clone::is_empty_or_missing(w)) {
+                return Err("--repo needs an empty workdir (the given one is not empty)".into());
+            }
+            let name = crate::repo_clone::repo_name(url).ok_or_else(|| format!("cannot get a repository name from `{url}`"))?;
+            Some((url.trim().to_string(), name))
+        }
+        None => None,
+    };
     let c = unit_ops::create(&root, user_home().as_deref(), &opts)?;
     println!("created {}", c.home.display());
     println!("workdir {}{}", c.workdir.display(), if c.new_workdir { " (new)" } else { "" });
@@ -613,6 +634,17 @@ fn create_cmd(args: &[String]) -> Result<(), String> {
     }
     if !c.regenerated {
         eprintln!("note: .run/effective-grants.yaml was not regenerated (bot doctor reports errors above)");
+    }
+    // The bot is made first and stays when the clone fails (only a successful clone records `repo:`).
+    let mut clone_err = None;
+    if let Some((url, name)) = planned {
+        let o = crate::repo_clone::CloneOpts { url, branch, shallow, dest: c.workdir.join(name) };
+        println!("cloning {} into {}", o.url, o.dest.display());
+        let no_cancel = std::sync::atomic::AtomicBool::new(false);
+        match crate::repo_clone::clone_into_bot(&c.home, &o, &no_cancel, |l| eprintln!("{l}")) {
+            Ok(()) => println!("repo recorded in {}", c.home.join("bot.yaml").display()),
+            Err(e) => clone_err = Some(format!("clone failed (the bot was created without it): {e}")),
+        }
     }
     let files = [c.home.join("ROLE.md"), c.home.join("bot.yaml")];
     let opened = open
@@ -623,7 +655,7 @@ fn create_cmd(args: &[String]) -> Result<(), String> {
         println!("write the bot's role in {}", files[0].display());
     }
     println!("then: minimal-terminal bot run {}", opts.name);
-    Ok(())
+    clone_err.map_or(Ok(()), Err)
 }
 
 /// `bot rename OLD NEW [--root DIR]`: name, paths and the other manifests' `links` / `grants` together.

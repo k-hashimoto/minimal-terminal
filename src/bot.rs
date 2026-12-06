@@ -195,6 +195,12 @@ fn create_unit(root: &Path, name: &str, workdir: &Path, model: Option<String>, a
 /// Sidebar "new bot": make a standalone bot named by `input`, with its own workdir `<workdir_base>/<random>`
 /// (same place as team bots). Nothing is left behind on failure.
 pub fn create_from_input(root: &Path, input: &str, workdir_base: &Path) -> Result<PathBuf, String> {
+    create_standalone(root, input, None, workdir_base).map(|(home, _)| home)
+}
+
+/// [`create_from_input`] that can use an existing directory as the workdir (`existing`, which is never removed)
+/// and also returns the workdir. Used by the new-bot dialog when a repository is cloned (#161).
+pub fn create_standalone(root: &Path, input: &str, existing: Option<&Path>, workdir_base: &Path) -> Result<(PathBuf, PathBuf), String> {
     let name = input.trim();
     if name.is_empty() {
         return Err("Enter a bot name".into());
@@ -203,11 +209,19 @@ pub fn create_from_input(root: &Path, input: &str, workdir_base: &Path) -> Resul
     if root.join(name).exists() {
         return Err(format!("bot `{name}` already exists"));
     }
+    if let Some(w) = existing {
+        if !w.is_dir() {
+            return Err(format!("workdir {} is not a directory", w.display()));
+        }
+        return create(root, name, w).map(|h| (h, w.to_path_buf()));
+    }
     let workdir = workdir_base.join(random_suffix());
     std::fs::create_dir_all(&workdir).map_err(|e| format!("cannot create {}: {e}", workdir.display()))?;
-    create(root, name, &workdir).inspect_err(|_| {
-        let _ = std::fs::remove_dir(&workdir);
-    })
+    create(root, name, &workdir)
+        .inspect_err(|_| {
+            let _ = std::fs::remove_dir(&workdir);
+        })
+        .map(|h| (h, workdir))
 }
 
 /// What `bot copy` does besides copying the role.

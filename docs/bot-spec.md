@@ -25,7 +25,7 @@ Orca の bot を参考に、「設定済みの Claude Code セッションを一
 アプリの端末ペイン内から使う (IPC: `MINIMAL_TERMINAL_IPC`。`mt-edit` と同じソケット)。
 
 ```
-minimal-terminal bot create [NAME] [--workdir DIR]
+minimal-terminal bot create [NAME] [--workdir DIR] [--repo URL [--branch B] [--depth 1]]
 minimal-terminal bot run <name> [--continue | --resume ID]
 minimal-terminal bot list
 minimal-terminal bot sessions <name>
@@ -35,6 +35,7 @@ minimal-terminal bot delete <name> [--yes]
 ```
 
 - `create`: NAME、続けて workdir を対話入力 (引数で省略可)。workdir は `~` 展開し、存在するディレクトリのみ許可して絶対パスで保存。`--workdir` なしで workdir の質問に空 Enter を返すと、`bot copy` と同じく `~/.minimal-terminal/workdirs/<random>` に専用ディレクトリを新規作成して使う (#131。`--workdir ''` と明示した空文字は従来どおりエラー)。ファイル生成後、新規ペインのエディタで `ROLE.md` を開く。
+- `create --repo URL` (#161): bot を作った後、workdir の `<repo名>/` に `git clone` する(`--branch B`、`--depth 1` は浅い clone)。clone はアプリ側のプロセスが実行する(bot のサンドボックスは `.git/config` と hooks への書き込みを拒否するため)。認証は既存の環境(ssh-agent、credential helper)を使い、トークンは保存しない。`--workdir` が空でないと拒否、clone 先が空でなければ上書きせずエラー。成功したときだけ bot.yaml に `repo: URL` を記録する。失敗しても bot は残り、終了コードは 1。GUI の新規 bot ダイアログ(「リポジトリを clone する」、既定オフ)も同じ処理(`src/repo_clone.rs`)を使い、進捗表示・キャンセル(途中の clone 先を削除)・「再試行」「clone なしで続行」がある。
 - `run`: workdir を cwd とする新規ペインで下記を実行 (IPC op `term`)。`--continue` は `claude --continue` を付け前回会話を再開する。`NN` は連番 (下記「セッション名」)。
   ```
   claude --name 'mt-bot-<name>-NN' --append-system-prompt-file <.run/<session>.intro.md> --settings <.run/<session>.settings.json> [--model M] [--continue | --resume <id>]
