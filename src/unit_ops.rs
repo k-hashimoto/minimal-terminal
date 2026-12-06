@@ -303,12 +303,12 @@ pub fn create(root: &Path, user_home: Option<&Path>, o: &CreateOpts) -> Result<C
         for d in ["locks", "conversations", "tasks/todo", "tasks/doing", "tasks/done"] {
             tx.mkdir_p(&root.join(d))?;
         }
-        // The standard profiles a new bot refers to must exist (existing files are never touched).
+        // Every standard profile is written when it is missing, not only the ones this bot uses (#162): the owner can
+        // then add a write profile without a separate `bot profiles init`. The files grant nothing by themselves,
+        // and existing files are never touched.
         tx.mkdir_p(&root.join("system/profiles"))?;
         for (n, yaml) in profiles::missing(root) {
-            if profiles.contains(&n) {
-                tx.write(&profiles::profile_path(root, &n), &yaml)?;
-            }
+            tx.write(&profiles::profile_path(root, &n), &yaml)?;
         }
         // The workdir.
         let (workdir_str, workdir, new_workdir) = match &o.workdir {
@@ -609,10 +609,10 @@ mod tests {
             self.0.join(rel).exists()
         }
         fn create(&self, name: &str) -> Created {
-            create(&self.0, None, &CreateOpts { name: name.into(), ..Default::default() }).unwrap()
+            create(&self.0, Some(Path::new("/Users/me")), &CreateOpts { name: name.into(), ..Default::default() }).unwrap()
         }
         fn doctor(&self) -> unit::Report {
-            unit::check(&self.0, None)
+            unit::check(&self.0, Some(Path::new("/Users/me")))
         }
         fn tree(&self) -> Vec<String> {
             fn walk(d: &Path, base: &Path, out: &mut Vec<String>) {
@@ -681,6 +681,31 @@ mod tests {
     }
 
     #[test]
+    fn create_writes_every_standard_profile_but_assigns_only_the_defaults_and_keeps_existing_files() {
+        let names = ["base", "git-read", "git-write", "git-push", "gh-read", "gh-write"];
+        // Default profiles: all six files appear, the bot gets the three defaults only.
+        let fx = Fx::new();
+        fx.write("system/profiles/gh-read.yaml", "name: gh-read\n");
+        fx.create("a");
+        for n in names {
+            assert!(fx.exists(&format!("system/profiles/{n}.yaml")), "{n}");
+        }
+        assert_eq!(fx.read("system/profiles/gh-read.yaml"), "name: gh-read\n", "an existing file is kept");
+        assert_eq!(read_manifest(&manifest_path(&fx.0, "a")).unwrap().profiles, vec!["base", "git-read", "gh-read"]);
+        // `--profile base` only: the other files are still written, and nothing extra is granted.
+        let fx = Fx::new();
+        let o = CreateOpts { name: "b".into(), profiles: Some(vec!["base".into()]), ..Default::default() };
+        create(&fx.0, Some(Path::new("/Users/me")), &o).unwrap();
+        for n in names {
+            assert!(fx.exists(&format!("system/profiles/{n}.yaml")), "{n}");
+        }
+        assert_eq!(read_manifest(&manifest_path(&fx.0, "b")).unwrap().profiles, vec!["base"]);
+        let r = fx.doctor();
+        assert_eq!((r.errors(), r.warnings()), (0, 0), "{:?}", r.diags.iter().map(|d| d.to_string()).collect::<Vec<_>>());
+        assert!(!r.effective.units["b"].grants.iter().any(|g| g.path.contains("Keychains")));
+    }
+
+    #[test]
     fn create_takes_an_existing_workdir_agent_model_profiles_and_links_both_ways() {
         let fx = Fx::new();
         fx.create("b");
@@ -695,7 +720,7 @@ mod tests {
             profiles: Some(vec!["git-read".into()]),
             links: vec!["b".into(), "owner".into()],
         };
-        let c = create(&fx.0, None, &o).unwrap();
+        let c = create(&fx.0, Some(Path::new("/Users/me")), &o).unwrap();
         assert!(!c.new_workdir && c.workdir == work);
         let m = read_manifest(&manifest_path(&fx.0, "a")).unwrap();
         assert_eq!((m.agent.as_ref().unwrap().kind.as_str(), m.agent.as_ref().unwrap().model.as_deref()), ("agy", Some("m1")));
@@ -711,7 +736,7 @@ mod tests {
         let fx = Fx::new();
         fx.create("a");
         let before = fx.tree();
-        let try_create = |o: CreateOpts| create(&fx.0, None, &o).unwrap_err();
+        let try_create = |o: CreateOpts| create(&fx.0, Some(Path::new("/Users/me")), &o).unwrap_err();
         let base = || CreateOpts { name: "new".into(), ..Default::default() };
         assert!(try_create(CreateOpts { name: "a".into(), ..base() }).contains("taken"));
         assert!(try_create(CreateOpts { name: "bad name".into(), ..base() }).contains("letters, digits"));
@@ -732,7 +757,7 @@ mod tests {
         let fx = Fx::new();
         fx.create("a");
         let before = fx.tree();
-        let e = create(&fx.0, None, &CreateOpts { name: "x".into(), profiles: Some(vec!["ghost".into()]), ..Default::default() }).unwrap_err();
+        let e = create(&fx.0, Some(Path::new("/Users/me")), &CreateOpts { name: "x".into(), profiles: Some(vec!["ghost".into()]), ..Default::default() }).unwrap_err();
         assert!(e.contains("bot doctor") && e.contains("profile-missing"), "{e}");
         assert_eq!(fx.tree(), before, "everything, including the new workdir, was put back");
     }
@@ -749,7 +774,7 @@ mod tests {
 
     fn pair(fx: &Fx) {
         fx.create("a");
-        create(&fx.0, None, &CreateOpts { name: "b".into(), links: vec!["a".into()], ..Default::default() }).unwrap();
+        create(&fx.0, Some(Path::new("/Users/me")), &CreateOpts { name: "b".into(), links: vec!["a".into()], ..Default::default() }).unwrap();
         // a gets a grant into b's home and a lock grant.
         let path = manifest_path(&fx.0, "a");
         let mut m = read_manifest(&path).unwrap();
@@ -766,7 +791,7 @@ mod tests {
         pair(&fx);
         fx.write("bots/b/ROLE.md", "I am b. Ask b-helper for help.\n");
         fx.write("mailbox/b/pending/a__1.md", "x");
-        let r = rename(&fx.0, None, "b", "bee").unwrap();
+        let r = rename(&fx.0, Some(Path::new("/Users/me")), "b", "bee").unwrap();
         assert!(r.regenerated);
         for p in ["bots/bee/bot.yaml", "outbox/bee", "mailbox/bee/pending/a__1.md"] {
             assert!(fx.exists(p), "{p}");
@@ -796,7 +821,7 @@ mod tests {
         let fx = Fx::new();
         fx.create("a");
         fx.write("bots/a/AGENTS.md", "# a\nCall a-team when stuck.\n and a too\n");
-        let r = rename(&fx.0, None, "a", "z").unwrap();
+        let r = rename(&fx.0, Some(Path::new("/Users/me")), "a", "z").unwrap();
         assert_eq!(fx.read("bots/z/AGENTS.md"), "# a\nCall a-team when stuck.\n and a too\n");
         let lines: Vec<&String> = r.notes.iter().filter(|n| n.starts_with("AGENTS.md")).collect();
         assert_eq!(lines.len(), 2, "{lines:?}");
@@ -807,13 +832,13 @@ mod tests {
     fn rename_refuses_and_undoes() {
         let fx = Fx::new();
         pair(&fx);
-        assert!(rename(&fx.0, None, "ghost", "x").unwrap_err().contains("no such bot"));
-        assert!(rename(&fx.0, None, "a", "b").unwrap_err().contains("taken"));
-        assert!(rename(&fx.0, None, "a", "owner").unwrap_err().contains("reserved"));
+        assert!(rename(&fx.0, Some(Path::new("/Users/me")), "ghost", "x").unwrap_err().contains("no such bot"));
+        assert!(rename(&fx.0, Some(Path::new("/Users/me")), "a", "b").unwrap_err().contains("taken"));
+        assert!(rename(&fx.0, Some(Path::new("/Users/me")), "a", "owner").unwrap_err().contains("reserved"));
         // A manifest that cannot be rewritten stops the operation before anything moves.
         fx.write("bots/c/bot.yaml", "version: 1\nname: c\nbogus: 1\n");
         let before = fx.tree();
-        let e = rename(&fx.0, None, "a", "z").unwrap_err();
+        let e = rename(&fx.0, Some(Path::new("/Users/me")), "a", "z").unwrap_err();
         assert!(e.contains("bot.yaml"), "{e}");
         assert_eq!(fx.tree(), before);
     }
@@ -824,11 +849,11 @@ mod tests {
         fx.create("a");
         let before = fx.tree();
         // An outbox without a bot is a doctor error: the step is put back.
-        let e = atomically(&fx.0, None, |tx| tx.create_dir(&fx.0.join("outbox/orphan"))).unwrap_err();
+        let e = atomically(&fx.0, Some(Path::new("/Users/me")), |tx| tx.create_dir(&fx.0.join("outbox/orphan"))).unwrap_err();
         assert!(e.contains("orphan-box") && e.contains("nothing was changed"), "{e}");
         assert_eq!(fx.tree(), before);
         // A failing step undoes the earlier ones too.
-        let r: Result<(), String> = atomically(&fx.0, None, |tx| {
+        let r: Result<(), String> = atomically(&fx.0, Some(Path::new("/Users/me")), |tx| {
             tx.write(&fx.0.join("note.txt"), "x")?;
             tx.create_dir(&fx.0.join("outbox/a"))
         });
@@ -836,7 +861,7 @@ mod tests {
         assert_eq!(fx.tree(), before);
         // Errors that were already there do not block an operation that adds none.
         fx.write("bots/broken/bot.yaml", "version: 1\nname: broken\nbogus: 1\n");
-        assert!(atomically(&fx.0, None, |tx| tx.write(&fx.0.join("note.txt"), "x")).is_ok());
+        assert!(atomically(&fx.0, Some(Path::new("/Users/me")), |tx| tx.write(&fx.0.join("note.txt"), "x")).is_ok());
         assert!(fx.exists("note.txt"));
     }
 
@@ -858,7 +883,7 @@ mod tests {
         fx.write(&format!("{work}/keep.txt"), "mine");
         let trash = fx.0.join("trash");
         std::fs::create_dir_all(&trash).unwrap();
-        let r = delete(&fx.0, None, "b", Some(&trash), false).unwrap();
+        let r = delete(&fx.0, Some(Path::new("/Users/me")), "b", Some(&trash), false).unwrap();
         let Deleted::Trashed(folder) = r.deleted else { panic!("{:?}", r.deleted) };
         assert_eq!(folder, trash.join("b"));
         assert!(folder.join("bots/bot.yaml").is_file() && folder.join("outbox").is_dir() && folder.join("mailbox/pending").is_dir());
@@ -872,7 +897,7 @@ mod tests {
         assert!(!r.regenerated, "errors remain, so the effective list is not rewritten");
         // A second delete of the same name gets a fresh trash folder.
         fx.create("b");
-        let r2 = delete(&fx.0, None, "b", Some(&trash), false).unwrap();
+        let r2 = delete(&fx.0, Some(Path::new("/Users/me")), "b", Some(&trash), false).unwrap();
         assert_eq!(r2.deleted, Deleted::Trashed(trash.join("b 1")));
     }
 
@@ -880,7 +905,7 @@ mod tests {
     fn delete_with_fix_refs_cleans_the_other_manifests() {
         let fx = Fx::new();
         pair(&fx);
-        let r = delete(&fx.0, None, "b", None, true).unwrap();
+        let r = delete(&fx.0, Some(Path::new("/Users/me")), "b", None, true).unwrap();
         assert_eq!(r.deleted, Deleted::Removed);
         assert!(r.regenerated);
         let a = read_manifest(&manifest_path(&fx.0, "a")).unwrap();
@@ -895,15 +920,15 @@ mod tests {
     fn delete_refuses_what_is_not_a_bot_home() {
         let fx = Fx::new();
         fx.create("a");
-        assert!(delete(&fx.0, None, "ghost", None, false).unwrap_err().contains("no such bot"));
-        assert!(delete(&fx.0, None, "../a", None, false).unwrap_err().contains("not a bot name"));
+        assert!(delete(&fx.0, Some(Path::new("/Users/me")), "ghost", None, false).unwrap_err().contains("no such bot"));
+        assert!(delete(&fx.0, Some(Path::new("/Users/me")), "../a", None, false).unwrap_err().contains("not a bot name"));
         std::fs::create_dir_all(fx.0.join("bots/plain")).unwrap();
-        assert!(delete(&fx.0, None, "plain", None, false).unwrap_err().contains("no bot.yaml"));
+        assert!(delete(&fx.0, Some(Path::new("/Users/me")), "plain", None, false).unwrap_err().contains("no bot.yaml"));
         assert!(fx.exists("bots/plain") && fx.exists("bots/a"));
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(fx.0.join("bots/a"), fx.0.join("bots/link")).unwrap();
-            assert!(delete(&fx.0, None, "link", None, false).is_err());
+            assert!(delete(&fx.0, Some(Path::new("/Users/me")), "link", None, false).is_err());
             assert!(fx.exists("bots/a/bot.yaml"));
         }
     }

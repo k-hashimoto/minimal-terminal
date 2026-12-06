@@ -340,7 +340,7 @@ mod tests {
         assert!(wd.join("src-repo/a.txt").is_file());
         let yaml = std::fs::read_to_string(home.join("bot.yaml")).unwrap();
         assert!(yaml.contains(&format!("repo: {url}")), "{yaml}");
-        let r = crate::unit::check(root.parent().unwrap(), None);
+        let r = crate::unit::check(root.parent().unwrap(), Some(Path::new("/Users/me")));
         assert!(!r.has_errors(), "{:?}", r.diags.iter().map(|d| d.to_string()).collect::<Vec<_>>());
         // (an existing workdir is given so the real workdirs root is never touched)
         let cw = t.join("copy-workdir");

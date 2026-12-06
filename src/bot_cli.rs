@@ -773,6 +773,12 @@ fn profiles_cmd(args: &[String]) -> i32 {
         return 2;
     };
     if init {
+        // An unedited git-read.yaml of before #162 (it denied every `push*`) is brought up to date first.
+        match profiles::update_legacy_git_read(&root) {
+            Ok(true) => println!("updated git-read (no longer denies `git push*`; git-push decides). Restart running bots to apply."),
+            Ok(false) => {}
+            Err(note) => eprintln!("warning: {note}"),
+        }
         match profiles::install_missing(&root) {
             Ok(done) if done.is_empty() => println!("all standard profiles exist"),
             Ok(done) => println!("wrote {} in {}", done.join(", "), root.join("system/profiles").display()),
