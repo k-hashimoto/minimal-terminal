@@ -49,12 +49,12 @@ fn destructive() -> Vec<ExecRule> {
                 // Rules are prefix matches, so the same push with the flag after the remote / branch needs its own
                 // pattern. A `*` in the middle cannot use the `:*` form (Claude Code reads it literally and warns), so
                 // `bash_rules` writes these as `Bash(git push * -f*)`. A test fixes the generated rule.
+                // `push * :*` (delete by `:branch`) is left out: a rule ending in `:*` is always read as the legacy prefix form.
                 "push * --force*",
                 "push * -f*",
                 "push * +*",
                 "push --delete*",
                 "push * --delete*",
-                "push * :*",
             ],
         ),
         rule("gh", &["pr merge*", "repo delete*", "release delete*"]),
@@ -588,7 +588,6 @@ mod tests {
             "Bash(git push * +*)",
             "Bash(git push --delete:*)",
             "Bash(git push * --delete*)",
-            "Bash(git push * :*)",
         ] {
             assert!(deny.contains(&want.to_string()), "{want} in {deny:?}");
         }
