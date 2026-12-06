@@ -100,7 +100,7 @@ pub fn bash_rules(exec: &str, args: &[String]) -> Vec<String> {
         .collect()
 }
 
-fn exec_rules(list: &[EffExec]) -> Vec<String> {
+pub(crate) fn exec_rules(list: &[EffExec]) -> Vec<String> {
     dedup(list.iter().flat_map(|e| bash_rules(&e.exec, &e.args)).collect())
 }
 

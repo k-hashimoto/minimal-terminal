@@ -19,7 +19,7 @@ use crate::unit::{ExecRule, Grant, Profile, ProfileGrant, Verb};
 use crate::unit::Effective;
 
 /// Every standard profile, in the order they are listed.
-pub const STANDARD: [&str; 5] = ["base", "git-read", "git-write", "gh-read", "gh-write"];
+pub const STANDARD: [&str; 6] = ["base", "git-read", "git-write", "git-push", "gh-read", "gh-write"];
 /// What a new bot gets (design chapter 14: the common ones are `base` and the read-only `git-read` / `gh-read`).
 pub const DEFAULT_PROFILES: [&str; 3] = ["base", "git-read", "gh-read"];
 
@@ -38,27 +38,44 @@ fn read(path: &str) -> ProfileGrant {
 /// What no profile lets through (design chapter 14, "破壊的な操作"): in every profile's `deny`.
 fn destructive() -> Vec<ExecRule> {
     vec![
-        rule("git", &["push --force*", "push -f*", "reset --hard*", "clean*", "branch -D*"]),
+        rule(
+            "git",
+            &[
+                "push --force*",
+                "push -f*",
+                "reset --hard*",
+                "clean*",
+                "branch -D*",
+                // Rules are prefix matches, so the same push with the flag after the remote / branch needs its own
+                // pattern. A `*` in the middle is not verified to work in Claude Code's `:*` rule form (#162): the
+                // generated rule is fixed by a test, whether it takes effect is not.
+                "push * --force*",
+                "push * -f*",
+                "push * +*",
+                "push --delete*",
+                "push * --delete*",
+                "push * :*",
+            ],
+        ),
         rule("gh", &["pr merge*", "repo delete*", "release delete*"]),
     ]
 }
 
 /// The standard profile `name`, if there is one.
 pub fn standard(name: &str) -> Option<Profile> {
-    let mut deny = destructive();
+    let deny = destructive();
     let grants = match name {
         // The bot's own home, outbox, mailbox and workdir come from its manifest; this is the read-only toolbox.
         "base" => ["ls", "cat", "head", "tail", "wc", "grep", "rg", "pwd", "echo", "sort", "uniq", "diff", "stat", "file", "which", "date"]
             .iter()
             .map(|c| exec(c, &[]))
             .collect(),
-        "git-read" => {
-            // Every push, not only the destructive ones.
-            deny.push(rule("git", &["push*"]));
-            vec![exec("git", &["status*", "diff*", "log*", "show*", "branch", "rev-parse*", "ls-files*"])]
-        }
-        // `push` is deliberately not here: it needs its own profile, which the owner has not asked for yet.
+        // No `push*` deny here: whether a bot may push is decided by `git-push` alone (a deny would win over it).
+        "git-read" => vec![exec("git", &["status*", "diff*", "log*", "show*", "branch", "rev-parse*", "ls-files*"])],
+        // `push` is deliberately not here: it needs its own profile, so a bot that may commit does not push by itself.
         "git-write" => vec![exec("git", &["add*", "commit*", "switch*", "fetch*", "pull*"]), read("~/Library/Keychains")],
+        // The destructive pushes stay denied (`deny` above). Pushing over https needs the keychain.
+        "git-push" => vec![exec("git", &["push*"]), read("~/Library/Keychains")],
         "gh-read" => vec![exec(
             "gh",
             &["pr view*", "pr list*", "pr diff*", "pr checks*", "issue view*", "issue list*", "repo view*", "run list*", "run view*"],
@@ -124,6 +141,40 @@ pub fn missing(root: &Path) -> Vec<(String, String)> {
         .filter(|n| !profile_path(root, n).exists())
         .filter_map(|n| standard(n).map(|p| (n.to_string(), profile_yaml(&p))))
         .collect()
+}
+
+/// `git-read.yaml` as it was before #162 (it denied every `push*`).
+fn legacy_git_read_yaml() -> String {
+    let p = Profile {
+        name: "git-read".to_string(),
+        grants: vec![exec("git", &["status*", "diff*", "log*", "show*", "branch", "rev-parse*", "ls-files*"])],
+        deny: vec![
+            rule("git", &["push --force*", "push -f*", "reset --hard*", "clean*", "branch -D*"]),
+            rule("gh", &["pr merge*", "repo delete*", "release delete*"]),
+            rule("git", &["push*"]),
+        ],
+    };
+    profile_yaml(&p)
+}
+
+/// Bring an existing `git-read.yaml` up to the standard of #162 (no `push*` deny, so `git-push` can work).
+/// Only a file that is exactly the old standard is replaced; an edited one is left alone. Returns what happened:
+/// `Ok(true)` replaced, `Ok(false)` nothing to do (absent, or already without the deny), `Err(note)` edited and still
+/// denying `push*`.
+pub fn update_legacy_git_read(root: &Path) -> Result<bool, String> {
+    let path = profile_path(root, "git-read");
+    let Ok(text) = std::fs::read_to_string(&path) else { return Ok(false) };
+    if text == legacy_git_read_yaml() {
+        let new = standard("git-read").map(|p| profile_yaml(&p)).unwrap_or_default();
+        std::fs::write(&path, new).map_err(|e| format!("{}: {e}", path.display()))?;
+        return Ok(true);
+    }
+    let denies_push = serde_yaml_ng::from_str::<Profile>(&text)
+        .is_ok_and(|p| p.deny.iter().any(|r| r.exec == "git" && r.args.iter().any(|a| a == "push*")));
+    if denies_push {
+        return Err(format!("{} was edited and still denies `git push*`, which cancels `git-push`: remove that line by hand", path.display()));
+    }
+    Ok(false)
 }
 
 /// Write the standard profiles that are missing (never overwrites a file: the owner may have changed it).
@@ -325,9 +376,14 @@ mod tests {
             assert_eq!(serde_yaml_ng::from_str::<Profile>(&profile_yaml(&p)).unwrap(), p, "{n}");
         }
         assert!(standard("nope").is_none());
-        // Every default is a standard profile; the read-only ones close the door on pushing.
+        // Every default is a standard profile (git-push is not one of them); whether a bot may push is decided by
+        // `git-push` alone: no profile denies every push (a deny would win over the allow).
         assert!(DEFAULT_PROFILES.iter().all(|d| STANDARD.contains(d)));
-        assert!(all_deny(&standard("git-read").unwrap()).contains(&"git push*".to_string()));
+        assert!(!DEFAULT_PROFILES.contains(&"git-push"));
+        assert_eq!(STANDARD.len(), 6);
+        for n in STANDARD {
+            assert!(!all_deny(&standard(n).unwrap()).contains(&"git push*".to_string()), "{n}");
+        }
     }
 
     #[test]
@@ -347,11 +403,13 @@ mod tests {
             assert!(reads(n).is_empty(), "{n}");
         }
         assert_eq!(reads("git-write"), vec!["~/Library/Keychains"]);
+        assert_eq!(reads("git-push"), vec!["~/Library/Keychains"]);
         assert_eq!(reads("gh-write"), vec!["~/.config/gh", "~/Library/Keychains"]);
-        // No profile pushes: `git push` is not granted anywhere.
+        // Only `git-push` pushes.
         for n in STANDARD {
             let p = standard(n).unwrap();
-            assert!(!p.grants.iter().any(|g| matches!(g, ProfileGrant::Exec(r) if r.exec == "git" && r.args.iter().any(|a| a.starts_with("push")))), "{n}");
+            let pushes = p.grants.iter().any(|g| matches!(g, ProfileGrant::Exec(r) if r.exec == "git" && r.args.iter().any(|a| a.starts_with("push"))));
+            assert_eq!(pushes, n == "git-push", "{n}");
         }
     }
 
@@ -360,12 +418,12 @@ mod tests {
         let fx = Fx::new();
         fx.write("system/profiles/base.yaml", "name: base\ngrants:\n  - { exec: ls }\n");
         let done = install_missing(&fx.0).unwrap();
-        assert_eq!(done, vec!["git-read", "git-write", "gh-read", "gh-write"]);
+        assert_eq!(done, vec!["git-read", "git-write", "git-push", "gh-read", "gh-write"]);
         assert_eq!(std::fs::read_to_string(profile_path(&fx.0, "base")).unwrap(), "name: base\ngrants:\n  - { exec: ls }\n", "the owner's file is kept");
         assert!(install_missing(&fx.0).unwrap().is_empty());
         assert!(missing(&fx.0).is_empty());
         // The installed files are valid for doctor.
-        fx.bot("a", "profiles: [base, git-read, git-write, gh-read, gh-write]");
+        fx.bot("a", "profiles: [base, git-read, git-write, git-push, gh-read, gh-write]");
         let r = fx.check();
         assert_eq!((r.errors(), r.warnings()), (0, 0), "{:?}", r.diags.iter().map(|d| d.to_string()).collect::<Vec<_>>());
     }
@@ -498,5 +556,83 @@ mod tests {
         std::fs::write(&p, "name: base\n").unwrap();
         std::fs::File::options().write(true).open(&p).unwrap().set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
         assert_ne!(unit::manifest_stamp(&fx.0), two);
+    }
+
+    /// The permission rules (`allow`, `deny`) generated for `bot`.
+    fn sb_rules(fx: &Fx, bot: &str) -> (Vec<String>, Vec<String>) {
+        let u = effective_of(fx, bot);
+        (crate::unit_settings::exec_rules(&u.exec), crate::unit_settings::exec_rules(&u.deny))
+    }
+
+    #[test]
+    fn git_push_is_the_only_way_to_push_and_the_destructive_pushes_stay_denied() {
+        let fx = Fx::new();
+        install_missing(&fx.0).unwrap();
+        fx.bot("plain", "profiles: [base, git-read, gh-read]");
+        fx.bot("pusher", "profiles: [base, git-read, gh-read, git-push]");
+        let r = fx.check();
+        assert_eq!((r.errors(), r.warnings()), (0, 0), "{:?}", r.diags.iter().map(|d| d.to_string()).collect::<Vec<_>>());
+        let (plain_allow, _) = sb_rules(&fx, "plain");
+        assert!(!plain_allow.iter().any(|a| a.starts_with("Bash(git push")), "{plain_allow:?}");
+        let (allow, deny) = sb_rules(&fx, "pusher");
+        assert!(allow.contains(&"Bash(git push:*)".to_string()), "{allow:?}");
+        // No blanket push deny; the destructive ones are kept.
+        assert!(!deny.contains(&"Bash(git push:*)".to_string()), "{deny:?}");
+        for want in ["Bash(git push --force:*)", "Bash(git push -f:*)", "Bash(gh pr merge:*)"] {
+            assert!(deny.contains(&want.to_string()), "{want} in {deny:?}");
+        }
+        // The extra patterns as they are generated (whether Claude Code applies a `*` in the middle is not verified).
+        for want in [
+            "Bash(git push * --force:*)",
+            "Bash(git push * -f:*)",
+            "Bash(git push * +:*)",
+            "Bash(git push --delete:*)",
+            "Bash(git push * --delete:*)",
+            "Bash(git push * ::*)",
+        ] {
+            assert!(deny.contains(&want.to_string()), "{want} in {deny:?}");
+        }
+        // The keychain is opened for the pusher only.
+        assert!(effective_of(&fx, "pusher").grants.iter().any(|g| g.path.ends_with("Library/Keychains") && g.source == "profile:git-push"));
+        assert!(!effective_of(&fx, "plain").grants.iter().any(|g| g.path.contains("Keychains")));
+    }
+
+    #[test]
+    fn an_old_git_read_that_still_denies_push_is_reported_by_doctor() {
+        let fx = Fx::new();
+        install_missing(&fx.0).unwrap();
+        fx.write("system/profiles/git-read.yaml", &legacy_git_read_yaml());
+        fx.bot("a", "profiles: [base, git-read, git-push]");
+        let r = fx.check();
+        let w: Vec<String> = r.diags.iter().filter(|d| d.code == "allow-denied").map(|d| d.to_string()).collect();
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("git push*") && w[0].contains("profile:git-push") && w[0].contains("profile:git-read"), "{w:?}");
+        // The fixed standard has no such warning.
+        fx.write("system/profiles/git-read.yaml", &profile_yaml(&standard("git-read").unwrap()));
+        assert!(!fx.check().diags.iter().any(|d| d.code == "allow-denied"));
+    }
+
+    #[test]
+    fn update_legacy_git_read_replaces_only_an_unedited_old_file() {
+        let fx = Fx::new();
+        // Absent: nothing to do.
+        assert_eq!(update_legacy_git_read(&fx.0), Ok(false));
+        // The old standard as written by `bot profiles init` before #162: replaced.
+        fx.write("system/profiles/git-read.yaml", &legacy_git_read_yaml());
+        assert_eq!(update_legacy_git_read(&fx.0), Ok(true));
+        let now = std::fs::read_to_string(profile_path(&fx.0, "git-read")).unwrap();
+        assert_eq!(now, profile_yaml(&standard("git-read").unwrap()));
+        assert!(!now.contains("push*"));
+        assert_eq!(update_legacy_git_read(&fx.0), Ok(false));
+        // An edited file that still denies push* is left as it is, with a note.
+        let edited = format!("{}# mine\n", legacy_git_read_yaml());
+        fx.write("system/profiles/git-read.yaml", &edited);
+        let e = update_legacy_git_read(&fx.0).unwrap_err();
+        assert!(e.contains("edited") && e.contains("git push*"), "{e}");
+        assert_eq!(std::fs::read_to_string(profile_path(&fx.0, "git-read")).unwrap(), edited);
+        // An edited file without the deny is also left alone, silently.
+        fx.write("system/profiles/git-read.yaml", "name: git-read\ngrants:\n  - { exec: git, args: [\"status*\"] }\n");
+        assert_eq!(update_legacy_git_read(&fx.0), Ok(false));
+        assert!(std::fs::read_to_string(profile_path(&fx.0, "git-read")).unwrap().contains("status*"));
     }
 }

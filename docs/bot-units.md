@@ -73,7 +73,13 @@ bot は自分の送信箱以外には書けない(サンドボックスの `allo
 
 名前つきの権限セット。`grants` は `exec`(コマンド+引数パターン。Claude Code の `Bash(...)` ルールに展開)か `path`+`verbs`、`deny` は実行を止めるコマンド。合成は和集合、`deny` は1か所にあれば全体に効く。プロファイルが別のプロファイルを参照する継承は無い。
 
-標準は `base`(読み取り系コマンド)/ `git-read` / `git-write` / `gh-read` / `gh-write`。すべての `deny` に破壊的操作(`git push --force`、`reset --hard`、`clean`、`branch -D`、`gh pr merge`、`repo delete` など)が入る。`bot profiles [init]` で一覧と不足分の作成(既存のファイルは上書きしない)。`bot create` の既定は `base` `git-read` `gh-read`。
+標準は `base`(読み取り系コマンド)/ `git-read` / `git-write` / `git-push` / `gh-read` / `gh-write` の 6 つ。すべての `deny` に破壊的操作(`git push --force`、`reset --hard`、`clean`、`branch -D`、`gh pr merge`、`repo delete` など)が入る。`bot create` は不足している標準プロファイルを **すべて** `system/profiles/` に書き出す(bot に付けなくても。ファイルがあるだけでは何も許可されない。既存のファイルは上書きしない。アプリ起動時には書かない)。`bot create` の既定の割り当ては `base` `git-read` `gh-read` のまま。`bot profiles` で一覧、`bot profiles init` で不足分の作成。
+
+`git-push` は `git push*` と `~/Library/Keychains` の `read` を許可する。push できるかは `git-push` を付けたかどうかだけで決まる(`git-read` は push を拒否しない。deny は allow に勝つので、全 push を拒否する deny が 1 つでもあると `git-push` は効かない)。`git-write` には含めない(commit できる bot が自動で push しないように)。main への push の拒否は入れない。保護は GitHub のブランチ保護で行うこと。
+
+**force push・ブランチ削除の拒否は前方一致の best effort で、境界ではない。** 規則は `Bash(git push --force:*)` のような前方一致になるため、`git push origin --force` や `git push origin +main` のようにフラグが後ろに来る形には、追加のパターン(`push * --force*` `push * -f*` `push * +*` `push --delete*` `push * --delete*` `push * :*`)も入れている。ただし先頭以外の `*` が Claude Code のルールで効くかは実機で確認していない(生成されるルールの形だけをテストで固定している)。`git -C . push` のような別の書き方も止まらない。
+
+**既存の環境の移行**: すでにある `git-read.yaml` は上書きされない。#162 より前の標準のままなら `push*` の deny が残り、`git-push` を付けても push は通らない(`bot doctor` が `allow-denied` の警告を出す)。`bot profiles init` は、`git-read.yaml` が旧標準と完全に同じ(未編集)ときだけ新しい標準に更新する。編集してある場合は触らず、警告を出すので、`deny` から `git push*` の 1 行を手で消す。変更を反映するには、動いている bot を再起動する。
 
 コマンドのルールは境界ではない(`git -C . push` は `git push*` に当たらない)。止めたいものはサンドボックス(次節)で止める。
 
@@ -82,8 +88,8 @@ bot は自分の送信箱以外には書けない(サンドボックスの `allo
 `bot settings --bot NAME` は、manifest と実効権限から claude の `--settings` JSON を作る。
 
 - `allowWrite`: `write` 系の権限の置き場、自分の送信箱、ホームの記憶、workdir など。`denyWrite`: 自分の `bot.yaml`、`.run/`、ルートの `.run/`。`allowUnixSockets` は無い(アプリの IPC ソケットは閉じたまま)。
-- **認証情報の置き場**は既定で `denyRead`: `~/.ssh` `~/.aws` `~/.gnupg` `~/.netrc` `~/.config/gh` `~/Library/Keychains`。持ち主がその置き場の `read` を権限として与えた bot(`git-write` は `~/Library/Keychains`、`gh-write` は `~/.config/gh` と `~/Library/Keychains`)だけが読める。認証情報の置き場に付けられるのは `read` だけ。
-- 実機の確認: 既定のプロファイルの bot は、`gh auth token`、`git credential-osxkeychain get`、`security find-generic-password` のいずれでもトークンを取れない。`gh-write` の bot は `gh` が動く。`~/Library/Keychains` は分割できないため、`git-write` の bot も `security` でキーチェーン内の gh のトークンを取れる(`git-write` と `gh-write` は実質同じ強さ)。
+- **認証情報の置き場**は既定で `denyRead`: `~/.ssh` `~/.aws` `~/.gnupg` `~/.netrc` `~/.config/gh` `~/Library/Keychains`。持ち主がその置き場の `read` を権限として与えた bot(`git-write` と `git-push` は `~/Library/Keychains`、`gh-write` は `~/.config/gh` と `~/Library/Keychains`)だけが読める。認証情報の置き場に付けられるのは `read` だけ。
+- 実機の確認: 既定のプロファイルの bot は、`gh auth token`、`git credential-osxkeychain get`、`security find-generic-password` のいずれでもトークンを取れない。`gh-write` の bot は `gh` が動く。`~/Library/Keychains` は分割できないため、`git-write` / `git-push` の bot も `security` でキーチェーン内の gh のトークンを取れる(`git-write` / `git-push` / `gh-write` は実質同じ強さ)。
 - 副作用: 書き込み系のプロファイルを持たない bot は、https の `git push` も `gh` の認証もできない。
 - 権限ルール: プロファイルの `exec` を許可、`deny` を拒否。持ち主だけの `bot create|rename|delete`、manifest・システム・`.run/` の編集も拒否する。ファイルの拒否は `Edit(...)` 規則だけが有効(Claude Code は `Write(...)` を受け付けない)。
 - フック: SessionStart で ROLE/MEMORY/AGENTS の注入と `bot unread`、作業状況、`bot guard-send`。

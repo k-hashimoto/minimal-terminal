@@ -651,6 +651,37 @@ impl Report {
     }
 }
 
+/// Whether the command pattern `deny` (`push*`, `branch -D*`, exact when it has no `*`; empty: the whole command)
+/// stops everything `allow` lets through.
+fn pattern_covers(deny: &str, allow: &str) -> bool {
+    match deny.strip_suffix('*') {
+        Some(prefix) => allow.starts_with(prefix),
+        None => deny == allow,
+    }
+}
+
+/// A deny wins over every allow of the unit, so an allow that a deny covers entirely never works: say so (#162),
+/// e.g. `git-read` denying `git push*` next to a `git-push` profile.
+fn warn_denied_allows(bot: &str, exec: &[EffExec], deny: &[EffExec], d: &mut Diags) {
+    let mut seen = BTreeSet::new();
+    for a in exec {
+        let patterns: Vec<&str> = if a.args.is_empty() { vec![""] } else { a.args.iter().map(String::as_str).collect() };
+        for ap in patterns {
+            for dn in deny.iter().filter(|dn| dn.exec == a.exec) {
+                let covered = dn.args.is_empty() || (!ap.is_empty() && dn.args.iter().any(|dp| pattern_covers(dp, ap)));
+                if covered && seen.insert((a.source.clone(), a.exec.clone(), ap.to_string(), dn.source.clone())) {
+                    let by = dn.args.iter().find(|dp| pattern_covers(dp, ap)).map_or(String::new(), |p| format!(" {p}"));
+                    d.warn(
+                        "allow-denied",
+                        Some(bot),
+                        format!("`{} {}` ({}) never works: it is denied by `{}{}` ({}); a deny wins over every allow", a.exec, ap, a.source, dn.exec, by, dn.source),
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// Read every manifest under `root`, check them and build the effective-grants list. `home` expands `~/` in
 /// workdirs and grant paths. The effective list is built even when there are errors (best effort), but
 /// [`regenerate`] writes it only when there are none.
@@ -740,6 +771,9 @@ pub fn check(root: &Path, home: Option<&Path>) -> Report {
                 }
             }
             check_links(name, m, &loaded, &mut d);
+        }
+        if !*is_system {
+            warn_denied_allows(name, &exec, &deny, &mut d);
         }
         let mut links: BTreeSet<String> = BTreeSet::new();
         if !*is_system {
