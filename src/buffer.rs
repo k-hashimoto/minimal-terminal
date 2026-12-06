@@ -1408,7 +1408,7 @@ mod tests {
             (Lang::Rust, "//"), (Lang::JavaScript, "//"), (Lang::TypeScript, "//"), (Lang::Tsx, "//"),
             (Lang::Go, "//"), (Lang::C, "//"), (Lang::Cpp, "//"), (Lang::Java, "//"),
             (Lang::Python, "#"), (Lang::Ruby, "#"), (Lang::Bash, "#"), (Lang::Yaml, "#"),
-            (Lang::Toml, "#"), (Lang::Dockerfile, "#"), (Lang::Sql, "--"),
+            (Lang::Toml, "#"), (Lang::Dockerfile, "#"), (Lang::Hcl, "#"), (Lang::Sql, "--"),
         ] {
             let st = lang.comment_style().unwrap();
             assert_eq!(format!("{st:?}"), format!("Line({mark:?})"), "{lang:?}");
