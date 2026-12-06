@@ -14,7 +14,7 @@ usage: minimal-terminal team <command>
 commands:
   create <name>
                          make the lead bot `<name>-lead` and the worker bot `<name>-w1`, wired to each other
-                         (links, ROLE.md); each gets its own workdir
+                         (links, ROLE.md); both share one new workdir
   list                   teams with their lead and worker bots
   delete <name> [--yes]  delete the team file and both bots' homes (asks first); workdirs are never touched
 
@@ -160,7 +160,7 @@ fn role_worker(team: &str, lead: &str, worker: &str) -> String {
     )
 }
 
-/// Make the team: both bots (each with its own workdir `<workdir_base>/<random>`), linked both ways, ROLE.md, team file.
+/// Make the team: both bots (sharing one new workdir `<workdir_base>/<random>`), linked both ways, ROLE.md, team file.
 /// Refuses an existing team or bot. On a failure half way, everything made so far is removed again.
 pub fn create(root: &Path, teams: &Path, name: &str, workdir_base: &Path) -> Result<TeamConfig, String> {
     validate_name(name)?;
@@ -194,10 +194,11 @@ fn build(
     file: &Path,
 ) -> Result<(), String> {
     let roles = [(&cfg.lead, role_lead(&cfg.name, &cfg.lead, &cfg.worker), None), (&cfg.worker, role_worker(&cfg.name, &cfg.lead, &cfg.worker), Some(&cfg.lead))];
+    // One workdir for the whole team; each bot keeps its own home (memory, journal).
+    let workdir = workdir_base.join(bot::random_suffix());
+    std::fs::create_dir_all(&workdir).map_err(|e| format!("cannot create {}: {e}", workdir.display()))?;
+    made.push(workdir.clone());
     for (b, role, link) in roles {
-        let workdir = workdir_base.join(bot::random_suffix());
-        std::fs::create_dir_all(&workdir).map_err(|e| format!("cannot create {}: {e}", workdir.display()))?;
-        made.push(workdir.clone());
         let home = root.join(b);
         made.push(home.clone()); // before create: a half-written home is removed too
         // The worker is linked to the lead on creation, which links them both ways.
@@ -383,8 +384,10 @@ mod tests {
         assert_eq!(load(&teams, "alpha").unwrap(), cfg);
         assert_eq!(list(&teams), vec![cfg.clone()]);
         let (l, w) = (bot::load(&root, "alpha-lead").unwrap(), bot::load(&root, "alpha-w1").unwrap());
-        assert_ne!(l.workdir, w.workdir);
-        assert!(Path::new(&l.workdir).is_dir() && Path::new(&w.workdir).is_dir());
+        assert_eq!(l.workdir, w.workdir, "the team shares one workdir");
+        assert!(Path::new(&l.workdir).is_dir());
+        assert_eq!(std::fs::read_dir(&wd).unwrap().count(), 1, "exactly one workdir is made");
+        assert_ne!(root.join("alpha-lead"), root.join("alpha-w1"), "homes stay separate");
         let links = |n: &str| -> Vec<String> {
             let m: crate::unit::Manifest = serde_yaml_ng::from_str(&std::fs::read_to_string(root.join(n).join("bot.yaml")).unwrap()).unwrap();
             m.links
@@ -485,7 +488,7 @@ mod tests {
         let (root, teams, wd) = setup("ui-delete");
         create(&root, &teams, "beta", &wd).unwrap();
         let wds: Vec<_> = std::fs::read_dir(&wd).unwrap().flatten().map(|e| e.path()).collect();
-        assert_eq!(wds.len(), 2);
+        assert_eq!(wds.len(), 1);
         let msg = delete_notice(&root, &teams, "beta", None);
         assert!(msg.contains("deleted") && msg.contains("workdirs untouched"), "{msg}");
         assert!(!root.join("beta-lead").exists() && !root.join("beta-w1").exists() && !teams.join("beta.yaml").exists());

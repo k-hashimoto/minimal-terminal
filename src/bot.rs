@@ -544,7 +544,7 @@ fn sample_profiles() -> Vec<String> {
 }
 
 /// First-run sample bots `mt-pdm` / `mt-dev` (messaging pre-wired). Does nothing if the marker exists.
-/// Each bot gets its own workdir `<workdir_base>/<random>` (created here). Never overwrites: a bot whose
+/// Both bots share one new workdir `<workdir_base>/<random>` (created here, like `team create`). Never overwrites: a bot whose
 /// directory already exists is skipped (and left untouched). Returns the names created.
 pub fn seed_samples(root: &Path, workdir_base: &Path) -> Result<Vec<String>, String> {
     let marker = root.join(SAMPLES_MARKER);
@@ -553,12 +553,20 @@ pub fn seed_samples(root: &Path, workdir_base: &Path) -> Result<Vec<String>, Str
     }
     std::fs::create_dir_all(root).map_err(|e| format!("cannot create {}: {e}", root.display()))?;
     let mut made = Vec::new();
+    let mut shared: Option<PathBuf> = None;
     for (name, role, links) in [("mt-pdm", ROLE_PDM, &[][..]), ("mt-dev", ROLE_DEV, &["mt-pdm".to_string()][..])] {
         if root.join(name).exists() {
             continue;
         }
-        let workdir = workdir_base.join(random_suffix());
-        std::fs::create_dir_all(&workdir).map_err(|e| format!("cannot create {}: {e}", workdir.display()))?;
+        let workdir = match &shared {
+            Some(w) => w.clone(),
+            None => {
+                let w = workdir_base.join(random_suffix());
+                std::fs::create_dir_all(&w).map_err(|e| format!("cannot create {}: {e}", w.display()))?;
+                shared = Some(w.clone());
+                w
+            }
+        };
         let home = create_unit(root, name, &workdir, None, Agent::Claude, links, Some(sample_profiles()))?;
         let io = |e: std::io::Error| format!("cannot write {}: {e}", home.display());
         std::fs::write(home.join("ROLE.md"), role).map_err(io)?;
@@ -1667,7 +1675,7 @@ mod tests {
             assert!(!std::fs::read_to_string(h.join("ROLE.md")).unwrap().contains("初期値は HOME"));
         }
         let (a, b) = (load(&root, "mt-pdm").unwrap().workdir, load(&root, "mt-dev").unwrap().workdir);
-        assert_ne!(a, b);
+        assert_eq!(a, b, "the samples share one workdir");
         for w in [&a, &b] {
             let w = Path::new(w);
             assert!(w.is_dir());

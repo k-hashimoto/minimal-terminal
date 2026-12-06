@@ -71,7 +71,7 @@ minimal-terminal bot delete <name> [--yes]
 アプリの初回起動時に、サンプル bot `mt-pdm` (プロダクトマネージャー: 要件整理・issue 作成・優先度付け。実装は mt-dev に依頼) と `mt-dev` (開発者: 実装・テスト・PR 作成。仕様は mt-pdm に質問) をバックグラウンドで配置する。
 
 - 構成は `bot create` と同じ(ユニット: ホーム・送信箱・受信箱・manifest)。`ROLE.md` に役割を日本語で書き、manifest の `links` で互いに送り合える(双方向)。すぐ `bot send` で送り合える (`claude` が PATH に必要)。生成する `ROLE.md` (サンプル bot とチームの司令塔・作業) は素の `minimal-terminal bot send` を書かず、「コマンドは起動時の案内文にある `bot send` の絶対パスで実行する」と書く (実バイナリ名は `MinimalTerminal` で PATH にも無いため)。生成済みの `ROLE.md` は書き換えない。
-- workdir は bot ごとに別々の `~/.minimal-terminal/workdirs/<8 桁の英数字小文字>` (配置時に作成し `bot.yaml` に書く。乱数は標準ライブラリのハッシュキー+時刻+PID+カウンタで生成し、依存は増やさない)。サンプルなので `bot.yaml` の `workdir` や `ROLE.md` は自由に編集してよい。
+- workdir は 2 体で共有する 1 つの `~/.minimal-terminal/workdirs/<8 桁の英数字小文字>` (配置時に作成し `bot.yaml` に書く。乱数は標準ライブラリのハッシュキー+時刻+PID+カウンタで生成し、依存は増やさない)。サンプルなので `bot.yaml` の `workdir` や `ROLE.md` は自由に編集してよい。
 - 配置は **1 回きり**: bots ルートに空のマーカー `.samples-seeded` を作る。マーカーがあれば何もしないので、ユーザーが bot を削除しても復活しない。再配置したいときはマーカーを消す。
 - **既存は上書きしない**: 同名のディレクトリがあればその bot は飛ばす (中身も触らない)。他の bot があっても、同名がなければ追加する。
 - ルートは `$MINIMAL_TERMINAL_ROOT` に従う (workdir の置き場は `~/.minimal-terminal/workdirs`、環境変数 `MINIMAL_TERMINAL_WORKDIRS_DIR` で差し替え可。bots ルートの兄弟にして、bot 一覧の走査や home の `CLAUDE.md` の自動読み込みに混ざらないようにする)。失敗は stderr の警告のみ。
@@ -200,7 +200,7 @@ minimal-terminal team list
 minimal-terminal team delete <name> [--yes]
 ```
 
-- `create`: `bot create` と同じ手順で 2 体を作る (ユニット)。workdir は bot ごとに別 (サンプル bot と同じ `~/.minimal-terminal/workdirs/<random>`)。作業は司令塔と `links` で結ばれる (双方向)。`ROLE.md` は司令塔用・作業用の雛形 (作業の雛形に「報告先は司令塔」と書く)。途中で失敗したら作りかけの bot home・workdir・チームファイルを片付ける。アプリ外でも使える。
+- `create`: `bot create` と同じ手順で 2 体を作る (ユニット)。workdir は 2 体で 1 つを共有する (新規の `~/.minimal-terminal/workdirs/<random>` を 1 つだけ作る。home の memory / journal は別々のまま)。作業は司令塔と `links` で結ばれる (双方向)。`ROLE.md` は司令塔用・作業用の雛形 (作業の雛形に「報告先は司令塔」と書く)。途中で失敗したら作りかけの bot home・workdir・チームファイルを片付ける。アプリ外でも使える。
 - `list`: チーム名・司令塔・作業を表示する。
 - `delete`: 確認 (y/N、`--yes` で省略) のあと、所属 bot 2 体 (「削除」節と同じ: macOS は Trash へ移動、他は完全削除) と `teams/<name>.yaml` を消す。**workdir には触れない**。名前はパストラバーサルを拒否し、チームファイル内の bot 名も同じ規則で検証する。既に無い bot はスキップする。
 
