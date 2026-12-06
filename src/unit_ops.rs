@@ -691,7 +691,7 @@ mod tests {
             assert!(fx.exists(&format!("system/profiles/{n}.yaml")), "{n}");
         }
         assert_eq!(fx.read("system/profiles/gh-read.yaml"), "name: gh-read\n", "an existing file is kept");
-        assert_eq!(read_manifest(&manifest_path(&fx.0, "a")).unwrap().profiles, vec!["base", "git-read", "gh-read"]);
+        assert_eq!(read_manifest(&manifest_path(&fx.0, "a")).unwrap().profiles, vec!["base", "git-read", "git-write", "gh-read", "gh-write"]);
         // `--profile base` only: the other files are still written, and nothing extra is granted.
         let fx = Fx::new();
         let o = CreateOpts { name: "b".into(), profiles: Some(vec!["base".into()]), ..Default::default() };

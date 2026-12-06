@@ -20,8 +20,9 @@ use crate::unit::Effective;
 
 /// Every standard profile, in the order they are listed.
 pub const STANDARD: [&str; 6] = ["base", "git-read", "git-write", "git-push", "gh-read", "gh-write"];
-/// What a new bot gets (design chapter 14: the common ones are `base` and the read-only `git-read` / `gh-read`).
-pub const DEFAULT_PROFILES: [&str; 3] = ["base", "git-read", "gh-read"];
+/// What a new bot gets: `base`, the read-only `git-read` / `gh-read`, and `git-write` / `gh-write` (which also open
+/// `~/Library/Keychains` and `~/.config/gh` for reading). `git-push` is never a default.
+pub const DEFAULT_PROFILES: [&str; 5] = ["base", "git-read", "git-write", "gh-read", "gh-write"];
 
 fn exec(cmd: &str, args: &[&str]) -> ProfileGrant {
     ProfileGrant::Exec(ExecRule { exec: cmd.to_string(), args: args.iter().map(|a| a.to_string()).collect() })
