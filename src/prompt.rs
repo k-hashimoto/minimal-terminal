@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 pub struct LineInput {
     chars: Vec<char>,
     caret: usize,
+    /// The whole text is selected (Cmd+A): the next edit replaces it, a caret move drops the selection.
+    all: bool,
 }
 
 impl LineInput {
@@ -31,6 +33,28 @@ impl LineInput {
     pub fn set(&mut self, s: &str) {
         self.chars = s.chars().filter(|c| !c.is_control()).collect();
         self.caret = self.chars.len();
+        self.all = false;
+    }
+
+    /// Select the whole text (Cmd+A). Nothing to select when empty.
+    pub fn select_all(&mut self) {
+        self.all = !self.chars.is_empty();
+        self.caret = self.chars.len();
+    }
+
+    pub fn all_selected(&self) -> bool {
+        self.all
+    }
+
+    /// Drop a whole-text selection by deleting the text (what typing/Backspace/Delete do first).
+    fn take_selection(&mut self) -> bool {
+        if !self.all {
+            return false;
+        }
+        self.all = false;
+        self.chars.clear();
+        self.caret = 0;
+        true
     }
 
     #[cfg(test)]
@@ -39,6 +63,7 @@ impl LineInput {
     }
 
     pub fn insert(&mut self, s: &str) {
+        self.take_selection();
         for c in s.chars().filter(|c| !c.is_control()) {
             self.chars.insert(self.caret, c);
             self.caret += 1;
@@ -46,6 +71,9 @@ impl LineInput {
     }
 
     pub fn backspace(&mut self) {
+        if self.take_selection() {
+            return;
+        }
         if self.caret > 0 {
             self.caret -= 1;
             self.chars.remove(self.caret);
@@ -53,24 +81,37 @@ impl LineInput {
     }
 
     pub fn delete(&mut self) {
+        if self.take_selection() {
+            return;
+        }
         if self.caret < self.chars.len() {
             self.chars.remove(self.caret);
         }
     }
 
     pub fn left(&mut self) {
+        if std::mem::take(&mut self.all) {
+            self.caret = 0;
+            return;
+        }
         self.caret = self.caret.saturating_sub(1);
     }
 
     pub fn right(&mut self) {
+        if std::mem::take(&mut self.all) {
+            self.caret = self.chars.len();
+            return;
+        }
         self.caret = (self.caret + 1).min(self.chars.len());
     }
 
     pub fn home(&mut self) {
+        self.all = false;
         self.caret = 0;
     }
 
     pub fn end(&mut self) {
+        self.all = false;
         self.caret = self.chars.len();
     }
 
@@ -78,10 +119,14 @@ impl LineInput {
     pub fn clear(&mut self) {
         self.chars.clear();
         self.caret = 0;
+        self.all = false;
     }
 
     /// Delete everything before the caret (Cmd+Backspace).
     pub fn delete_to_start(&mut self) {
+        if self.take_selection() {
+            return;
+        }
         self.chars.drain(..self.caret);
         self.caret = 0;
     }
@@ -168,6 +213,35 @@ mod tests {
         assert_eq!(i.text(), "bX!");
         i.clear();
         assert!(i.is_empty());
+    }
+
+    #[test]
+    fn select_all_is_replaced_by_the_next_edit_and_dropped_by_a_move() {
+        let mut i = LineInput::new();
+        i.select_all(); // empty: nothing selected
+        assert!(!i.all_selected());
+        i.insert("abc");
+        i.left();
+        i.select_all();
+        assert!(i.all_selected());
+        i.insert("X");
+        assert_eq!((i.text().as_str(), i.all_selected()), ("X", false));
+        for edit in [LineInput::backspace, LineInput::delete, LineInput::delete_to_start] {
+            i.set("hello");
+            i.select_all();
+            edit(&mut i);
+            assert!(i.is_empty());
+        }
+        i.set("hello");
+        i.select_all();
+        i.left();
+        assert_eq!((i.before().as_str(), i.all_selected()), ("", false));
+        i.select_all();
+        i.right();
+        assert_eq!((i.after().as_str(), i.text().as_str(), i.all_selected()), ("", "hello", false));
+        i.select_all();
+        i.set("new");
+        assert!(!i.all_selected());
     }
 
     #[test]

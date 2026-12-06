@@ -1536,6 +1536,10 @@ impl EditorPane {
                 }
                 return d;
             }
+            if inp.all_selected() {
+                // Cmd+A: the whole text is selected (no caret); the next edit replaces it.
+                return d.child(div().bg(hsla(ec.selection)).child(SharedString::from(inp.text())));
+            }
             d = d.child(SharedString::from(inp.before()));
             if let Some(m) = marked {
                 d = d.child(div().underline().child(SharedString::from(m.clone())));
@@ -2002,7 +2006,9 @@ impl Render for EditorPane {
                     cx.notify();
                     return;
                 }
-                if this.in_bar() {
+                if let Some(f) = this.search.field.filter(|_| this.search.open) {
+                    this.field_input(f).select_all();
+                    cx.notify();
                     return;
                 }
                 this.buf.select_all();
