@@ -55,6 +55,21 @@ impl NbField {
     }
 }
 
+/// The providers of the drop-down, in order (the first is the default).
+pub const AGENTS: [Agent; 2] = [Agent::Claude, Agent::Agy];
+
+/// The models of a provider's drop-down as `(value, label)`: the first is the default and is what a form nobody touched
+/// creates, i.e. no `model` in `bot.yaml` and the agent's own default (the same as before the drop-down).
+/// The claude names are the aliases `claude --model` takes (`claude --help`: `fable` / `opus` / `sonnet`, plus `haiku`):
+/// a fixed list, as no command lists them. agy has none: `agent.model` is claude-only (docs/bot-spec.md), agy is
+/// started without `--model`. A model outside the list: edit `agent.model` in `bot.yaml` (the edit panel's text field).
+pub fn model_options(agent: Agent) -> &'static [(&'static str, &'static str)] {
+    match agent {
+        Agent::Claude => &[("", "既定(claude の既定)"), ("fable", "fable"), ("opus", "opus"), ("sonnet", "sonnet"), ("haiku", "haiku")],
+        Agent::Agy => &[("", "既定(agy の既定)")],
+    }
+}
+
 /// Where the clone of the form stands. The bot already exists in `Running` and `Failed`.
 pub enum ClonePhase {
     Edit,
@@ -68,8 +83,10 @@ pub struct NewBotForm {
     /// Create `<name>-lead` + `<name>-w1` and `teams/<name>.yaml` (off by default: one standalone bot).
     pub team: bool,
     pub agent: Agent,
-    /// Empty: the agent's default model.
-    pub model: LineInput,
+    /// One of `model_options(agent)`'s values; empty: the agent's default model (nothing passed).
+    pub model: String,
+    /// The drop-down (`Agent` / `Model`) whose option list is open.
+    pub open: Option<NbField>,
     /// The profile files, on = given to the new bot(s). Starts as `profiles::DEFAULT_PROFILES`.
     pub profiles: Vec<Choice>,
     /// `owner` and the existing bots, on = the new bot(s) may message them.
@@ -95,7 +112,8 @@ impl Default for NewBotForm {
             name: LineInput::new(),
             team: false,
             agent: Agent::Claude,
-            model: LineInput::new(),
+            model: String::new(),
+            open: None,
             profiles: Vec::new(),
             links: Vec::new(),
             use_existing: false,
@@ -147,6 +165,7 @@ impl NewBotForm {
     }
 
     pub fn step_focus(&mut self, back: bool) {
+        self.open = None;
         let f = self.fields();
         let i = f.iter().position(|x| *x == self.focus).unwrap_or(0);
         self.focus = f[if back { (i + f.len() - 1) % f.len() } else { (i + 1) % f.len() }];
@@ -166,7 +185,15 @@ impl NewBotForm {
                     c.on = !c.on;
                 }
             }
-            NbField::Agent => self.agent = if self.agent == Agent::Claude { Agent::Agy } else { Agent::Claude },
+            NbField::Agent => {
+                let i = AGENTS.iter().position(|a| *a == self.agent).unwrap_or(0);
+                self.set_agent(AGENTS[(i + 1) % AGENTS.len()]);
+            }
+            NbField::Model => {
+                let opts = model_options(self.agent);
+                let i = opts.iter().position(|(v, _)| *v == self.model).unwrap_or(0);
+                self.model = opts[(i + 1) % opts.len()].0.to_string();
+            }
             NbField::UseExisting => self.use_existing = !self.use_existing,
             NbField::CloneOn => self.clone_on = !self.clone_on,
             NbField::Shallow => self.shallow = !self.shallow,
@@ -180,6 +207,38 @@ impl NewBotForm {
         }
     }
 
+    /// Choose a provider: the model list switches with it, back to the new provider's default.
+    pub fn set_agent(&mut self, agent: Agent) {
+        if self.agent != agent {
+            self.agent = agent;
+            self.model = String::new();
+        }
+    }
+
+    /// Choose the i-th option of a drop-down and close its list.
+    pub fn select(&mut self, field: NbField, i: usize) {
+        match field {
+            NbField::Agent => {
+                if let Some(a) = AGENTS.get(i) {
+                    self.set_agent(*a);
+                }
+            }
+            NbField::Model => {
+                if let Some((v, _)) = model_options(self.agent).get(i) {
+                    self.model = v.to_string();
+                }
+            }
+            _ => {}
+        }
+        self.open = None;
+    }
+
+    /// Open / close the option list of a drop-down (a click on its row).
+    pub fn toggle_open(&mut self, field: NbField) {
+        self.focus = field;
+        self.open = if self.open == Some(field) { None } else { Some(field) };
+    }
+
     pub fn busy(&self) -> bool {
         !matches!(self.phase, ClonePhase::Edit)
     }
@@ -191,7 +250,6 @@ impl NewBotForm {
         }
         match self.focus {
             NbField::Name => Some(&mut self.name),
-            NbField::Model => Some(&mut self.model),
             NbField::Workdir => Some(&mut self.workdir),
             NbField::Url => Some(&mut self.url),
             NbField::Branch => Some(&mut self.branch),
@@ -292,7 +350,7 @@ pub fn plan_new_bot(f: &NewBotForm) -> Result<NewBotPlan, String> {
     }
     let opts = crate::bot::NewOpts {
         agent: f.agent,
-        model: Some(f.model.text().trim().to_string()).filter(|m| !m.is_empty()),
+        model: Some(f.model.clone()).filter(|m| !m.is_empty()),
         profiles: Some(botedit::picked(&f.profiles)),
         links: botedit::picked(&f.links),
     };
@@ -358,17 +416,57 @@ mod tests {
     }
 
     #[test]
-    fn agent_and_model_go_into_the_plan() {
+    fn model_goes_into_the_plan_and_the_provider_switch_resets_it() {
         let mut f = NewBotForm::default();
         f.name.set("a");
-        f.toggle(NbField::Agent);
-        f.model.set(" some-model ");
+        f.select(NbField::Model, 3);
+        assert_eq!(f.model, "sonnet");
         match plan_new_bot(&f).unwrap() {
-            NewBotPlan::Bot { opts, .. } => assert_eq!((opts.agent, opts.model.as_deref()), (Agent::Agy, Some("some-model"))),
+            NewBotPlan::Bot { opts, .. } => assert_eq!((opts.agent, opts.model.as_deref()), (Agent::Claude, Some("sonnet"))),
+            other => panic!("{other:?}"),
+        }
+        f.select(NbField::Agent, 1);
+        assert_eq!((f.agent, f.model.as_str()), (Agent::Agy, ""));
+        match plan_new_bot(&f).unwrap() {
+            NewBotPlan::Bot { opts, .. } => assert_eq!((opts.agent, opts.model), (Agent::Agy, None)),
             other => panic!("{other:?}"),
         }
         f.toggle(NbField::Agent);
         assert_eq!(f.agent, Agent::Claude);
+    }
+
+    #[test]
+    fn the_first_option_is_the_default_so_an_untouched_form_is_as_before() {
+        for a in AGENTS {
+            assert_eq!(model_options(a)[0].0, "");
+        }
+        assert!(model_options(Agent::Claude).len() > 1);
+        let mut f = NewBotForm::default();
+        f.name.set("a");
+        match plan_new_bot(&f).unwrap() {
+            NewBotPlan::Bot { opts, .. } => assert_eq!((opts.agent, opts.model), (Agent::Claude, None)),
+            other => panic!("{other:?}"),
+        }
+        // Space on the model cycles through the list and wraps to the default.
+        for _ in 0..model_options(Agent::Claude).len() {
+            f.toggle(NbField::Model);
+        }
+        assert_eq!(f.model, "");
+    }
+
+    #[test]
+    fn opening_a_list_is_closed_by_choosing_or_moving() {
+        let mut f = NewBotForm::default();
+        f.toggle_open(NbField::Agent);
+        assert_eq!(f.open, Some(NbField::Agent));
+        f.toggle_open(NbField::Agent);
+        assert_eq!(f.open, None);
+        f.toggle_open(NbField::Model);
+        f.step_focus(false);
+        assert_eq!(f.open, None);
+        f.toggle_open(NbField::Model);
+        f.select(NbField::Model, 1);
+        assert_eq!((f.open, f.model.as_str()), (None, "fable"));
     }
 
     #[test]
