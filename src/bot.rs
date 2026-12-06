@@ -159,11 +159,13 @@ pub fn resolve_workdir(input: &str, home: Option<&Path>, cwd: &Path) -> Result<P
 pub(crate) const MEMORY_MD: &str = "# Memory\n\n## 持ち主の指示\n\n<!-- 持ち主が書く欄。bot は勝手に変えない・消さない。矛盾したらこちらを優先 -->\n\n## 学んだこと\n\n<!-- bot が書く欄: `- YYYY-MM-DD 事実 (詳細は memory/<topic>.md)`。秘密は書かない -->\n";
 
 /// Create the bot directory and its files. Fails if the bot exists.
+#[cfg(test)]
 pub fn create(root: &Path, name: &str, workdir: &Path) -> Result<PathBuf, String> {
     create_with(root, name, workdir, ClaudeOpts::default())
 }
 
 /// [`create`] with the `claude:` section of bot.yaml given (shared with `team create`).
+#[cfg(test)]
 pub fn create_with(root: &Path, name: &str, workdir: &Path, claude: ClaudeOpts) -> Result<PathBuf, String> {
     create_with_agent(root, name, workdir, claude, Agent::Claude)
 }
@@ -192,15 +194,17 @@ fn create_unit(root: &Path, name: &str, workdir: &Path, model: Option<String>, a
     Ok(crate::unit_ops::create(unit_root, user_home.as_deref(), &o)?.home)
 }
 
-/// Sidebar "new bot": make a standalone bot named by `input`, with its own workdir `<workdir_base>/<random>`
-/// (same place as team bots). Nothing is left behind on failure.
-pub fn create_from_input(root: &Path, input: &str, workdir_base: &Path) -> Result<PathBuf, String> {
-    create_standalone(root, input, None, workdir_base).map(|(home, _)| home)
-}
-
-/// [`create_from_input`] that can use an existing directory as the workdir (`existing`, which is never removed)
-/// and also returns the workdir. Used by the new-bot dialog when a repository is cloned (#161).
-pub fn create_standalone(root: &Path, input: &str, existing: Option<&Path>, workdir_base: &Path) -> Result<(PathBuf, PathBuf), String> {
+/// Right panel "new bot" (#172): make a standalone bot named by `input` with the given agent and model. Its
+/// workdir is `existing` (never removed) or a new `<workdir_base>/<random>` (same place as team bots). Returns the
+/// bot home and the workdir. Nothing is left behind on failure.
+pub fn create_standalone(
+    root: &Path,
+    input: &str,
+    existing: Option<&Path>,
+    workdir_base: &Path,
+    agent: Agent,
+    model: Option<String>,
+) -> Result<(PathBuf, PathBuf), String> {
     let name = input.trim();
     if name.is_empty() {
         return Err("Enter a bot name".into());
@@ -209,15 +213,16 @@ pub fn create_standalone(root: &Path, input: &str, existing: Option<&Path>, work
     if root.join(name).exists() {
         return Err(format!("bot `{name}` already exists"));
     }
+    let claude = ClaudeOpts { model, ..ClaudeOpts::default() };
     if let Some(w) = existing {
         if !w.is_dir() {
             return Err(format!("workdir {} is not a directory", w.display()));
         }
-        return create(root, name, w).map(|h| (h, w.to_path_buf()));
+        return create_with_agent(root, name, w, claude, agent).map(|h| (h, w.to_path_buf()));
     }
     let workdir = workdir_base.join(random_suffix());
     std::fs::create_dir_all(&workdir).map_err(|e| format!("cannot create {}: {e}", workdir.display()))?;
-    create(root, name, &workdir)
+    create_with_agent(root, name, &workdir, claude, agent)
         .inspect_err(|_| {
             let _ = std::fs::remove_dir(&workdir);
         })
@@ -1463,6 +1468,11 @@ mod tests {
         assert_eq!(pick_normal_group(&[true, true], 0, None), None);
     }
     use super::*;
+
+    /// The panel's creation path with the defaults (claude, no model, a new workdir).
+    fn create_from_input(root: &Path, input: &str, base: &Path) -> Result<PathBuf, String> {
+        create_standalone(root, input, None, base, Agent::Claude, None).map(|(h, _)| h)
+    }
 
     #[test]
     fn create_from_input_makes_bot_with_own_workdir_and_keeps_errors_clean() {

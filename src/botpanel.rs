@@ -1,0 +1,377 @@
+//! The bot-creation form of the right panel (#172): its state, and the plan made from it before anything is
+//! created. Pure logic (the panel itself is drawn by `workspace.rs`), unit-tested here.
+
+use std::path::{Path, PathBuf};
+
+use crate::bot::Agent;
+use crate::prompt::{self, LineInput};
+
+/// A field of the form.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NbField {
+    Name,
+    /// "チームとして作る": a lead bot and a worker bot plus a team file.
+    Team,
+    Agent,
+    Model,
+    UseExisting,
+    Workdir,
+    CloneOn,
+    Url,
+    Branch,
+    Dest,
+    Shallow,
+}
+
+/// Where the clone of the form stands. The bot already exists in `Running` and `Failed`.
+pub enum ClonePhase {
+    Edit,
+    Running { progress: String, cancel: std::sync::Arc<std::sync::atomic::AtomicBool> },
+    /// git's error as is; "再試行" or "clone なしで続行".
+    Failed { error: String, home: PathBuf, opts: crate::repo_clone::CloneOpts },
+}
+
+pub struct NewBotForm {
+    pub name: LineInput,
+    /// Create `<name>-lead` + `<name>-w1` and `teams/<name>.yaml` (off by default: one standalone bot).
+    pub team: bool,
+    pub agent: Agent,
+    /// Empty: the agent's default model.
+    pub model: LineInput,
+    /// Off: a dedicated workdir is created.
+    pub use_existing: bool,
+    pub workdir: LineInput,
+    /// "リポジトリを clone する" (off by default: nothing about cloning runs).
+    pub clone_on: bool,
+    pub url: LineInput,
+    pub branch: LineInput,
+    /// Empty: `<workdir>/<repo name>`; relative: under the workdir.
+    pub dest: LineInput,
+    pub shallow: bool,
+    pub focus: NbField,
+    pub phase: ClonePhase,
+    pub error: Option<String>,
+}
+
+impl Default for NewBotForm {
+    fn default() -> Self {
+        Self {
+            name: LineInput::new(),
+            team: false,
+            agent: Agent::Claude,
+            model: LineInput::new(),
+            use_existing: false,
+            workdir: LineInput::new(),
+            clone_on: false,
+            url: LineInput::new(),
+            branch: LineInput::new(),
+            dest: LineInput::new(),
+            shallow: false,
+            focus: NbField::Name,
+            phase: ClonePhase::Edit,
+            error: None,
+        }
+    }
+}
+
+impl NewBotForm {
+    /// The fields shown, in order. A team has a name only: its bots use the defaults and one new workdir.
+    pub fn fields(&self) -> Vec<NbField> {
+        let mut v = vec![NbField::Name, NbField::Team];
+        if self.team {
+            return v;
+        }
+        v.extend([NbField::Agent, NbField::Model, NbField::UseExisting]);
+        if self.use_existing {
+            v.push(NbField::Workdir);
+        }
+        v.push(NbField::CloneOn);
+        if self.clone_on {
+            v.extend([NbField::Url, NbField::Branch, NbField::Dest, NbField::Shallow]);
+        }
+        v
+    }
+
+    pub fn step_focus(&mut self, back: bool) {
+        let f = self.fields();
+        let i = f.iter().position(|x| *x == self.focus).unwrap_or(0);
+        self.focus = f[if back { (i + f.len() - 1) % f.len() } else { (i + 1) % f.len() }];
+    }
+
+    /// Space / click on a check box or the agent switch (no-op on a text field).
+    pub fn toggle(&mut self, field: NbField) {
+        match field {
+            NbField::Team => self.team = !self.team,
+            NbField::Agent => self.agent = if self.agent == Agent::Claude { Agent::Agy } else { Agent::Claude },
+            NbField::UseExisting => self.use_existing = !self.use_existing,
+            NbField::CloneOn => self.clone_on = !self.clone_on,
+            NbField::Shallow => self.shallow = !self.shallow,
+            _ => {}
+        }
+        if !self.fields().contains(&self.focus) {
+            self.focus = field;
+            if !self.fields().contains(&self.focus) {
+                self.focus = NbField::Name;
+            }
+        }
+    }
+
+    pub fn busy(&self) -> bool {
+        !matches!(self.phase, ClonePhase::Edit)
+    }
+
+    /// The text field that gets the typing (`None` on a check box and while a clone runs).
+    pub fn active_input(&mut self) -> Option<&mut LineInput> {
+        if self.busy() {
+            return None;
+        }
+        match self.focus {
+            NbField::Name => Some(&mut self.name),
+            NbField::Model => Some(&mut self.model),
+            NbField::Workdir => Some(&mut self.workdir),
+            NbField::Url => Some(&mut self.url),
+            NbField::Branch => Some(&mut self.branch),
+            NbField::Dest => Some(&mut self.dest),
+            _ => None,
+        }
+    }
+}
+
+/// What the form asks to clone, checked (#161).
+#[derive(Clone, Debug)]
+pub struct ClonePlan {
+    pub url: String,
+    pub branch: Option<String>,
+    pub shallow: bool,
+    /// An existing empty directory to use as the workdir; `None`: a new one.
+    pub existing: Option<PathBuf>,
+    /// Typed clone destination (relative: under the workdir); `None`: `<workdir>/<repo name>`.
+    pub dest: Option<PathBuf>,
+    pub repo_name: String,
+}
+
+impl ClonePlan {
+    pub fn clone_opts(&self, workdir: &Path) -> crate::repo_clone::CloneOpts {
+        let dest = match &self.dest {
+            Some(d) if d.is_absolute() => d.clone(),
+            Some(d) => workdir.join(d),
+            None => workdir.join(&self.repo_name),
+        };
+        crate::repo_clone::CloneOpts { url: self.url.clone(), branch: self.branch.clone(), shallow: self.shallow, dest }
+    }
+}
+
+/// What "作成" does, decided from the form before anything is created.
+#[derive(Clone, Debug)]
+pub enum NewBotPlan {
+    /// Same as `team create <name>`.
+    Team { name: String },
+    /// Same as `bot create` (+ `--repo` with a `clone`). The bot is made first, the clone runs after it.
+    Bot { name: String, agent: Agent, model: Option<String>, existing: Option<PathBuf>, clone: Option<ClonePlan> },
+}
+
+/// Validate the clone part of the form before anything is created: URL, a workdir that is empty when it is an
+/// existing directory, and a destination that does not exist or is empty (never overwritten).
+pub fn plan_new_bot_clone(name: &str, f: &NewBotForm) -> Result<ClonePlan, String> {
+    if name.trim().is_empty() {
+        return Err("Enter a bot name".into());
+    }
+    let url = f.url.text().trim().to_string();
+    if url.is_empty() {
+        return Err("リポジトリの URL を入力してください".into());
+    }
+    let repo_name = crate::repo_clone::repo_name(&url).ok_or_else(|| format!("URL からリポジトリ名を取れません: {url}"))?;
+    let existing = if f.use_existing {
+        let w = existing_workdir(f)?;
+        if !crate::repo_clone::is_empty_or_missing(&w) {
+            return Err(format!("{} は空でないため clone できません(clone をオフにするか、空のディレクトリを指定してください)", w.display()));
+        }
+        Some(w)
+    } else {
+        None
+    };
+    let dest = prompt::resolve_input_path(&f.dest.text(), Path::new(""));
+    let branch = Some(f.branch.text().trim().to_string()).filter(|b| !b.is_empty());
+    let plan = ClonePlan { url, branch, shallow: f.shallow, existing, dest, repo_name };
+    // A destination that is already known must be free now (a relative one under a new workdir always is).
+    let known = match (&plan.existing, &plan.dest) {
+        (Some(w), _) => Some(plan.clone_opts(w).dest),
+        (None, Some(d)) if d.is_absolute() => Some(d.clone()),
+        _ => None,
+    };
+    if let Some(d) = known {
+        crate::repo_clone::check_dest(&d)?;
+    }
+    Ok(plan)
+}
+
+/// The typed existing workdir: a directory that exists.
+fn existing_workdir(f: &NewBotForm) -> Result<PathBuf, String> {
+    let w = prompt::resolve_input_path(&f.workdir.text(), &prompt::default_base()).ok_or("既存ディレクトリのパスを入力してください")?;
+    if !w.is_dir() {
+        return Err(format!("{} はディレクトリではありません", w.display()));
+    }
+    Ok(w)
+}
+
+/// The creation plan of the whole form. Only what is shown counts: a team ignores the standalone-only fields.
+pub fn plan_new_bot(f: &NewBotForm) -> Result<NewBotPlan, String> {
+    let name = f.name.text().trim().to_string();
+    if f.team {
+        if name.is_empty() {
+            return Err("Enter a team name".into());
+        }
+        return Ok(NewBotPlan::Team { name });
+    }
+    if name.is_empty() {
+        return Err("Enter a bot name".into());
+    }
+    let model = Some(f.model.text().trim().to_string()).filter(|m| !m.is_empty());
+    if f.clone_on {
+        let c = plan_new_bot_clone(&name, f)?;
+        return Ok(NewBotPlan::Bot { name, agent: f.agent, model, existing: c.existing.clone(), clone: Some(c) });
+    }
+    let existing = if f.use_existing { Some(existing_workdir(f)?) } else { None };
+    Ok(NewBotPlan::Bot { name, agent: f.agent, model, existing, clone: None })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn form(url: &str) -> NewBotForm {
+        let mut f = NewBotForm { clone_on: true, ..Default::default() };
+        f.name.set("b");
+        f.url.set(url);
+        f
+    }
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("mt-botpanel-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn the_default_form_is_one_standalone_claude_bot_without_a_clone() {
+        let f = NewBotForm::default();
+        assert!(!f.team && !f.clone_on && !f.use_existing && !f.busy());
+        assert_eq!(f.fields(), vec![NbField::Name, NbField::Team, NbField::Agent, NbField::Model, NbField::UseExisting, NbField::CloneOn]);
+        let mut f = f;
+        f.name.set(" solo ");
+        match plan_new_bot(&f).unwrap() {
+            NewBotPlan::Bot { name, agent, model, existing, clone } => {
+                assert_eq!((name.as_str(), agent, model, existing, clone.is_none()), ("solo", Agent::Claude, None, None, true));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_name_is_required() {
+        let mut f = NewBotForm::default();
+        assert_eq!(plan_new_bot(&f).unwrap_err(), "Enter a bot name");
+        f.team = true;
+        assert_eq!(plan_new_bot(&f).unwrap_err(), "Enter a team name");
+        f.name.set("  ");
+        assert!(plan_new_bot(&f).is_err());
+    }
+
+    #[test]
+    fn a_team_shows_only_the_name_and_ignores_the_standalone_fields() {
+        let mut f = form("not a valid url but ignored");
+        f.team = true;
+        f.agent = Agent::Agy;
+        f.use_existing = true;
+        assert_eq!(f.fields(), vec![NbField::Name, NbField::Team]);
+        assert!(matches!(plan_new_bot(&f).unwrap(), NewBotPlan::Team { name } if name == "b"));
+    }
+
+    #[test]
+    fn agent_and_model_go_into_the_plan() {
+        let mut f = NewBotForm::default();
+        f.name.set("a");
+        f.toggle(NbField::Agent);
+        f.model.set(" some-model ");
+        match plan_new_bot(&f).unwrap() {
+            NewBotPlan::Bot { agent, model, .. } => assert_eq!((agent, model.as_deref()), (Agent::Agy, Some("some-model"))),
+            other => panic!("{other:?}"),
+        }
+        f.toggle(NbField::Agent);
+        assert_eq!(f.agent, Agent::Claude);
+    }
+
+    #[test]
+    fn toggling_shows_fields_and_focus_walks_them() {
+        let mut f = NewBotForm::default();
+        f.toggle(NbField::CloneOn);
+        f.toggle(NbField::UseExisting);
+        assert_eq!(f.fields().last(), Some(&NbField::Shallow));
+        assert!(f.fields().contains(&NbField::Workdir));
+        f.focus = NbField::Shallow;
+        f.step_focus(false);
+        assert_eq!(f.focus, NbField::Name);
+        f.step_focus(true);
+        assert_eq!(f.focus, NbField::Shallow);
+        // Switching to a team while a hidden field is focused moves the focus onto a shown one.
+        f.focus = NbField::Url;
+        f.toggle(NbField::Team);
+        assert!(f.fields().contains(&f.focus));
+    }
+
+    #[test]
+    fn an_existing_workdir_without_a_clone_must_be_a_directory_but_may_be_non_empty() {
+        let t = tmp("existing");
+        std::fs::write(t.join("f"), "x").unwrap();
+        let mut f = NewBotForm::default();
+        f.name.set("b");
+        f.use_existing = true;
+        assert!(plan_new_bot(&f).is_err()); // no path typed
+        f.workdir.set(&t.join("f").to_string_lossy());
+        assert!(plan_new_bot(&f).unwrap_err().contains("ディレクトリではありません"));
+        f.workdir.set(&t.to_string_lossy());
+        match plan_new_bot(&f).unwrap() {
+            NewBotPlan::Bot { existing, clone, .. } => assert_eq!((existing.as_deref(), clone.is_none()), (Some(t.as_path()), true)),
+            other => panic!("{other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
+    #[test]
+    fn the_clone_plan_needs_a_url_and_defaults_the_destination_under_the_workdir() {
+        assert!(plan_new_bot_clone("b", &form("")).is_err());
+        assert!(plan_new_bot_clone("", &form("https://h/o/r.git")).is_err());
+        let mut f = form("https://h/o/r.git");
+        f.branch.set(" dev ");
+        f.shallow = true;
+        let plan = plan_new_bot_clone("b", &f).unwrap();
+        let o = plan.clone_opts(Path::new("/w"));
+        assert_eq!((o.dest, o.branch, o.shallow), (PathBuf::from("/w/r"), Some("dev".into()), true));
+        f.dest.set("sub/x");
+        assert_eq!(plan_new_bot_clone("b", &f).unwrap().clone_opts(Path::new("/w")).dest, PathBuf::from("/w/sub/x"));
+        assert!(matches!(plan_new_bot(&f).unwrap(), NewBotPlan::Bot { clone: Some(_), .. }));
+    }
+
+    #[test]
+    fn a_non_empty_existing_workdir_or_destination_is_refused_for_a_clone() {
+        let t = tmp("refuse");
+        let full = t.join("full");
+        std::fs::create_dir_all(&full).unwrap();
+        std::fs::write(full.join("f"), "x").unwrap();
+        let mut f = form("https://h/o/r.git");
+        f.use_existing = true;
+        f.workdir.set(&full.to_string_lossy());
+        assert!(plan_new_bot_clone("b", &f).unwrap_err().contains("空でない"));
+        assert!(plan_new_bot(&f).is_err());
+        // An empty existing directory is fine; a non-empty destination inside it is not.
+        let empty = t.join("empty");
+        std::fs::create_dir_all(empty.join("r")).unwrap();
+        f.workdir.set(&empty.to_string_lossy());
+        assert!(plan_new_bot_clone("b", &f).is_err());
+        std::fs::remove_dir(empty.join("r")).unwrap();
+        let plan = plan_new_bot_clone("b", &f).unwrap();
+        assert_eq!(plan.existing.as_deref(), Some(empty.as_path()));
+        let _ = std::fs::remove_dir_all(&t);
+    }
+}

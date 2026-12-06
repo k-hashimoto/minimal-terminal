@@ -1,5 +1,6 @@
 mod agent_icons;
 mod bot;
+mod botpanel;
 mod bot_cleanup;
 mod bot_cli;
 mod builtin_skills;
