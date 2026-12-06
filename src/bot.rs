@@ -538,9 +538,9 @@ fn set_workdir(root: &Path, name: &str, workdir: &Path) -> Result<(), String> {
     std::fs::write(&p, crate::unit_ops::manifest_yaml(&m)).map_err(|e| format!("cannot write {}: {e}", p.display()))
 }
 
-/// The sample bots may commit, push and open PRs: the default profiles plus `git-write`, `git-push` and `gh-write`.
+/// The sample bots may commit, push and open PRs: the default profiles plus `git-push`.
 fn sample_profiles() -> Vec<String> {
-    crate::profiles::DEFAULT_PROFILES.iter().chain(["git-write", "git-push", "gh-write"].iter()).map(|p| p.to_string()).collect()
+    crate::profiles::DEFAULT_PROFILES.iter().chain(["git-push"].iter()).map(|p| p.to_string()).collect()
 }
 
 /// First-run sample bots `mt-pdm` / `mt-dev` (messaging pre-wired). Does nothing if the marker exists.

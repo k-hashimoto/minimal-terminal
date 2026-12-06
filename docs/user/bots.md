@@ -111,7 +111,7 @@ bot ではない普通のペインで動かしている Claude Code からも、
 
 bot の Bash は OS サンドボックスの中で動きます。書き込めるのは、自分の workdir と記憶、送信箱、持ち主が `grants` やプロファイルで与えた場所だけです。`bot.yaml` と他の bot のホーム・受信箱は書き換えられません。
 
-- **認証情報**: bot の既定のプロファイル(`base` `git-read` `gh-read`)では、`~/.ssh` `~/.aws` `~/.gnupg` `~/.netrc` `~/.config/gh` に加えて**キーチェーン(`~/Library/Keychains`)も読めません**。このため、`gh` の認証や https の `git push` はできません。`gh-write` / `git-write` / `git-push` を付けた bot だけが、`gh` の書き込みや https の push に必要な認証情報を読めます。キーチェーンは分けられないので、`git-write` / `git-push` の bot もキーチェーン内の `gh` のトークンを取れます。付ける bot は必要なものに絞ってください。
+- **認証情報**: `~/.ssh` `~/.aws` `~/.gnupg` `~/.netrc` は既定でどの bot も読めません。bot の既定のプロファイル(`base` `git-read` `git-write` `gh-read` `gh-write`)には `git-write` / `gh-write` が含まれ、これらが `~/.config/gh` と**キーチェーン(`~/Library/Keychains`)の読み取り**を許可するため、既定の bot でもキーチェーン内の `gh` のトークンを取れ、`gh` の書き込みが使えます。キーチェーンは分けられないので、`git-write` / `git-push` / `gh-write` はどれも実質同じ強さです。認証情報を読ませたくない bot は `--profile` で `base` `git-read` `gh-read` だけを指定してください。
 - **push**: `git push` が通るのは、`git-push` プロファイルを付けた bot だけです(`git-write` には含まれません)。`bot create` は標準プロファイル 6 つをすべて `system/profiles/` に書き出しますが、付けない限り何も許可されません。force push とブランチ削除の拒否は前方一致の best effort で境界ではないので、`main` の保護は GitHub のブランチ保護で行ってください。以前から使っている環境は、`bot profiles init` を実行し(未編集の `git-read.yaml` が更新されます)、動いている bot を再起動してください。
 - **止めるコマンド**: どのプロファイルでも `git push --force` `git reset --hard` `gh pr merge` などの破壊的な操作は拒否されます(ただしコマンドのルールだけでは完全な境界にならないため、重要なものはファイルの権限で守っています)。
 - **権限が足りないとき**: bot は自分で権限を足さず、`owner`(あなた)に依頼します。依頼を受けたら、`bot.yaml` の `grants` / `profiles` / `links` を足し、`bot doctor --write` で反映します。実行中のセッションのサンドボックスと権限は、再起動するまで古いままです(`links` はすぐ効きます)。
