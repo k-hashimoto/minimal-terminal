@@ -165,6 +165,7 @@ pub enum Lang {
     Java,
     Ruby,
     Dockerfile,
+    Hcl,
     /// Highlighted by the hand-written lexer in `sqllex.rs` (SQL + dbt Jinja), not tree-sitter.
     Sql,
     /// Internal: the inline grammar of Markdown (parsed over the block tree's `inline` ranges).
@@ -172,7 +173,7 @@ pub enum Lang {
 }
 
 #[cfg(test)]
-pub const LANGS: [Lang; 20] = [
+pub const LANGS: [Lang; 21] = [
     Lang::Rust,
     Lang::Python,
     Lang::JavaScript,
@@ -191,6 +192,7 @@ pub const LANGS: [Lang; 20] = [
     Lang::Java,
     Lang::Ruby,
     Lang::Dockerfile,
+    Lang::Hcl,
     Lang::Sql,
     Lang::MarkdownInline,
 ];
@@ -212,7 +214,7 @@ impl Lang {
             Lang::Rust | Lang::JavaScript | Lang::TypeScript | Lang::Tsx | Lang::Go | Lang::C | Lang::Cpp | Lang::Java => {
                 Line("//")
             }
-            Lang::Python | Lang::Ruby | Lang::Bash | Lang::Yaml | Lang::Toml | Lang::Dockerfile => Line("#"),
+            Lang::Python | Lang::Ruby | Lang::Bash | Lang::Yaml | Lang::Toml | Lang::Dockerfile | Lang::Hcl => Line("#"),
             Lang::Sql => Line("--"),
             Lang::Html | Lang::Markdown => Block("<!--", "-->"),
             Lang::Css => Block("/*", "*/"),
@@ -253,6 +255,7 @@ impl Lang {
             "java" => Lang::Java,
             "rb" | "rake" | "gemspec" => Lang::Ruby,
             "sql" => Lang::Sql,
+            "tf" | "tfvars" | "hcl" => Lang::Hcl,
             _ => return None,
         })
     }
@@ -277,6 +280,7 @@ impl Lang {
             "java" => Lang::Java,
             "ruby" | "rb" => Lang::Ruby,
             "dockerfile" | "docker" | "containerfile" => Lang::Dockerfile,
+            "terraform" | "tf" | "hcl" => Lang::Hcl,
             _ => return None,
         })
     }
@@ -301,6 +305,7 @@ impl Lang {
             Lang::Java => "Java",
             Lang::Ruby => "Ruby",
             Lang::Dockerfile => "Dockerfile",
+            Lang::Hcl => "Terraform (HCL)",
             Lang::Sql => "SQL",
             Lang::MarkdownInline => "Markdown (inline)",
         }
@@ -326,6 +331,7 @@ impl Lang {
             Lang::Java => tree_sitter_java::LANGUAGE.into(),
             Lang::Ruby => tree_sitter_ruby::LANGUAGE.into(),
             Lang::Dockerfile => tree_sitter_containerfile::LANGUAGE.into(),
+            Lang::Hcl => tree_sitter_hcl::LANGUAGE.into(),
             Lang::MarkdownInline => tree_sitter_md::INLINE_LANGUAGE.into(),
             Lang::Sql => unreachable!("SQL is lexed by sqllex, it has no tree-sitter grammar"),
         }
@@ -356,12 +362,46 @@ impl Lang {
             Lang::Java => vec![tree_sitter_java::HIGHLIGHTS_QUERY],
             Lang::Ruby => vec![tree_sitter_ruby::HIGHLIGHTS_QUERY],
             Lang::Dockerfile => vec![tree_sitter_containerfile::HIGHLIGHTS_QUERY],
+            Lang::Hcl => vec![HCL_HIGHLIGHTS],
             Lang::MarkdownInline => vec![tree_sitter_md::HIGHLIGHT_QUERY_INLINE, "(strikethrough) @markup.strikethrough"],
             Lang::Sql => unreachable!("SQL is lexed by sqllex"),
         };
         parts.join("\n")
     }
 }
+
+/// tree-sitter-hcl ships no highlight query, so this one is ours. It covers `.tf` / `.tfvars` / `.hcl`:
+/// block types (`resource`, `variable`, `module`, `data`, `locals`, `output` ...) are keywords, block labels and
+/// string text are strings, the `${` / `%{` markers of a template are punctuation and what is inside them is
+/// highlighted as an expression.
+const HCL_HIGHLIGHTS: &str = r#"
+(comment) @comment
+(block . (identifier) @keyword)
+(block (string_lit) @string)
+(attribute (identifier) @property)
+(object_elem key: (expression (variable_expr (identifier) @property)))
+(function_call (identifier) @function)
+(get_attr (identifier) @property)
+(variable_expr (identifier) @variable)
+(numeric_lit) @number
+(bool_lit) @constant
+(null_lit) @constant
+(template_literal) @string
+(quoted_template_start) @string
+(quoted_template_end) @string
+(heredoc_start) @string
+(heredoc_identifier) @string
+(template_interpolation_start) @punctuation
+(template_interpolation_end) @punctuation
+(template_directive_start) @punctuation
+(template_directive_end) @punctuation
+(strip_marker) @punctuation
+(binary_operation ["+" "-" "*" "/" "%" "==" "!=" "<" "<=" ">" ">=" "&&" "||"] @operator)
+(unary_operation ["!" "-"] @operator)
+(conditional ["?" ":"] @operator)
+["{" "}" "[" "]" "(" ")" "," "." "=" "=>" ":"] @punctuation
+["for" "in" "if" "else" "endif" "endfor"] @keyword
+"#;
 
 /// A compiled highlight query with its capture-index -> category table.
 struct Compiled {
@@ -1053,5 +1093,29 @@ mod tests {
         assert_eq!(cat_of(Lang::Dockerfile, src, "\"x\""), Some(Cat::String));
         assert_eq!(cat_of(Lang::Dockerfile, src, "NAME"), Some(Cat::Property));
         assert_eq!(cat_of(Lang::Dockerfile, src, "8080"), Some(Cat::Number));
+    }
+
+    #[test]
+    fn terraform_files_and_tokens() {
+        for f in ["main.tf", "prod.tfvars", "x.hcl", "MAIN.TF"] {
+            assert_eq!(lang(f), Some(Lang::Hcl), "{f}");
+        }
+        assert_eq!(Lang::from_fence_name("terraform"), Some(Lang::Hcl));
+        let src = "# c\n// d\n/* e */\nresource \"aws_s3_bucket\" \"b\" {\n  acl    = \"x-${var.env}-y\"\n  count  = 42\n  on     = true\n  tags   = merge(local.t, { Name = \"n\" })\n}\nvariable \"v\" {}\n";
+        assert_eq!(cat_of(Lang::Hcl, src, "# c"), Some(Cat::Comment));
+        assert_eq!(cat_of(Lang::Hcl, src, "// d"), Some(Cat::Comment));
+        assert_eq!(cat_of(Lang::Hcl, src, "/* e */"), Some(Cat::Comment));
+        assert_eq!(cat_of(Lang::Hcl, src, "resource"), Some(Cat::Keyword));
+        assert_eq!(cat_of(Lang::Hcl, src, "variable"), Some(Cat::Keyword));
+        assert_eq!(cat_of(Lang::Hcl, src, "\"aws_s3_bucket\""), Some(Cat::String));
+        assert_eq!(cat_of(Lang::Hcl, src, "acl"), Some(Cat::Property));
+        assert_eq!(cat_of(Lang::Hcl, src, "42"), Some(Cat::Number));
+        assert_eq!(cat_of(Lang::Hcl, src, "true"), Some(Cat::Constant));
+        assert_eq!(cat_of(Lang::Hcl, src, "merge"), Some(Cat::Function));
+        // an interpolation inside a string: the literal parts stay strings, `${ }` is delimited, the inside is an expression
+        assert_eq!(cat_of(Lang::Hcl, src, "x-"), Some(Cat::String));
+        assert_eq!(cat_of(Lang::Hcl, src, "${"), Some(Cat::Punctuation));
+        assert_eq!(cat_of(Lang::Hcl, src, "var"), Some(Cat::Variable));
+        assert_eq!(cat_of(Lang::Hcl, src, "-y"), Some(Cat::String));
     }
 }

@@ -148,7 +148,7 @@ Markdown ファイル (`.md` / `.markdown` / `.mdx`) では、ペイン左上の
 ### コメント切替
 
 - **Cmd+/** (メニュー Editor › Toggle Comment) で、選択行 (選択がなければカーソルのある行) のコメントを付けたり外したりします。1 回の `Cmd+Z` で戻り、選択範囲は維持されます。
-- 記号は拡張子で決まります: `//` (Rust / JavaScript / TypeScript / Go / C / C++ / Java)、`#` (Python / Ruby / シェル / YAML / TOML / Dockerfile)、`--` (SQL。dbt の SQL も同じ)、`<!-- -->` (HTML / Markdown)、`/* */` (CSS)。後ろの 2 つは 1 行ごとに囲みます。JSON と、種類のわからないファイル (無題を含む) では何も起きません。
+- 記号は拡張子で決まります: `//` (Rust / JavaScript / TypeScript / Go / C / C++ / Java)、`#` (Python / Ruby / シェル / YAML / TOML / Dockerfile / Terraform)、`--` (SQL。dbt の SQL も同じ)、`<!-- -->` (HTML / Markdown)、`/* */` (CSS)。後ろの 2 つは 1 行ごとに囲みます。JSON と、種類のわからないファイル (無題を含む) では何も起きません。
 - 空行は変えません。空行以外がすべてコメント済みなら解除、1 行でもコメントでない行があれば全行に付けます。付ける位置は対象行でいちばん浅いインデントの桁にそろい、記号の後ろに空白 1 つを入れます (`// foo`)。解除は記号と直後の空白 1 つを外します。
 - 選択が次の行の行頭ちょうどで終わっているとき、その行は含めません。キーは `keybindings:` の `editor_toggle_comment` で変更できます。
 
@@ -206,9 +206,10 @@ Markdown ファイル (`.md` / `.markdown` / `.mdx`) では、ペイン左上の
 - JSON (`.json` `.jsonc`)、YAML (`.yml` `.yaml`)、TOML (`.toml`)、Markdown (`.md` `.markdown` `.mdx`)
 - シェル (`.sh` `.bash` `.zsh`、`.bashrc` `.zshrc` など)、HTML、CSS、Go、C (`.c` `.h`)、C++、Java、Ruby (`.rb`、`Gemfile` `Rakefile` など)
 - Dockerfile (ファイル名 `Dockerfile` / `Dockerfile.*` / `*.dockerfile` / `Containerfile`)
+- Terraform / HCL (`.tf` `.tfvars` `.hcl`)。ブロック種別 (`resource` `variable` `module` `data` `locals` `output` など) は `keyword`、ブロックのラベルと文字列は `string`、属性名は `property`、`${...}` の記号は `punctuation` で、中身は式として色分けされます。コメントは `#` `//` `/* */`
 - SQL (`.sql`。BigQuery 優先、dbt の Jinja 対応。tree-sitter ではなく自前の字句解析。下の「SQL」を参照)
 
-Markdown は見出し・リスト・引用などのブロックに加えて、行内の強調 (`*em*`、`emphasis`)・太字 (`**strong**`、`strong`)・インラインコード (`code`)・リンクと画像 (テキストと URL、`link`)・取り消し線 (`comment` 色) を色分けします。コードフェンス (```` ```rust ````) は、言語名が上の対応言語 (`rust` `py` `js` `ts` `json` `yaml` `toml` `sh` `html` `css` `go` `c` `cpp` `java` `ruby` `dockerfile` など) ならその言語で色が付き、言語指定なし・未対応の言語は `code` 色になります。フェンスの中身が 64KB を超える場合や、1 ファイルで 65 個目以降のフェンスは `code` 色のままです。
+Markdown は見出し・リスト・引用などのブロックに加えて、行内の強調 (`*em*`、`emphasis`)・太字 (`**strong**`、`strong`)・インラインコード (`code`)・リンクと画像 (テキストと URL、`link`)・取り消し線 (`comment` 色) を色分けします。コードフェンス (```` ```rust ````) は、言語名が上の対応言語 (`rust` `py` `js` `ts` `json` `yaml` `toml` `sh` `html` `css` `go` `c` `cpp` `java` `ruby` `dockerfile` `terraform` など) ならその言語で色が付き、言語指定なし・未対応の言語は `code` 色になります。フェンスの中身が 64KB を超える場合や、1 ファイルで 65 個目以降のフェンスは `code` 色のままです。
 
 - 色は `theme.editor.syntax.<カテゴリ>` で設定します ([theme.md](theme.md))。カテゴリに色が無ければ前景色で表示します。
 - `editor.syntax_highlight: false` で全体を無効にできます。バッファが `editor.syntax_max_bytes` (既定 1048576 = 1 MB) を超えると自動で無効になり、ステータスバーに `(highlight off: over 1 MB)` と出ます (小さくなれば再び有効になります)。
