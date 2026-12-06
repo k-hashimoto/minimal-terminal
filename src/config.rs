@@ -2322,12 +2322,19 @@ mod tests {
         let u = parse("ui:\n  corner_radius: 7\n", "t").ui; // no theme = dark
         assert_eq!((u.corner_radius, u.pane_padding), (7.0, 6.0));
         // The roomy density (12 / 6 / 12 / 42) is the default of dark, solarized-dark, solarized-light and
-        // modern-roomy; the other nine themes keep the previous one (7 / 1 / 8 / 38).
+        // modern-roomy; cyberpunk is roomy except for its own corner_radius (4); the other nine themes keep the
+        // previous one (7 / 1 / 8 / 38).
         for name in crate::themes::embedded_names() {
             let u = parse(&format!("theme: {name}\n"), "t").ui;
             let got = (u.corner_radius, u.pane_padding, u.sidebar_padding, u.tab_bar_height);
             let roomy = ["dark", "solarized-dark", "solarized-light", "modern-roomy"].contains(&name.as_str());
-            let want = if roomy { (12.0, 6.0, 12.0, 42.0) } else { (7.0, 1.0, 8.0, 38.0) };
+            let want = if name == "cyberpunk" {
+                (4.0, 6.0, 12.0, 42.0)
+            } else if roomy {
+                (12.0, 6.0, 12.0, 42.0)
+            } else {
+                (7.0, 1.0, 8.0, 38.0)
+            };
             assert_eq!(got, want, "{name}");
         }
     }
@@ -2363,9 +2370,9 @@ mod tests {
             assert_eq!(c.window.titlebar_style, TitlebarStyle::Transparent, "{bad}");
             assert!(w.iter().any(|m| m.contains("titlebar_style")), "{bad}: {w:?}");
         }
-        // Every built-in theme but `modern-roomy` keeps the default look, and config.yaml can still switch it.
+        // Every built-in theme but `modern-roomy` and `cyberpunk` keeps the default look, and config.yaml can still switch it.
         for name in crate::themes::embedded_names() {
-            let want = if name == "modern-roomy" { TitlebarStyle::Hidden } else { TitlebarStyle::Transparent };
+            let want = if name == "modern-roomy" || name == "cyberpunk" { TitlebarStyle::Hidden } else { TitlebarStyle::Transparent };
             assert_eq!(parse(&format!("theme: {name}\n"), "t").window.titlebar_style, want, "{name}");
             assert_eq!(parse(&format!("theme: {name}\nwindow:\n  titlebar_style: hidden\n"), "t").window.titlebar_style, TitlebarStyle::Hidden, "{name}");
         }
