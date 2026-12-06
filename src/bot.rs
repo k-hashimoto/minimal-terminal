@@ -740,6 +740,11 @@ pub fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
+/// `bots/<name>/bot.yaml` under the bots root: the file the sidebar's ⚙ button opens in the editor.
+pub fn bot_yaml_path(root: &Path, name: &str) -> PathBuf {
+    root.join(name).join("bot.yaml")
+}
+
 /// Typed into the "bot settings" tab: go to the bots root and list every bot's files.
 pub fn config_view_command(root: &Path) -> String {
     format!("cd {} && ls */", shell_quote(&root.to_string_lossy()))
@@ -1412,7 +1417,13 @@ impl<T: Copy + PartialEq> PaneTracker<T> {
 
 #[cfg(test)]
 mod tests {
-    use super::{config_view_command, pick_normal_group};
+    use super::{bot_yaml_path, config_view_command, pick_normal_group};
+
+    #[test]
+    fn bot_yaml_is_under_the_bot_home() {
+        assert_eq!(bot_yaml_path(std::path::Path::new("/r/bots"), "mt-dev"), std::path::PathBuf::from("/r/bots/mt-dev/bot.yaml"));
+        assert_ne!(bot_yaml_path(std::path::Path::new("/r/bots"), "a"), bot_yaml_path(std::path::Path::new("/r/bots"), "b"));
+    }
 
     #[test]
     fn bot_tab_goes_to_the_last_bot_group_else_the_first() {
