@@ -380,6 +380,62 @@ pub fn create(root: &Path, user_home: Option<&Path>, o: &CreateOpts) -> Result<C
     Ok(Created { home, workdir, new_workdir, regenerated, warnings })
 }
 
+// -------------------------------------------------------------------- save
+
+/// What saving an edited manifest did.
+#[derive(Debug)]
+pub struct Saved {
+    /// What the new effective grants change for the bots (restart needed or not), as `bot doctor --write` reports.
+    pub changes: Vec<profiles::Change>,
+    /// Whether `.run/effective-grants.yaml` was regenerated.
+    pub regenerated: bool,
+    /// The doctor's diagnostics after the save (warnings and errors elsewhere).
+    pub warnings: Vec<String>,
+}
+
+/// Write `new` as the manifest of bot `name` (right panel edit mode, #173) if the result passes the same check as
+/// every other operation (`unit::check`, through [`atomically`]): otherwise nothing is changed and the error lists
+/// what the check found. Afterwards the effective grants are regenerated. Comments of the old file are not kept.
+pub fn save_manifest(root: &Path, user_home: Option<&Path>, name: &str, new: &Manifest) -> Result<Saved, String> {
+    if new.name != name {
+        return Err(format!("the manifest names `{}`, not `{name}`", new.name));
+    }
+    let path = manifest_path(root, name);
+    if !path.is_file() {
+        return Err(format!("{} does not exist", path.display()));
+    }
+    let old = read_manifest(&path)?;
+    atomically(root, user_home, |tx| {
+        tx.write(&path, &manifest_yaml(new))?;
+        // Links are two-way (as in `create`): the other side lists this bot too, and loses it when the link goes.
+        let others = bot_names(root);
+        for (other, add) in new.links.iter().filter(|l| !old.links.contains(l)).map(|l| (l, true)).chain(old.links.iter().filter(|l| !new.links.contains(l)).map(|l| (l, false))) {
+            if other == unit::OWNER || other == name || !others.contains(other) {
+                continue;
+            }
+            let p = manifest_path(root, other);
+            let mut m = read_manifest(&p)?;
+            let has = m.links.iter().any(|x| x == name);
+            if add && !has {
+                m.links.push(name.to_string());
+            } else if !add && has {
+                m.links.retain(|x| x != name);
+            } else {
+                continue;
+            }
+            tx.write(&p, &manifest_yaml(&m))?;
+        }
+        Ok(())
+    })?;
+    match unit::regenerate_reporting(root, user_home) {
+        Ok((report, wrote, old)) => {
+            let changes = if wrote { profiles::diff_effective(old.as_deref(), &report.effective) } else { Vec::new() };
+            Ok(Saved { changes, regenerated: wrote, warnings: report.diags.iter().map(|d| d.to_string()).collect() })
+        }
+        Err(e) => Ok(Saved { changes: Vec::new(), regenerated: false, warnings: vec![e] }),
+    }
+}
+
 // ------------------------------------------------------------------ rename
 
 #[derive(Debug)]
@@ -637,6 +693,96 @@ mod tests {
         }
     }
 
+    /// A bot with a repo (and, when `shared`, an `fs.shared` that doctor flags but a save must keep).
+    fn bot_with_extras(fx: &Fx, name: &str, shared: bool) -> Manifest {
+        fx.create(name);
+        let path = manifest_path(&fx.0, name);
+        let mut m = read_manifest(&path).unwrap();
+        m.repo = Some("https://h/o/r.git".into());
+        if shared {
+            m.fs.shared = vec!["locks".into()];
+        }
+        std::fs::write(&path, manifest_yaml(&m)).unwrap();
+        m
+    }
+
+    #[test]
+    fn save_manifest_writes_the_form_and_keeps_repo_shared_and_grants() {
+        let fx = Fx::new();
+        fx.create("b");
+        let base = bot_with_extras(&fx, "a", true);
+        let mut m = base.clone();
+        m.grants = vec![Grant { path: "locks/**".into(), verbs: vec![unit::Verb::Lock] }];
+        std::fs::write(manifest_path(&fx.0, "a"), manifest_yaml(&m)).unwrap();
+        let base = read_manifest(&manifest_path(&fx.0, "a")).unwrap();
+        let v = crate::botedit::EditValues { agent_kind: "agy".into(), model: Some("fast".into()), profiles: vec!["base".into(), "git-write".into()], links: vec!["b".into(), "owner".into()] };
+        let new = crate::botedit::manifest_from_form(&base, &v);
+        let saved = save_manifest(&fx.0, Some(Path::new("/Users/me")), "a", &new).unwrap();
+        // `fs.shared` on a bot is a doctor error of its own (only the system unit owns it): it was there before this
+        // save, so the save goes through, and the value is kept as it was.
+        assert!(saved.warnings.iter().any(|w| w.contains("fs-shared")), "{:?}", saved.warnings);
+        let back = read_manifest(&manifest_path(&fx.0, "a")).unwrap();
+        assert_eq!(back, new);
+        assert_eq!((back.repo.as_deref(), back.fs.shared.as_slice()), (Some("https://h/o/r.git"), ["locks".to_string()].as_slice()));
+        assert_eq!(back.grants, base.grants);
+        assert_eq!(back.fs.workdir, base.fs.workdir);
+        assert_eq!((back.profiles.clone(), back.links.clone()), (vec!["base".to_string(), "git-write".into()], vec!["b".to_string(), "owner".into()]));
+    }
+
+    #[test]
+    fn save_manifest_refuses_what_the_check_refuses_and_changes_nothing() {
+        let fx = Fx::new();
+        let base = bot_with_extras(&fx, "a", false);
+        let before = fx.read("bots/a/bot.yaml");
+        let mut ghost = crate::botedit::values_of(&base);
+        ghost.profiles.push("ghost".into());
+        let e = save_manifest(&fx.0, Some(Path::new("/Users/me")), "a", &crate::botedit::manifest_from_form(&base, &ghost)).unwrap_err();
+        assert!(e.contains("ghost") && e.contains("nothing was changed"), "{e}");
+        let mut unknown_link = crate::botedit::values_of(&base);
+        unknown_link.links.push("nobody".into());
+        assert!(save_manifest(&fx.0, Some(Path::new("/Users/me")), "a", &crate::botedit::manifest_from_form(&base, &unknown_link)).is_err());
+        let mut bad_agent = crate::botedit::values_of(&base);
+        bad_agent.agent_kind = "gemini".into();
+        assert!(save_manifest(&fx.0, Some(Path::new("/Users/me")), "a", &crate::botedit::manifest_from_form(&base, &bad_agent)).is_err());
+        assert_eq!(fx.read("bots/a/bot.yaml"), before, "a refused save leaves the file as it was");
+        // A manifest that names another bot is not written over this one.
+        let mut other = base.clone();
+        other.name = "z".into();
+        assert!(save_manifest(&fx.0, Some(Path::new("/Users/me")), "a", &other).is_err());
+    }
+
+    #[test]
+    fn a_profile_change_needs_a_restart_and_a_links_only_change_does_not() {
+        let fx = Fx::new();
+        fx.create("b");
+        let base = bot_with_extras(&fx, "a", false);
+        crate::unit::regenerate(&fx.0, Some(Path::new("/Users/me"))).unwrap();
+        let mut v = crate::botedit::values_of(&base);
+        v.links = vec!["b".into()];
+        let s = save_manifest(&fx.0, Some(Path::new("/Users/me")), "a", &crate::botedit::manifest_from_form(&base, &v)).unwrap();
+        let a = s.changes.iter().find(|c| c.unit == "a").expect("links changed");
+        assert!(!a.needs_restart && crate::profiles::restart_notice(&s.changes, &|_| true).is_none(), "{:?}", s.changes);
+        assert!(read_manifest(&manifest_path(&fx.0, "b")).unwrap().links.contains(&"a".to_string()), "the other side is linked too");
+        // Unchecking removes both sides.
+        let base = read_manifest(&manifest_path(&fx.0, "a")).unwrap();
+        let mut v = crate::botedit::values_of(&base);
+        v.links.clear();
+        save_manifest(&fx.0, Some(Path::new("/Users/me")), "a", &crate::botedit::manifest_from_form(&base, &v)).unwrap();
+        assert!(read_manifest(&manifest_path(&fx.0, "b")).unwrap().links.is_empty());
+        let base = read_manifest(&manifest_path(&fx.0, "a")).unwrap();
+        let mut v = crate::botedit::values_of(&base);
+        v.links = vec!["b".into()];
+        save_manifest(&fx.0, Some(Path::new("/Users/me")), "a", &crate::botedit::manifest_from_form(&base, &v)).unwrap();
+        let base = read_manifest(&manifest_path(&fx.0, "a")).unwrap();
+        let mut v = crate::botedit::values_of(&base);
+        v.profiles.push("git-write".into());
+        let s = save_manifest(&fx.0, Some(Path::new("/Users/me")), "a", &crate::botedit::manifest_from_form(&base, &v)).unwrap();
+        assert!(s.changes.iter().any(|c| c.unit == "a" && c.needs_restart), "{:?}", s.changes);
+        let n = crate::profiles::restart_notice(&s.changes, &|b| b == "a").unwrap();
+        assert!(n.contains("再起動"), "{n}");
+        assert!(crate::profiles::restart_notice(&s.changes, &|_| false).is_none(), "no session is open");
+    }
+
     #[test]
     fn manifest_yaml_round_trips_and_leaves_out_what_is_empty() {
         let m = Manifest {
@@ -691,7 +837,7 @@ mod tests {
             assert!(fx.exists(&format!("system/profiles/{n}.yaml")), "{n}");
         }
         assert_eq!(fx.read("system/profiles/gh-read.yaml"), "name: gh-read\n", "an existing file is kept");
-        assert_eq!(read_manifest(&manifest_path(&fx.0, "a")).unwrap().profiles, vec!["base", "git-read", "git-write", "gh-read", "gh-write"]);
+        assert_eq!(read_manifest(&manifest_path(&fx.0, "a")).unwrap().profiles, vec!["base", "git-read", "gh-read"]);
         // `--profile base` only: the other files are still written, and nothing extra is granted.
         let fx = Fx::new();
         let o = CreateOpts { name: "b".into(), profiles: Some(vec!["base".into()]), ..Default::default() };

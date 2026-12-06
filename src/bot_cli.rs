@@ -20,7 +20,7 @@ commands:
   create [NAME] [--workdir DIR] [--repo URL [--branch B] [--depth 1]] [--agent claude|agy] [--model M] [--profile P]... [--no-profiles] [--link BOT]... [--root DIR] [--no-open]
                                   make a bot unit: home, outbox, mailbox and manifest together (asks for what is not given;
                                   an empty workdir = a new one under the root's workdirs/). --link also adds the new bot to
-                                  the other side's links; profiles default to base, git-read, git-write, gh-read and gh-write (--profile replaces them,
+                                  the other side's links; profiles default to base, git-read and gh-read (no write profile; --profile replaces them,
                                   --no-profiles gives none; missing standard profile files are written). Then opens ROLE.md and
                                   bot.yaml in the running app. Owner only
   run <name> [--continue | --resume ID]

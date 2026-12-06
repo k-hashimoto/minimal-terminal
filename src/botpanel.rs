@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::bot::Agent;
+use crate::botedit::{self, Catalog, Choice};
 use crate::prompt::{self, LineInput};
 
 /// A field of the form.
@@ -14,6 +15,10 @@ pub enum NbField {
     Team,
     Agent,
     Model,
+    /// The i-th profile of the list (#173).
+    Profile(usize),
+    /// The i-th link target of the list (#173).
+    Link(usize),
     UseExisting,
     Workdir,
     CloneOn,
@@ -21,6 +26,27 @@ pub enum NbField {
     Branch,
     Dest,
     Shallow,
+}
+
+impl NbField {
+    /// A number for element ids: one per field (the lists have a block of their own each).
+    pub fn id(self) -> usize {
+        match self {
+            NbField::Name => 0,
+            NbField::Team => 1,
+            NbField::Agent => 2,
+            NbField::Model => 3,
+            NbField::UseExisting => 4,
+            NbField::Workdir => 5,
+            NbField::CloneOn => 6,
+            NbField::Url => 7,
+            NbField::Branch => 8,
+            NbField::Dest => 9,
+            NbField::Shallow => 10,
+            NbField::Profile(i) => 1000 + i,
+            NbField::Link(i) => 2000 + i,
+        }
+    }
 }
 
 /// Where the clone of the form stands. The bot already exists in `Running` and `Failed`.
@@ -38,6 +64,10 @@ pub struct NewBotForm {
     pub agent: Agent,
     /// Empty: the agent's default model.
     pub model: LineInput,
+    /// The profile files, on = given to the new bot(s). Starts as `profiles::DEFAULT_PROFILES`.
+    pub profiles: Vec<Choice>,
+    /// `owner` and the existing bots, on = the new bot(s) may message them.
+    pub links: Vec<Choice>,
     /// Off: a dedicated workdir is created.
     pub use_existing: bool,
     pub workdir: LineInput,
@@ -60,6 +90,8 @@ impl Default for NewBotForm {
             team: false,
             agent: Agent::Claude,
             model: LineInput::new(),
+            profiles: Vec::new(),
+            links: Vec::new(),
             use_existing: false,
             workdir: LineInput::new(),
             clone_on: false,
@@ -75,13 +107,29 @@ impl Default for NewBotForm {
 }
 
 impl NewBotForm {
-    /// The fields shown, in order. A team has a name only: its bots use the defaults and one new workdir.
+    /// An empty form offering the profile files and bots of `catalog`; the default profiles are on.
+    pub fn with_catalog(catalog: &Catalog) -> Self {
+        let defaults: Vec<String> = crate::profiles::DEFAULT_PROFILES.iter().map(|p| p.to_string()).collect();
+        Self {
+            profiles: botedit::choices(&catalog.profile_names(), &defaults.iter().filter(|d| catalog.info(d).is_some()).cloned().collect::<Vec<_>>()),
+            links: botedit::choices(&catalog.link_targets, &[]),
+            ..Default::default()
+        }
+    }
+
+    /// The fields shown, in order. A team has no agent, model, workdir or clone: it is two bots with claude, one new
+    /// workdir and the same profiles and links on both.
     pub fn fields(&self) -> Vec<NbField> {
         let mut v = vec![NbField::Name, NbField::Team];
+        if !self.team {
+            v.extend([NbField::Agent, NbField::Model]);
+        }
+        v.extend((0..self.profiles.len()).map(NbField::Profile));
+        v.extend((0..self.links.len()).map(NbField::Link));
         if self.team {
             return v;
         }
-        v.extend([NbField::Agent, NbField::Model, NbField::UseExisting]);
+        v.push(NbField::UseExisting);
         if self.use_existing {
             v.push(NbField::Workdir);
         }
@@ -102,6 +150,16 @@ impl NewBotForm {
     pub fn toggle(&mut self, field: NbField) {
         match field {
             NbField::Team => self.team = !self.team,
+            NbField::Profile(i) => {
+                if let Some(c) = self.profiles.get_mut(i) {
+                    c.on = !c.on;
+                }
+            }
+            NbField::Link(i) => {
+                if let Some(c) = self.links.get_mut(i) {
+                    c.on = !c.on;
+                }
+            }
             NbField::Agent => self.agent = if self.agent == Agent::Claude { Agent::Agy } else { Agent::Claude },
             NbField::UseExisting => self.use_existing = !self.use_existing,
             NbField::CloneOn => self.clone_on = !self.clone_on,
@@ -165,9 +223,9 @@ impl ClonePlan {
 #[derive(Clone, Debug)]
 pub enum NewBotPlan {
     /// Same as `team create <name>`.
-    Team { name: String },
+    Team { name: String, profiles: Vec<String>, links: Vec<String> },
     /// Same as `bot create` (+ `--repo` with a `clone`). The bot is made first, the clone runs after it.
-    Bot { name: String, agent: Agent, model: Option<String>, existing: Option<PathBuf>, clone: Option<ClonePlan> },
+    Bot { name: String, opts: crate::bot::NewOpts, existing: Option<PathBuf>, clone: Option<ClonePlan> },
 }
 
 /// Validate the clone part of the form before anything is created: URL, a workdir that is empty when it is an
@@ -221,18 +279,23 @@ pub fn plan_new_bot(f: &NewBotForm) -> Result<NewBotPlan, String> {
         if name.is_empty() {
             return Err("Enter a team name".into());
         }
-        return Ok(NewBotPlan::Team { name });
+        return Ok(NewBotPlan::Team { name, profiles: botedit::picked(&f.profiles), links: botedit::picked(&f.links) });
     }
     if name.is_empty() {
         return Err("Enter a bot name".into());
     }
-    let model = Some(f.model.text().trim().to_string()).filter(|m| !m.is_empty());
+    let opts = crate::bot::NewOpts {
+        agent: f.agent,
+        model: Some(f.model.text().trim().to_string()).filter(|m| !m.is_empty()),
+        profiles: Some(botedit::picked(&f.profiles)),
+        links: botedit::picked(&f.links),
+    };
     if f.clone_on {
         let c = plan_new_bot_clone(&name, f)?;
-        return Ok(NewBotPlan::Bot { name, agent: f.agent, model, existing: c.existing.clone(), clone: Some(c) });
+        return Ok(NewBotPlan::Bot { name, opts, existing: c.existing.clone(), clone: Some(c) });
     }
     let existing = if f.use_existing { Some(existing_workdir(f)?) } else { None };
-    Ok(NewBotPlan::Bot { name, agent: f.agent, model, existing, clone: None })
+    Ok(NewBotPlan::Bot { name, opts, existing, clone: None })
 }
 
 #[cfg(test)]
@@ -261,8 +324,8 @@ mod tests {
         let mut f = f;
         f.name.set(" solo ");
         match plan_new_bot(&f).unwrap() {
-            NewBotPlan::Bot { name, agent, model, existing, clone } => {
-                assert_eq!((name.as_str(), agent, model, existing, clone.is_none()), ("solo", Agent::Claude, None, None, true));
+            NewBotPlan::Bot { name, opts, existing, clone } => {
+                assert_eq!((name.as_str(), opts.agent, opts.model, existing, clone.is_none()), ("solo", Agent::Claude, None, None, true));
             }
             other => panic!("{other:?}"),
         }
@@ -285,7 +348,7 @@ mod tests {
         f.agent = Agent::Agy;
         f.use_existing = true;
         assert_eq!(f.fields(), vec![NbField::Name, NbField::Team]);
-        assert!(matches!(plan_new_bot(&f).unwrap(), NewBotPlan::Team { name } if name == "b"));
+        assert!(matches!(plan_new_bot(&f).unwrap(), NewBotPlan::Team { name, .. } if name == "b"));
     }
 
     #[test]
@@ -295,7 +358,7 @@ mod tests {
         f.toggle(NbField::Agent);
         f.model.set(" some-model ");
         match plan_new_bot(&f).unwrap() {
-            NewBotPlan::Bot { agent, model, .. } => assert_eq!((agent, model.as_deref()), (Agent::Agy, Some("some-model"))),
+            NewBotPlan::Bot { opts, .. } => assert_eq!((opts.agent, opts.model.as_deref()), (Agent::Agy, Some("some-model"))),
             other => panic!("{other:?}"),
         }
         f.toggle(NbField::Agent);
@@ -373,5 +436,47 @@ mod tests {
         let plan = plan_new_bot_clone("b", &f).unwrap();
         assert_eq!(plan.existing.as_deref(), Some(empty.as_path()));
         let _ = std::fs::remove_dir_all(&t);
+    }
+
+    fn catalog() -> Catalog {
+        let info = |n: &str| botedit::ProfileInfo { name: n.into(), readable: true, allows: vec![], denies: vec![] };
+        Catalog {
+            profiles: ["base", "gh-read", "git-read", "git-write"].map(info).to_vec(),
+            link_targets: vec!["owner".into(), "x".into(), "y".into()],
+        }
+    }
+
+    #[test]
+    fn the_form_offers_the_profiles_and_links_with_only_the_read_profiles_on() {
+        let f = NewBotForm::with_catalog(&catalog());
+        assert_eq!(botedit::picked(&f.profiles), vec!["base", "gh-read", "git-read"], "no write profile by default");
+        assert!(botedit::picked(&f.links).is_empty());
+        assert!(f.fields().contains(&NbField::Profile(3)) && f.fields().contains(&NbField::Link(2)));
+    }
+
+    #[test]
+    fn chosen_profiles_and_links_go_into_the_plan_of_a_bot_and_of_a_team() {
+        let mut f = NewBotForm::with_catalog(&catalog());
+        f.name.set("p");
+        f.toggle(NbField::Profile(3)); // git-write
+        f.toggle(NbField::Profile(0)); // base off
+        f.toggle(NbField::Link(0)); // owner
+        f.toggle(NbField::Link(2)); // y
+        match plan_new_bot(&f).unwrap() {
+            NewBotPlan::Bot { opts, .. } => {
+                assert_eq!(opts.profiles, Some(vec!["gh-read".to_string(), "git-read".into(), "git-write".into()]));
+                assert_eq!(opts.links, vec!["owner", "y"]);
+            }
+            other => panic!("{other:?}"),
+        }
+        f.toggle(NbField::Team);
+        assert!(f.fields().contains(&NbField::Profile(0)) && f.fields().contains(&NbField::Link(1)), "a team gets them too");
+        assert!(!f.fields().contains(&NbField::Agent));
+        match plan_new_bot(&f).unwrap() {
+            NewBotPlan::Team { name, profiles, links } => {
+                assert_eq!((name.as_str(), profiles, links), ("p", vec!["gh-read".to_string(), "git-read".into(), "git-write".into()], vec!["owner".to_string(), "y".into()]));
+            }
+            other => panic!("{other:?}"),
+        }
     }
 }

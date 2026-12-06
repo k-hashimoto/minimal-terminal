@@ -1,5 +1,6 @@
 mod agent_icons;
 mod bot;
+mod botedit;
 mod botpanel;
 mod bot_cleanup;
 mod bot_cli;

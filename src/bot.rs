@@ -170,13 +170,27 @@ pub fn create_with(root: &Path, name: &str, workdir: &Path, claude: ClaudeOpts) 
     create_with_agent(root, name, workdir, claude, Agent::Claude)
 }
 
+#[cfg(test)]
 fn create_with_agent(root: &Path, name: &str, workdir: &Path, claude: ClaudeOpts, agent: Agent) -> Result<PathBuf, String> {
     create_unit(root, name, workdir, claude.model, agent, &[], None)
 }
 
-/// [`create`] with `links` (bots that may message each other with the new one, two-way).
-pub fn create_linked(root: &Path, name: &str, workdir: &Path, links: &[String]) -> Result<PathBuf, String> {
-    create_unit(root, name, workdir, None, Agent::Claude, links, None)
+/// [`create`] with `links` (bots that may message each other with the new one, two-way) and `profiles`
+/// (`None`: the default ones). Shared with `team create`.
+pub fn create_linked(root: &Path, name: &str, workdir: &Path, links: &[String], profiles: Option<Vec<String>>) -> Result<PathBuf, String> {
+    create_unit(root, name, workdir, None, Agent::Claude, links, profiles)
+}
+
+/// What the creation form decides about a new bot besides its name and workdir (#172, #173).
+#[derive(Clone, Debug, Default)]
+pub struct NewOpts {
+    pub agent: Agent,
+    /// `None`: the agent's default model.
+    pub model: Option<String>,
+    /// `None`: `profiles::DEFAULT_PROFILES`; `Some(vec![])`: none.
+    pub profiles: Option<Vec<String>>,
+    /// Bots (or `owner`) it may message; the other side gets the link too.
+    pub links: Vec<String>,
 }
 
 /// A bot unit in the bots directory `root` (home, outbox, mailbox, manifest: `unit_ops::create`).
@@ -194,17 +208,10 @@ fn create_unit(root: &Path, name: &str, workdir: &Path, model: Option<String>, a
     Ok(crate::unit_ops::create(unit_root, user_home.as_deref(), &o)?.home)
 }
 
-/// Right panel "new bot" (#172): make a standalone bot named by `input` with the given agent and model. Its
+/// Right panel "new bot" (#172): make a standalone bot named by `input` with the given agent, model, profiles and links. Its
 /// workdir is `existing` (never removed) or a new `<workdir_base>/<random>` (same place as team bots). Returns the
 /// bot home and the workdir. Nothing is left behind on failure.
-pub fn create_standalone(
-    root: &Path,
-    input: &str,
-    existing: Option<&Path>,
-    workdir_base: &Path,
-    agent: Agent,
-    model: Option<String>,
-) -> Result<(PathBuf, PathBuf), String> {
+pub fn create_standalone(root: &Path, input: &str, existing: Option<&Path>, workdir_base: &Path, o: &NewOpts) -> Result<(PathBuf, PathBuf), String> {
     let name = input.trim();
     if name.is_empty() {
         return Err("Enter a bot name".into());
@@ -213,16 +220,16 @@ pub fn create_standalone(
     if root.join(name).exists() {
         return Err(format!("bot `{name}` already exists"));
     }
-    let claude = ClaudeOpts { model, ..ClaudeOpts::default() };
+    let make = |workdir: &Path| create_unit(root, name, workdir, o.model.clone(), o.agent, &o.links, o.profiles.clone());
     if let Some(w) = existing {
         if !w.is_dir() {
             return Err(format!("workdir {} is not a directory", w.display()));
         }
-        return create_with_agent(root, name, w, claude, agent).map(|h| (h, w.to_path_buf()));
+        return make(w).map(|h| (h, w.to_path_buf()));
     }
     let workdir = workdir_base.join(random_suffix());
     std::fs::create_dir_all(&workdir).map_err(|e| format!("cannot create {}: {e}", workdir.display()))?;
-    create_with_agent(root, name, &workdir, claude, agent)
+    make(&workdir)
         .inspect_err(|_| {
             let _ = std::fs::remove_dir(&workdir);
         })
@@ -543,9 +550,9 @@ fn set_workdir(root: &Path, name: &str, workdir: &Path) -> Result<(), String> {
     std::fs::write(&p, crate::unit_ops::manifest_yaml(&m)).map_err(|e| format!("cannot write {}: {e}", p.display()))
 }
 
-/// The sample bots may commit, push and open PRs: the default profiles plus `git-push`.
+/// The sample bots may commit, push and open PRs (`profiles::SAMPLE_PROFILES`).
 fn sample_profiles() -> Vec<String> {
-    crate::profiles::DEFAULT_PROFILES.iter().chain(["git-push"].iter()).map(|p| p.to_string()).collect()
+    crate::profiles::SAMPLE_PROFILES.iter().map(|p| p.to_string()).collect()
 }
 
 /// First-run sample bots `mt-pdm` / `mt-dev` (messaging pre-wired). Does nothing if the marker exists.
@@ -1471,7 +1478,7 @@ mod tests {
 
     /// The panel's creation path with the defaults (claude, no model, a new workdir).
     fn create_from_input(root: &Path, input: &str, base: &Path) -> Result<PathBuf, String> {
-        create_standalone(root, input, None, base, Agent::Claude, None).map(|(h, _)| h)
+        create_standalone(root, input, None, base, &NewOpts::default()).map(|(h, _)| h)
     }
 
     #[test]
