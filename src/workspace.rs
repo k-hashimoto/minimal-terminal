@@ -2830,6 +2830,23 @@ impl Workspace {
         }
     }
 
+    /// A click on a drop-down row of the creation form: open / close its list.
+    fn panel_open(&mut self, field: NbField, cx: &mut Context<Self>) {
+        if let Some(f) = self.bot_panel.as_mut().filter(|f| !f.busy()) {
+            f.toggle_open(field);
+        }
+        cx.notify();
+    }
+
+    /// A click on an option of a drop-down of the creation form.
+    fn panel_select(&mut self, field: NbField, i: usize, cx: &mut Context<Self>) {
+        if let Some(f) = self.bot_panel.as_mut().filter(|f| !f.busy()) {
+            f.focus = field;
+            f.select(field, i);
+        }
+        cx.notify();
+    }
+
     /// A click on a row of the panel (either mode): focus it, and flip it when `toggle` (a check box).
     fn panel_click(&mut self, field: NbField, toggle: bool, cx: &mut Context<Self>) {
         if let Some(f) = self.bot_panel.as_mut().filter(|f| !f.busy()) {
@@ -3666,12 +3683,16 @@ impl Workspace {
         match &f.phase {
             ClonePhase::Edit => {
                 let mut rows = vec![
-                    ui.text_row(if f.team { "チーム名" } else { "名前" }, &f.name, NbField::Name, if f.team { "team name" } else { "bot name" }),
-                    ui.check_row("チームとして作る(<名前>-lead と <名前>-w1)".into(), if f.team { "☑" } else { "☐" }, NbField::Team),
+                    ui.text_row(if f.team { "チーム名" } else { "Bot名" }, &f.name, NbField::Name, if f.team { "team name" } else { "bot name" }),
+                    ui.check_row("チームとして作る(<Bot名>-lead と <Bot名>-w1)".into(), if f.team { "☑" } else { "☐" }, NbField::Team),
                 ];
                 if !f.team {
-                    rows.push(ui.check_row(format!("エージェント: {}(クリック / Space で切替)", f.agent.name()), "⇄", NbField::Agent));
-                    rows.push(ui.text_row("モデル", &f.model, NbField::Model, "(エージェントの既定)"));
+                    let agents: Vec<(&str, &str)> = botpanel::AGENTS.iter().map(|a| (a.name(), a.name())).collect();
+                    let agent_ix = botpanel::AGENTS.iter().position(|a| *a == f.agent).unwrap_or(0);
+                    rows.extend(ui.select_rows("プロバイダ", &agents, agent_ix, NbField::Agent, f.open == Some(NbField::Agent)));
+                    let models = botpanel::model_options(f.agent);
+                    let model_ix = models.iter().position(|(v, _)| *v == f.model).unwrap_or(0);
+                    rows.extend(ui.select_rows("モデル", models, model_ix, NbField::Model, f.open == Some(NbField::Model)));
                     if f.agent == crate::bot::Agent::Agy {
                         rows.push(ui.note(botedit::AGY_NOTE));
                     }
@@ -7452,7 +7473,6 @@ impl EntityInputHandler for Workspace {
         if let Some(f) = &self.bot_panel {
             // The panel's focused row (label column on the left, ~34px per row, below its header).
             let before = match f.focus {
-                NbField::Model => f.model.before(),
                 NbField::Workdir => f.workdir.before(),
                 NbField::Url => f.url.before(),
                 NbField::Branch => f.branch.before(),
@@ -7697,6 +7717,75 @@ impl PanelUi {
                 t.update(cx, |this, cx| this.panel_click(field, false, cx));
             })
             .into_any_element()
+    }
+
+    /// A drop-down: the row with the chosen option's label (click: open the list), and below it the options when
+    /// `open`. `options` are `(value, label)`.
+    fn select_rows(&self, label: &str, options: &[(&str, &str)], chosen: usize, field: NbField, open: bool) -> Vec<AnyElement> {
+        let t = self.this.clone();
+        let cur = options.get(chosen).map_or("", |o| o.1).to_string();
+        let mut rows = vec![div()
+            .id(("nb-field", field.id()))
+            .flex_none()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .cursor_pointer()
+            .child(div().flex_none().w(px(PROMPT_LABEL_W)).text_size(px(11.)).text_color(self.fg_dim).child(label.to_string()))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .h(px(28.))
+                    .px(px(8.))
+                    .rounded(px(ui_tokens::radius_md()))
+                    .bg(self.input_bg)
+                    .border_1()
+                    .border_color(if self.focus == field || open { self.accent } else { self.edge })
+                    .text_size(px(13.))
+                    .text_color(self.fg)
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .child(cur)
+                    .child(div().flex_none().text_color(self.fg_dim).child(if open { "▴" } else { "▾" })),
+            )
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                t.update(cx, |this, cx| this.panel_open(field, cx));
+            })
+            .into_any_element()];
+        if open {
+            for (i, (_, text)) in options.iter().enumerate() {
+                let t = self.this.clone();
+                rows.push(
+                    div()
+                        .id(("nb-opt", field.id() * 100 + i))
+                        .flex_none()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.))
+                        .ml(px(PROMPT_LABEL_W + 8.))
+                        .px(px(8.))
+                        .min_h(px(24.))
+                        .rounded(px(ui_tokens::radius_md()))
+                        .bg(if i == chosen { self.btn_hover } else { self.btn_bg })
+                        .text_size(px(12.))
+                        .cursor_pointer()
+                        .child(div().flex_none().w(px(12.)).child(if i == chosen { "✓" } else { "" }))
+                        .child(text.to_string())
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            t.update(cx, |this, cx| this.panel_select(field, i, cx));
+                        })
+                        .into_any_element(),
+                );
+            }
+        }
+        rows
     }
 
     /// A check box (or the agent switch): `mark` is the box glyph.
