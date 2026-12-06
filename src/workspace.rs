@@ -4954,6 +4954,39 @@ impl Workspace {
         .detach();
     }
 
+    /// Sidebar ⚙ on a bot row: open `bots/<name>/bot.yaml` in the editor, to the right of the bot's most recently
+    /// used session pane (any group / tab); with no open session, to the right of the current tab's active pane.
+    /// A bot.yaml that is already open is only brought to the front.
+    fn open_bot_yaml(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = crate::bot::default_root() else { return };
+        let path = crate::bot::bot_yaml_path(&root, name);
+        if !path.is_file() {
+            return self.set_notice(format!("bot.yaml がありません: {}", path.display()), cx);
+        }
+        let live: Vec<EntityId> = self.all_panes().iter().map(|p| p.id()).collect();
+        let anchor = self.bot_panes.peek_latest(name, |id| live.contains(&id)).map(|(_, id)| id);
+        self.open_file_right_of(path, anchor, window, cx);
+    }
+
+    /// Like `tree_open_dir` with a forced split to the right, but from `anchor` (`None`: the active tab's active pane).
+    fn open_file_right_of(&mut self, file: PathBuf, anchor: Option<EntityId>, window: &mut Window, cx: &mut Context<Self>) {
+        let anchor = anchor.or_else(|| {
+            let g = self.group();
+            g.tabs.get(g.active_tab).map(|t| t.active.id())
+        });
+        let (tx, rx) = smol::channel::bounded(4);
+        self.open_files(vec![(file, None)], anchor, false, Some(openplan::SplitAxis::Right), false, tx, window, cx);
+        cx.spawn(async move |this, cx| {
+            if let Ok(Reply { error: Some(e), .. }) = rx.recv().await {
+                if e.starts_with(CANCELLED_PREFIX) {
+                    return;
+                }
+                let _ = this.update(cx, |this, cx| this.set_notice(format!("開けません: {e}"), cx));
+            }
+        })
+        .detach();
+    }
+
     fn on_tree_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let ks = &event.keystroke;
         if self.tree_menu.is_some() {
@@ -5654,6 +5687,7 @@ impl Workspace {
                 let (tog, ask, yes, no) = (this.clone(), this.clone(), this.clone(), this.clone());
                 let (n_tog, n_ask, n_yes) = (name.clone(), name.clone(), name.clone());
                 let (cp, n_cp) = (this.clone(), name.clone());
+                let (cfg, n_cfg) = (this.clone(), name.clone());
                 let small_btn = |id: u64| {
                     div().id(ElementId::Integer(id)).flex_none().size(px(16.)).rounded(px(ui_tokens::radius_lg())).flex().items_center().justify_center().hover(|h| h.bg(sel_bg))
                 };
@@ -5724,6 +5758,10 @@ impl Workspace {
                             cx.stop_propagation();
                             tog.update(cx, |t, cx| t.toggle_bot_sessions(&n_tog, cx));
                         }).child(if expanded { "▾" } else { "▸" }))
+                        .child(small_btn(7500 + i as u64).invisible().group_hover("bot", |d| d.visible()).on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                            cx.stop_propagation();
+                            cfg.update(cx, |t, cx| t.open_bot_yaml(&n_cfg, window, cx));
+                        }).child("⚙"))
                         .child(small_btn(7000 + i as u64).invisible().group_hover("bot", |d| d.visible()).on_mouse_down(MouseButton::Left, move |_, window, cx| {
                             cx.stop_propagation();
                             cp.update(cx, |t, cx| t.open_prompt(PromptKind::CopyBot { src: n_cp.clone() }, window, cx));
