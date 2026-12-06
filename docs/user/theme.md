@@ -12,11 +12,11 @@ theme: dark.yaml
 
 初回起動 (既定パス) では最小内容の `config.yaml` が生成されます。組み込みテーマ (`dark` / `light` など) は `themes/builtin/` に書き出されます (下記)。light は GitHub Light 風の配色 (背景 `#ffffff`、前景 `#1f2328`) で、他の項目は dark と同じです (ただし余白・角丸は下記のとおり dark より控えめ)。
 
-ほかに `solarized-dark` / `solarized-light` / `gruvbox-dark` / `gruvbox-light` / `dracula` / `nord` / `tokyo-night` (いずれも公式パレット準拠で、出典とライセンスは各ファイル先頭のコメントに記載)、このアプリ独自配色の `lagoon-dark` / `lagoon-light` と、dark の配色で `window.opacity: 0.6`・`blur: true` にした透過テーマ `dark-glass`、dark の配色で余白と角丸を広げた `modern-roomy` (`ui.corner_radius: 12` / `pane_padding: 6` / `sidebar_padding: 12` / `tab_bar_height: 42`。あわせて `ui.tab_layout: sidebar` / `ui.show_tab_meta: true` / `editor.wrap: true` / `window.titlebar_style: hidden` (信号機ボタンを隠す。ウィンドウの移動は上端の行の空き領域のドラッグでできる) を既定にする。これらは config.yaml で上書きできる。config.yaml に `group_tabs` / `tab_layout` を書いていれば、そちらが優先) があります。`theme: nord` のように名前で選べます (`blur` の変更は再起動が必要)。
+ほかに `solarized-dark` / `solarized-light` / `gruvbox-dark` / `gruvbox-light` / `dracula` / `nord` / `tokyo-night` (いずれも公式パレット準拠で、出典とライセンスは各ファイル先頭のコメントに記載)、このアプリ独自配色の `lagoon-dark` / `lagoon-light` / `cyberpunk` (深い紺黒の背景にネオンのシアン・マゼンタ・イエロー。`window.opacity: 0.93`・`ui.corner_radius: 4`・`window.titlebar_style: hidden`) と、dark の配色で `window.opacity: 0.6`・`blur: true` にした透過テーマ `dark-glass`、dark の配色で余白と角丸を広げた `modern-roomy` (`ui.corner_radius: 12` / `pane_padding: 6` / `sidebar_padding: 12` / `tab_bar_height: 42`。あわせて `ui.tab_layout: sidebar` / `ui.show_tab_meta: true` / `editor.wrap: true` / `window.titlebar_style: hidden` (信号機ボタンを隠す。ウィンドウの移動は上端の行の空き領域のドラッグでできる) を既定にする。これらは config.yaml で上書きできる。config.yaml に `group_tabs` / `tab_layout` を書いていれば、そちらが優先) があります。`theme: nord` のように名前で選べます (`blur` の変更は再起動が必要)。
 
 ### 余白・角丸の既定 (変更のお知らせ)
 
-`dark` / `solarized-dark` / `solarized-light` は、余白と角丸を「ゆったり・角丸あり」に揃えました: `ui.corner_radius: 12` / `ui.pane_padding: 6` / `ui.sidebar_padding: 12` / `ui.tab_bar_height: 42` (配色・フォントなどは変えていません)。`dark` は既定のテーマなので、テーマを指定していない場合も見た目が変わります。それ以外の 9 テーマ (`dark-glass` / `light` / `dracula` / `gruvbox-dark` / `gruvbox-light` / `lagoon-dark` / `lagoon-light` / `nord` / `tokyo-night`) は従来の値 (7 / 1 / 8 / 38) のままです。
+`dark` / `solarized-dark` / `solarized-light` は、余白と角丸を「ゆったり・角丸あり」に揃えました: `ui.corner_radius: 12` / `ui.pane_padding: 6` / `ui.sidebar_padding: 12` / `ui.tab_bar_height: 42` (配色・フォントなどは変えていません)。`dark` は既定のテーマなので、テーマを指定していない場合も見た目が変わります。それ以外のテーマ (`dark-glass` / `light` / `dracula` / `gruvbox-dark` / `gruvbox-light` / `lagoon-dark` / `lagoon-light` / `nord` / `tokyo-night`。`cyberpunk` は独自の値を持つ) は従来の値 (7 / 1 / 8 / 38) のままです。
 
 変更前の見た目に戻すには、config.yaml に次を書きます (config.yaml の指定はテーマより優先されます)。
 
