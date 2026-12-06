@@ -393,6 +393,29 @@ pub struct Saved {
     pub warnings: Vec<String>,
 }
 
+/// What the check says about a manifest that is not saved yet.
+#[derive(Debug)]
+pub struct Draft {
+    /// The check with `new` in place of the saved manifest (its effective list is what saving would give).
+    pub after: unit::Report,
+    /// The check of what is on disk now.
+    pub before: unit::Report,
+    /// Errors of `after` that `before` does not have: what this change would break.
+    pub new_errors: Vec<unit::Diag>,
+}
+
+/// The one check before a save, for the panel's live errors and for [`save_manifest`] (#173, #174): `unit::check_with`
+/// over the draft, compared with `unit::check` of the disk.
+pub fn check_draft(root: &Path, user_home: Option<&Path>, name: &str, new: &Manifest) -> Draft {
+    let before = unit::check(root, user_home);
+    let drafts = std::collections::BTreeMap::from([(name.to_string(), new.clone())]);
+    let after = unit::check_with(root, user_home, &drafts);
+    let key = |d: &unit::Diag| (d.code, d.unit.clone(), d.message.clone());
+    let known: std::collections::BTreeSet<_> = before.diags.iter().filter(|d| d.level == unit::Level::Error).map(key).collect();
+    let new_errors = after.diags.iter().filter(|d| d.level == unit::Level::Error && !known.contains(&key(d))).cloned().collect();
+    Draft { after, before, new_errors }
+}
+
 /// Write `new` as the manifest of bot `name` (right panel edit mode, #173) if the result passes the same check as
 /// every other operation (`unit::check`, through [`atomically`]): otherwise nothing is changed and the error lists
 /// what the check found. Afterwards the effective grants are regenerated. Comments of the old file are not kept.
@@ -405,6 +428,11 @@ pub fn save_manifest(root: &Path, user_home: Option<&Path>, name: &str, new: &Ma
         return Err(format!("{} does not exist", path.display()));
     }
     let old = read_manifest(&path)?;
+    let draft = check_draft(root, user_home, name, new);
+    if !draft.new_errors.is_empty() {
+        let msgs: Vec<String> = draft.new_errors.iter().map(|d| d.to_string()).collect();
+        return Err(format!("the result would not pass `bot doctor`; nothing was changed:\n{}", msgs.join("\n")));
+    }
     atomically(root, user_home, |tx| {
         tx.write(&path, &manifest_yaml(new))?;
         // Links are two-way (as in `create`): the other side lists this bot too, and loses it when the link goes.
@@ -715,7 +743,7 @@ mod tests {
         m.grants = vec![Grant { path: "locks/**".into(), verbs: vec![unit::Verb::Lock] }];
         std::fs::write(manifest_path(&fx.0, "a"), manifest_yaml(&m)).unwrap();
         let base = read_manifest(&manifest_path(&fx.0, "a")).unwrap();
-        let v = crate::botedit::EditValues { agent_kind: "agy".into(), model: Some("fast".into()), profiles: vec!["base".into(), "git-write".into()], links: vec!["b".into(), "owner".into()] };
+        let v = crate::botedit::EditValues { agent_kind: "agy".into(), model: Some("fast".into()), profiles: vec!["base".into(), "git-write".into()], links: vec!["b".into(), "owner".into()], grants: base.grants.clone() };
         let new = crate::botedit::manifest_from_form(&base, &v);
         let saved = save_manifest(&fx.0, Some(Path::new("/Users/me")), "a", &new).unwrap();
         // `fs.shared` on a bot is a doctor error of its own (only the system unit owns it): it was there before this

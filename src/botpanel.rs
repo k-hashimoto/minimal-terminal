@@ -19,6 +19,10 @@ pub enum NbField {
     Profile(usize),
     /// The i-th link target of the list (#173).
     Link(usize),
+    /// The path of the i-th `grants` row (#174).
+    GrantPath(usize),
+    /// The v-th verb check box (`botedit::EDIT_VERBS`) of the i-th `grants` row (#174).
+    GrantVerb(usize, usize),
     UseExisting,
     Workdir,
     CloneOn,
@@ -45,6 +49,8 @@ impl NbField {
             NbField::Shallow => 10,
             NbField::Profile(i) => 1000 + i,
             NbField::Link(i) => 2000 + i,
+            NbField::GrantPath(i) => 3000 + i * 10,
+            NbField::GrantVerb(i, v) => 3001 + i * 10 + v,
         }
     }
 }
