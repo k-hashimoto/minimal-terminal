@@ -156,6 +156,8 @@ pub struct Diag {
     pub code: &'static str,
     pub unit: Option<String>,
     pub message: String,
+    /// The index in the unit's `grants` the diagnostic is about (`grant-*`), for the panel's per-row errors.
+    pub row: Option<usize>,
 }
 
 impl std::fmt::Display for Diag {
@@ -175,10 +177,10 @@ struct Diags(Vec<Diag>);
 
 impl Diags {
     fn error(&mut self, code: &'static str, unit: Option<&str>, message: String) {
-        self.0.push(Diag { level: Level::Error, code, unit: unit.map(str::to_string), message });
+        self.0.push(Diag { level: Level::Error, code, unit: unit.map(str::to_string), message, row: None });
     }
     fn warn(&mut self, code: &'static str, unit: Option<&str>, message: String) {
-        self.0.push(Diag { level: Level::Warn, code, unit: unit.map(str::to_string), message });
+        self.0.push(Diag { level: Level::Warn, code, unit: unit.map(str::to_string), message, row: None });
     }
 }
 
@@ -686,12 +688,22 @@ fn warn_denied_allows(bot: &str, exec: &[EffExec], deny: &[EffExec], d: &mut Dia
 /// workdirs and grant paths. The effective list is built even when there are errors (best effort), but
 /// [`regenerate`] writes it only when there are none.
 pub fn check(root: &Path, home: Option<&Path>) -> Report {
+    check_with(root, home, &BTreeMap::new())
+}
+
+/// [`check`] as if the manifests in `drafts` (by bot name) were saved: the same checks over what is on disk with those
+/// manifests replaced. The right panel asks it before saving (#174), so the form and `bot doctor` cannot disagree.
+pub fn check_with(root: &Path, home: Option<&Path>, drafts: &BTreeMap<String, Manifest>) -> Report {
     let ctx = Ctx { root, home };
     let mut d = Diags(Vec::new());
     if !root.is_dir() {
         d.error("root-missing", None, format!("{} does not exist", root.display()));
     }
-    let loaded = load(root, &mut d);
+    let mut loaded = load(root, &mut d);
+    for (name, m) in drafts {
+        loaded.bots.insert(name.clone(), m.clone());
+        loaded.declared.insert(name.clone());
+    }
 
     // Headers and owned places.
     let mut places: Vec<Place> = Vec::new();
@@ -765,9 +777,13 @@ pub fn check(root: &Path, home: Option<&Path>) -> Report {
                     deny.push(EffExec { exec: r.exec.clone(), args: r.args.clone(), source: src.clone() });
                 }
             }
-            for g in &m.grants {
+            for (row, g) in m.grants.iter().enumerate() {
+                let first = d.0.len();
                 if let Some(disp) = check_grant(&ctx, &grant_places, Some(name), g, "grants", &mut d) {
                     grants.push(EffGrant { path: disp, verbs: g.verbs.clone(), source: "manifest".into() });
+                }
+                for diag in &mut d.0[first..] {
+                    diag.row = Some(row);
                 }
             }
             check_links(name, m, &loaded, &mut d);

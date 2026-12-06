@@ -2668,6 +2668,28 @@ impl Workspace {
         self.panel_catalog = crate::unit::default_root().map(|r| botedit::load_catalog(&r)).unwrap_or_default();
     }
 
+    /// Run the check on the edit form as it is now (live errors, effective permissions, what saving changes).
+    fn refresh_edit_preview(&mut self) {
+        let Some(root) = crate::unit::default_root() else { return };
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        if let Some(EditForm { name, state: EditState::Form(b), .. }) = self.bot_edit.as_mut() {
+            b.refresh_preview(&root, home.as_deref(), name);
+        }
+    }
+
+    /// "＋ 行を追加" / "✕" of the grants editor.
+    fn edit_grants(&mut self, add: bool, row: usize, cx: &mut Context<Self>) {
+        if let Some(EditState::Form(b)) = self.bot_edit.as_mut().map(|e| &mut e.state) {
+            if add {
+                b.add_grant();
+            } else {
+                b.remove_grant(row);
+            }
+        }
+        self.refresh_edit_preview();
+        cx.notify();
+    }
+
     /// A bot row's ⚙: the right panel in its edit mode for that bot. Another bot with unsaved changes asks first.
     fn open_bot_edit(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_rename();
@@ -2683,6 +2705,7 @@ impl Workspace {
             self.bot_panel = None;
             self.load_panel_catalog();
             self.bot_edit = crate::unit::default_root().map(|r| EditForm::load(&r, name, &self.panel_catalog));
+            self.refresh_edit_preview();
         }
         window.focus(&self.focus_handle, cx);
         cx.notify();
@@ -2727,6 +2750,10 @@ impl Workspace {
         let EditState::Form(body) = &mut edit.state else { return };
         let new = body.to_manifest();
         let home = std::env::var_os("HOME").map(PathBuf::from);
+        if body.preview.as_ref().is_some_and(|p| p.blocked()) {
+            body.error = Some("検査エラーがあるため保存できません(エラーの出ている行・項目を直してください)".into());
+            return cx.notify();
+        }
         let Some(root) = crate::unit::default_root() else {
             body.error = Some("$HOME is not set".into());
             return cx.notify();
@@ -2740,6 +2767,7 @@ impl Workspace {
                     *e = fresh;
                     e.pending = pending;
                 }
+                self.refresh_edit_preview();
                 // The refresh of the effective grants has nothing left to report: this save already did.
                 self.grants_stamp = crate::unit::manifest_stamp(&root);
                 self.grants_problem = None;
@@ -2760,6 +2788,7 @@ impl Workspace {
         let Some(root) = crate::unit::default_root() else { return };
         let catalog = &self.panel_catalog;
         if self.bot_edit.as_mut().is_some_and(|e| e.follow_disk(&root, catalog)) {
+            self.refresh_edit_preview();
             cx.notify();
         }
     }
@@ -2773,6 +2802,7 @@ impl Workspace {
             *e = EditForm::load(&root, &e.name, &self.panel_catalog);
             e.pending = pending;
         }
+        self.refresh_edit_preview();
         cx.notify();
     }
 
@@ -2812,6 +2842,7 @@ impl Workspace {
             if toggle {
                 b.toggle(field);
             }
+            self.refresh_edit_preview();
         }
         cx.notify();
     }
@@ -3405,6 +3436,7 @@ impl Workspace {
             _ => return,
         }
         b.error = None;
+        self.refresh_edit_preview();
         cx.stop_propagation();
         cx.notify();
     }
@@ -3747,6 +3779,8 @@ impl Workspace {
                 rows.push(div().text_size(px(11.)).text_color(ui.fg_dim).child(format!("workdir: {}", b.workdir)).into_any_element());
                 rows.push(ui.link("edit-open-role", "ROLE.md を開く", |t, w, cx| t.open_edit_role(w, cx)));
                 rows.extend(ui.perms(&b.profiles, &b.links, &self.panel_catalog, &self.panel_expanded, b.agent == crate::bot::Agent::Agy));
+                rows.extend(ui.grants_section(&b.grants, b.preview.as_ref()));
+                rows.extend(ui.preview_section(b.preview.as_ref()));
                 rows.push(yaml_link);
                 rows.push(div().text_size(px(10.)).text_color(ui.fg_dim).child("保存すると bot.yaml を書き直します(コメントは残りません。repo・fs・grants など他の項目はそのままです)").into_any_element());
                 rows.push(ui.buttons(vec![
@@ -7382,6 +7416,7 @@ impl EntityInputHandler for Workspace {
                 i.insert(text);
             }
             b.error = None;
+            self.refresh_edit_preview();
         } else if let Some((_, t)) = self.renaming.as_mut() {
             t.extend(text.chars().filter(|c| !c.is_control()));
         }
@@ -7738,6 +7773,130 @@ impl PanelUi {
                 t.update(cx, |this, cx| on(this, window, cx));
             })
             .into_any_element()
+    }
+
+    /// The `grants` editor (#174): a path to type and the verb check boxes per row, the live errors of each row, and
+    /// a warning on the rows that let the bot write.
+    fn grants_section(&self, grants: &[botedit::GrantRow], preview: Option<&botedit::Preview>) -> Vec<AnyElement> {
+        let danger = hsla(ui_tokens::STATE_DANGER);
+        let warn = hsla(ui_tokens::STATE_WARN);
+        let mut rows = vec![self.heading("個別の権限 (grants: 他の bot の置き場などを使わせる)")];
+        for (i, g) in grants.iter().enumerate() {
+            let t = self.this.clone();
+            let chips = botedit::EDIT_VERBS.iter().enumerate().map(|(k, v)| {
+                let field = NbField::GrantVerb(i, k);
+                let t = self.this.clone();
+                div()
+                    .id(("nb-field", field.id()))
+                    .flex_none()
+                    .px(px(6.))
+                    .h(px(22.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(ui_tokens::radius_md()))
+                    .border_1()
+                    .border_color(if self.focus == field { self.accent } else { self.edge })
+                    .text_size(px(11.))
+                    .cursor_pointer()
+                    .child(format!("{} {}", if g.on(*v) { "☑" } else { "☐" }, botedit::verb_name(*v)))
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        t.update(cx, |this, cx| this.panel_click(field, true, cx));
+                    })
+            });
+            let del = div()
+                .id(("grant-del", i))
+                .flex_none()
+                .size(px(20.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(ui_tokens::radius_md()))
+                .text_size(px(12.))
+                .text_color(self.fg_dim)
+                .cursor_pointer()
+                .hover(|h| h.text_color(danger))
+                .child("✕")
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    cx.stop_propagation();
+                    t.update(cx, |this, cx| this.edit_grants(false, i, cx));
+                });
+            let mut block = div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap(px(3.))
+                .p(px(6.))
+                .rounded(px(ui_tokens::radius_md()))
+                .border_1()
+                .border_color(self.edge)
+                .child(self.text_row("パス", &g.path, NbField::GrantPath(i), "locks/**  /  ~/work/shared"))
+                .child(div().flex().flex_row().items_center().gap(px(4.)).flex_wrap().children(chips).child(del));
+            if g.writable() {
+                block = block.child(div().text_size(px(10.)).text_color(warn).child("⚠ この場所に書き込めるようになります"));
+            }
+            if let Some(errs) = preview.and_then(|p| p.row_errors.get(i)) {
+                for e in errs {
+                    block = block.child(div().text_size(px(10.)).text_color(danger).child(format!("{}: {}", e.code, e.message)));
+                }
+            }
+            rows.push(block.into_any_element());
+        }
+        let t = self.this.clone();
+        rows.push(
+            div()
+                .id("grant-add")
+                .flex_none()
+                .text_size(px(12.))
+                .text_color(self.accent)
+                .cursor_pointer()
+                .underline()
+                .child("＋ 行を追加")
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    cx.stop_propagation();
+                    t.update(cx, |this, cx| this.edit_grants(true, 0, cx));
+                })
+                .into_any_element(),
+        );
+        rows
+    }
+
+    /// The effective permissions (with where each comes from, read only) and what saving adds and removes, with a
+    /// loud warning when a credential store becomes readable.
+    fn preview_section(&self, preview: Option<&botedit::Preview>) -> Vec<AnyElement> {
+        let Some(p) = preview else { return Vec::new() };
+        let (danger, ok) = (hsla(ui_tokens::STATE_DANGER), hsla(ui_tokens::STATE_OK));
+        let mut rows = vec![self.heading("保存すると変わること")];
+        if !p.credential_reads.is_empty() {
+            rows.push(
+                div()
+                    .flex_none()
+                    .p(px(6.))
+                    .rounded(px(ui_tokens::radius_md()))
+                    .border_1()
+                    .border_color(danger)
+                    .text_size(px(11.))
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .text_color(danger)
+                    .child(format!("⚠ 認証情報の置き場を読めるようになります: {}", p.credential_reads.join(", ")))
+                    .into_any_element(),
+            );
+        }
+        for e in &p.other_errors {
+            rows.push(div().flex_none().text_size(px(10.)).text_color(danger).child(format!("{}: {}", e.code, e.message)).into_any_element());
+        }
+        if p.changes.is_empty() {
+            rows.push(self.note("権限の変更はありません"));
+        }
+        for l in &p.changes {
+            let color = if l.starts_with('+') { ok } else if l.starts_with('-') { danger } else { self.fg_dim };
+            rows.push(div().flex_none().text_size(px(10.)).text_color(color).child(l.clone()).into_any_element());
+        }
+        rows.push(self.heading("実効権限(出どころつき・読み取り専用)"));
+        for g in &p.effective {
+            let verbs: Vec<&str> = g.verbs.iter().map(|v| botedit::verb_name(*v)).collect();
+            rows.push(div().flex_none().text_size(px(10.)).text_color(self.fg_dim).child(format!("{} [{}]  ← {}", g.path, verbs.join(","), g.source)).into_any_element());
+        }
+        rows
     }
 
     /// The profile check boxes (each unfoldable to read its allows and denies, with its warning always shown) and the

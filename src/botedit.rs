@@ -7,7 +7,7 @@ use std::path::Path;
 use crate::bot::Agent;
 use crate::botpanel::NbField;
 use crate::prompt::LineInput;
-use crate::unit::{self, AgentSpec, Manifest, Profile, ProfileGrant};
+use crate::unit::{self, AgentSpec, EffGrant, Grant, Manifest, Profile, ProfileGrant, Verb};
 
 /// One check box of a list (profiles, links).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,6 +124,43 @@ pub struct EditValues {
     pub model: Option<String>,
     pub profiles: Vec<String>,
     pub links: Vec<String>,
+    pub grants: Vec<Grant>,
+}
+
+impl EditValues {
+    /// The same choices: the order of the profile and link check boxes is the list's, not the file's, so it does not count.
+    pub fn same_as(&self, other: &EditValues) -> bool {
+        let sorted = |v: &[String]| {
+            let mut v = v.to_vec();
+            v.sort();
+            v
+        };
+        self.agent_kind == other.agent_kind
+            && self.model == other.model
+            && self.grants == other.grants
+            && sorted(&self.profiles) == sorted(&other.profiles)
+            && sorted(&self.links) == sorted(&other.links)
+    }
+}
+
+/// The kinds of permission a `grants` row can have (`exec` is the profiles' business and is not offered).
+pub const EDIT_VERBS: [Verb; 5] = [Verb::Read, Verb::Create, Verb::Append, Verb::Write, Verb::Lock];
+
+pub fn verb_name(v: Verb) -> &'static str {
+    match v {
+        Verb::Read => "read",
+        Verb::Create => "create",
+        Verb::Append => "append",
+        Verb::Write => "write",
+        Verb::Lock => "lock",
+        Verb::Exec => "exec",
+    }
+}
+
+/// Whether these verbs let the bot write to the place: in the sandbox `create`, `append`, `write` and `lock` are all
+/// "a place the bot may write to".
+pub fn makes_writable(verbs: &[Verb]) -> bool {
+    verbs.iter().any(|v| matches!(v, Verb::Create | Verb::Append | Verb::Write | Verb::Lock))
 }
 
 /// `selected` in the order `base` had them, then the new ones: saving a change does not reorder what stayed.
@@ -140,6 +177,7 @@ pub fn manifest_from_form(base: &Manifest, v: &EditValues) -> Manifest {
     m.agent = Some(AgentSpec { kind: v.agent_kind.clone(), model: v.model.clone().map(|x| x.trim().to_string()).filter(|x| !x.is_empty()) });
     m.profiles = keep_order(&base.profiles, &v.profiles);
     m.links = keep_order(&base.links, &v.links);
+    m.grants = v.grants.clone();
     m
 }
 
@@ -150,6 +188,7 @@ pub fn values_of(m: &Manifest) -> EditValues {
         model: m.agent.as_ref().and_then(|a| a.model.clone()),
         profiles: m.profiles.clone(),
         links: m.links.clone(),
+        grants: m.grants.clone(),
     }
 }
 
@@ -158,6 +197,101 @@ pub fn load_manifest(root: &Path, name: &str) -> Result<Manifest, String> {
     let path = root.join("bots").join(name).join("bot.yaml");
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     serde_yaml_ng::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// One row of the `grants` editor: a path to type and the verbs that are on.
+pub struct GrantRow {
+    pub path: LineInput,
+    pub verbs: Vec<Verb>,
+}
+
+impl GrantRow {
+    fn from_grant(g: &Grant) -> GrantRow {
+        let mut path = LineInput::new();
+        path.set(&g.path);
+        GrantRow { path, verbs: g.verbs.clone() }
+    }
+
+    fn to_grant(&self) -> Grant {
+        Grant { path: self.path.text().trim().to_string(), verbs: self.verbs.clone() }
+    }
+
+    pub fn on(&self, v: Verb) -> bool {
+        self.verbs.contains(&v)
+    }
+
+    /// The row lets the bot write to its place.
+    pub fn writable(&self) -> bool {
+        makes_writable(&self.verbs)
+    }
+}
+
+/// What the check says about the form and what saving would change, shown before saving (#174).
+#[derive(Clone, Debug, Default)]
+pub struct Preview {
+    /// The errors of each `grants` row (what `bot doctor` would say about it), in row order.
+    pub row_errors: Vec<Vec<unit::Diag>>,
+    /// Other errors the change would add (a profile that does not exist, ...).
+    pub other_errors: Vec<unit::Diag>,
+    /// The bot's effective permissions after saving, with where each comes from.
+    pub effective: Vec<EffGrant>,
+    /// `+` / `-` lines: what saving adds and removes for this bot.
+    pub changes: Vec<String>,
+    /// Credential stores that become readable (paths).
+    pub credential_reads: Vec<String>,
+}
+
+impl Preview {
+    /// Anything that stops a save.
+    pub fn blocked(&self) -> bool {
+        !self.other_errors.is_empty() || self.row_errors.iter().any(|e| !e.is_empty())
+    }
+}
+
+/// The credential stores in `after` that `before` did not let the bot read (by path).
+pub fn credential_reads_added(before: &[EffGrant], after: &[EffGrant], home: &Path) -> Vec<String> {
+    let stores: Vec<std::path::PathBuf> = unit::CREDENTIAL_PATHS.iter().map(|c| home.join(c.trim_start_matches("~/"))).collect();
+    let readable = |g: &EffGrant| g.verbs.contains(&Verb::Read) && stores.iter().any(|s| Path::new(&g.path).starts_with(s));
+    let old: Vec<&str> = before.iter().filter(|g| readable(g)).map(|g| g.path.as_str()).collect();
+    let mut out: Vec<String> = Vec::new();
+    for g in after.iter().filter(|g| readable(g)) {
+        if !old.contains(&g.path.as_str()) && !out.contains(&g.path) {
+            out.push(g.path.clone());
+        }
+    }
+    out
+}
+
+/// What the check says about `draft` as the manifest of bot `name`, and what saving it changes. The check is
+/// `unit_ops::check_draft` (`unit::check_with`), the one the save uses too.
+pub fn preview(root: &Path, home: Option<&Path>, name: &str, draft: &Manifest) -> Preview {
+    let d = crate::unit_ops::check_draft(root, home, name, draft);
+    let mut row_errors: Vec<Vec<unit::Diag>> = vec![Vec::new(); draft.grants.len()];
+    let mut other_errors = Vec::new();
+    for e in d.new_errors {
+        // Only this bot's own rows belong to a row; the diagnostics carry the unit and the row.
+        match (e.unit.as_deref() == Some(name), e.row) {
+            (true, Some(r)) if r < row_errors.len() => row_errors[r].push(e),
+            _ => other_errors.push(e),
+        }
+    }
+    // A row that is wrong already on disk is still wrong in the form: show those too.
+    for e in d.after.diags.iter().filter(|e| e.level == unit::Level::Error && e.unit.as_deref() == Some(name)) {
+        if let Some(r) = e.row.filter(|r| *r < row_errors.len()) {
+            if !row_errors[r].iter().any(|x| x.code == e.code && x.message == e.message) {
+                row_errors[r].push(e.clone());
+            }
+        }
+    }
+    let unit_of = |r: &unit::Report| r.effective.units.get(name).map(|u| u.grants.clone()).unwrap_or_default();
+    let effective = unit_of(&d.after);
+    let changes = crate::profiles::diff_effective(Some(&d.before.effective.to_yaml()), &d.after.effective)
+        .into_iter()
+        .filter(|c| c.unit == name)
+        .flat_map(|c| c.lines)
+        .collect();
+    let credential_reads = home.map(|h| credential_reads_added(&unit_of(&d.before), &effective, h)).unwrap_or_default();
+    Preview { row_errors, other_errors, effective, changes, credential_reads }
 }
 
 /// What the panel does next once the owner has decided about unsaved changes.
@@ -194,6 +328,10 @@ pub struct EditBody {
     pub model: LineInput,
     pub profiles: Vec<Choice>,
     pub links: Vec<Choice>,
+    /// The `grants` rows (#174). A verb the form does not offer (`exec`) stays in the row's `verbs` untouched.
+    pub grants: Vec<GrantRow>,
+    /// What saving would check and change, from the form as it is now ([`EditBody::refresh_preview`]).
+    pub preview: Option<Preview>,
     pub workdir: String,
     pub focus: NbField,
     pub error: Option<String>,
@@ -217,6 +355,8 @@ impl EditBody {
             model,
             profiles: choices(&catalog.profile_names(), &clean.profiles),
             links: choices(&catalog.link_targets, &clean.links),
+            grants: clean.grants.iter().map(GrantRow::from_grant).collect(),
+            preview: None,
             workdir: m.fs.workdir.clone().unwrap_or_default(),
             focus: NbField::Agent,
             error: None,
@@ -234,11 +374,12 @@ impl EditBody {
             model: Some(self.model.text().trim().to_string()).filter(|m| !m.is_empty()),
             profiles: picked(&self.profiles),
             links: picked(&self.links),
+            grants: self.grants.iter().map(GrantRow::to_grant).collect(),
         }
     }
 
     pub fn is_dirty(&self) -> bool {
-        self.values() != self.clean
+        !self.values().same_as(&self.clean)
     }
 
     /// The manifest to save.
@@ -250,6 +391,10 @@ impl EditBody {
         let mut v = vec![NbField::Agent, NbField::Model];
         v.extend((0..self.profiles.len()).map(NbField::Profile));
         v.extend((0..self.links.len()).map(NbField::Link));
+        for i in 0..self.grants.len() {
+            v.push(NbField::GrantPath(i));
+            v.extend((0..EDIT_VERBS.len()).map(|k| NbField::GrantVerb(i, k)));
+        }
         v
     }
 
@@ -259,8 +404,38 @@ impl EditBody {
         self.focus = f[if back { (i + f.len() - 1) % f.len() } else { (i + 1) % f.len() }];
     }
 
+    /// "＋ 行を追加": an empty path with `read`, focused.
+    pub fn add_grant(&mut self) {
+        self.grants.push(GrantRow { path: LineInput::new(), verbs: vec![Verb::Read] });
+        self.focus = NbField::GrantPath(self.grants.len() - 1);
+    }
+
+    pub fn remove_grant(&mut self, i: usize) {
+        if i < self.grants.len() {
+            self.grants.remove(i);
+        }
+        if !self.fields().contains(&self.focus) {
+            self.focus = NbField::Agent;
+        }
+    }
+
+    /// Check the form as it is now (the same check as the save and `bot doctor`) and what it would change.
+    pub fn refresh_preview(&mut self, root: &Path, home: Option<&Path>, name: &str) {
+        self.preview = Some(preview(root, home, name, &self.to_manifest()));
+    }
+
     pub fn toggle(&mut self, field: NbField) {
         match field {
+            NbField::GrantVerb(i, k) => {
+                if let (Some(row), Some(v)) = (self.grants.get_mut(i), EDIT_VERBS.get(k)) {
+                    match row.verbs.iter().position(|x| x == v) {
+                        Some(p) => {
+                            row.verbs.remove(p);
+                        }
+                        None => row.verbs.push(*v),
+                    }
+                }
+            }
             NbField::Agent => self.agent = if self.agent == Agent::Claude { Agent::Agy } else { Agent::Claude },
             NbField::Profile(i) => {
                 if let Some(c) = self.profiles.get_mut(i) {
@@ -277,7 +452,11 @@ impl EditBody {
     }
 
     pub fn active_input(&mut self) -> Option<&mut LineInput> {
-        (self.focus == NbField::Model).then_some(&mut self.model)
+        match self.focus {
+            NbField::Model => Some(&mut self.model),
+            NbField::GrantPath(i) => self.grants.get_mut(i).map(|r| &mut r.path),
+            _ => None,
+        }
     }
 }
 
@@ -483,6 +662,137 @@ mod tests {
         assert_eq!(b.model.text(), "typed");
         assert_eq!(picked(&b.links), vec!["c"]);
         assert!(!f.follow_disk(&root, &cat), "the banner is raised once");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // ---- the grants editor (#174) ----
+
+    fn fixture(tag: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("mt-grants-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        for n in ["a", "b"] {
+            crate::unit_ops::create(&root, Some(Path::new("/Users/me")), &crate::unit_ops::CreateOpts { name: n.into(), ..Default::default() }).unwrap();
+        }
+        root
+    }
+
+    fn row(path: &str, verbs: &[Verb]) -> Grant {
+        Grant { path: path.into(), verbs: verbs.to_vec() }
+    }
+
+    const HOME: &str = "/Users/me";
+
+    #[test]
+    fn grant_rows_round_trip_keep_exec_and_order_and_are_clean_until_edited() {
+        let root = fixture("rows");
+        let mut m = load_manifest(&root, "a").unwrap();
+        m.grants = vec![row("locks/**", &[Verb::Lock, Verb::Read]), row("tasks/todo", &[Verb::Exec, Verb::Read])];
+        std::fs::write(root.join("bots/a/bot.yaml"), crate::unit_ops::manifest_yaml(&m)).unwrap();
+        let mut f = EditForm::load(&root, "a", &load_catalog(&root));
+        let EditState::Form(b) = &mut f.state else { panic!() };
+        assert!(!b.is_dirty());
+        assert_eq!(b.to_manifest(), m, "nothing edited: the manifest is the file's, profiles in the file's order too");
+        assert_eq!(b.to_manifest().grants, m.grants, "order and the exec verb survive");
+        b.toggle(NbField::GrantVerb(0, 3)); // write on
+        assert!(b.is_dirty());
+        assert_eq!(b.to_manifest().grants[0].verbs, vec![Verb::Lock, Verb::Read, Verb::Write]);
+        assert!(b.grants[0].writable() && makes_writable(&[Verb::Append]) && !makes_writable(&[Verb::Read, Verb::Exec]));
+        b.toggle(NbField::GrantVerb(0, 3));
+        assert!(!b.is_dirty());
+        b.add_grant();
+        assert_eq!(b.focus, NbField::GrantPath(2));
+        assert!(b.is_dirty() && b.fields().contains(&NbField::GrantVerb(2, 4)));
+        b.active_input().unwrap().set("  locks/x  ");
+        assert_eq!(b.to_manifest().grants[2], row("locks/x", &[Verb::Read]));
+        b.remove_grant(2);
+        b.remove_grant(0);
+        assert_eq!(b.to_manifest().grants, vec![m.grants[1].clone()]);
+        assert!(!b.fields().contains(&NbField::GrantPath(1)));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_six_grant_errors_show_at_their_rows_and_match_bot_doctor_exactly() {
+        let root = fixture("six");
+        let mut draft = load_manifest(&root, "a").unwrap();
+        draft.grants = vec![
+            row("../x", &[Verb::Read]),            // grant-path
+            row("locks/**", &[]),                  // grant-verbs
+            row("**", &[Verb::Read]),              // grant-too-broad
+            row("/nowhere/x", &[Verb::Read]),      // grant-ownerless
+            row("outbox/b", &[Verb::Write]),       // grant-channel
+            row("bots/a", &[Verb::Write]),         // grant-own-place
+            row("~/.ssh", &[Verb::Write]),         // grant-credential
+            row("locks/**", &[Verb::Lock]),        // fine
+        ];
+        let want = ["grant-path", "grant-verbs", "grant-too-broad", "grant-ownerless", "grant-channel", "grant-own-place", "grant-credential"];
+        let p = preview(&root, Some(Path::new(HOME)), "a", &draft);
+        assert!(p.blocked());
+        for (i, code) in want.iter().enumerate() {
+            let codes: Vec<&str> = p.row_errors[i].iter().map(|d| d.code).collect();
+            assert_eq!(codes, vec![*code], "row {i}");
+        }
+        assert!(p.row_errors[7].is_empty(), "the good row has no error: {:?}", p.row_errors[7]);
+        assert!(p.other_errors.is_empty(), "{:?}", p.other_errors);
+        // The form and `bot doctor` say the same: write the draft, run the check of the disk, compare (row, code).
+        std::fs::write(root.join("bots/a/bot.yaml"), crate::unit_ops::manifest_yaml(&draft)).unwrap();
+        let doctor = unit::check(&root, Some(Path::new(HOME)));
+        let mut from_doctor: Vec<(usize, &str, String)> =
+            doctor.diags.iter().filter(|d| d.code.starts_with("grant-")).map(|d| (d.row.unwrap(), d.code, d.message.clone())).collect();
+        let mut from_form: Vec<(usize, &str, String)> =
+            p.row_errors.iter().enumerate().flat_map(|(i, v)| v.iter().map(move |d| (i, d.code, d.message.clone()))).collect();
+        from_doctor.sort();
+        from_form.sort();
+        assert_eq!(from_form, from_doctor);
+        assert_eq!(from_form.len(), want.len());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_save_with_a_bad_row_is_refused_with_the_form_s_messages_and_a_good_row_is_saved() {
+        let root = fixture("save");
+        let base = load_manifest(&root, "a").unwrap();
+        let mut bad = base.clone();
+        bad.grants = vec![row("nowhere/x", &[Verb::Read])];
+        let p = preview(&root, Some(Path::new(HOME)), "a", &bad);
+        let msg = p.row_errors[0][0].to_string();
+        let e = crate::unit_ops::save_manifest(&root, Some(Path::new(HOME)), "a", &bad).unwrap_err();
+        assert!(e.contains(&msg), "{e} / {msg}");
+        assert_eq!(load_manifest(&root, "a").unwrap(), base, "nothing was written");
+        let mut good = base.clone();
+        good.grants = vec![row("locks/**", &[Verb::Lock])];
+        let p = preview(&root, Some(Path::new(HOME)), "a", &good);
+        assert!(!p.blocked(), "{p:?}");
+        assert!(p.effective.iter().any(|g| g.path.ends_with("locks/**") && g.verbs == vec![Verb::Lock] && g.source == "manifest"), "{:?}", p.effective);
+        assert!(p.changes.iter().any(|l| l.starts_with("+ grants:") && l.contains("lock") && l.contains("(manifest)")), "{:?}", p.changes);
+        crate::unit_ops::save_manifest(&root, Some(Path::new(HOME)), "a", &good).unwrap();
+        assert_eq!(load_manifest(&root, "a").unwrap().grants, good.grants);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn effective_permissions_come_with_their_source_and_a_new_credential_read_is_flagged() {
+        let root = fixture("cred");
+        let base = load_manifest(&root, "a").unwrap();
+        let plain = preview(&root, Some(Path::new(HOME)), "a", &base);
+        assert!(plain.changes.is_empty() && plain.credential_reads.is_empty(), "{plain:?}");
+        let sources: Vec<&str> = plain.effective.iter().map(|g| g.source.as_str()).collect();
+        assert!(sources.contains(&"fs.home") && sources.contains(&"fs.workdir"), "{sources:?}");
+        let mut m = base.clone();
+        m.profiles.push("git-write".into());
+        let p = preview(&root, Some(Path::new(HOME)), "a", &m);
+        assert_eq!(p.credential_reads, vec!["/Users/me/Library/Keychains"]);
+        assert!(p.effective.iter().any(|g| g.source == "profile:git-write"));
+        assert!(!p.blocked());
+        // A read of ~/.ssh by a grant is flagged too.
+        let mut m = base.clone();
+        m.grants = vec![row("~/.ssh", &[Verb::Read])];
+        assert_eq!(preview(&root, Some(Path::new(HOME)), "a", &m).credential_reads, vec!["/Users/me/.ssh"]);
+        // Already readable before: no new warning.
+        let eff = |p: &str| EffGrant { path: p.into(), verbs: vec![Verb::Read], source: "x".into() };
+        assert!(credential_reads_added(&[eff("/Users/me/.ssh")], &[eff("/Users/me/.ssh")], Path::new(HOME)).is_empty());
+        assert_eq!(credential_reads_added(&[], &[eff("/Users/me/.config/gh/**"), eff("/Users/me/work")], Path::new(HOME)), vec!["/Users/me/.config/gh/**"]);
         let _ = std::fs::remove_dir_all(&root);
     }
 }
