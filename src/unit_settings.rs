@@ -86,7 +86,7 @@ fn dedup(v: Vec<String>) -> Vec<String> {
     v.into_iter().filter(|x| seen.insert(x.clone())).collect()
 }
 
-/// `git` + `["status*", "branch"]` -> `Bash(git status:*)`, `Bash(git branch)`. No args: any use of the command.
+/// `git` + `["status*", "branch", "push * -f*"]` -> `Bash(git status:*)`, `Bash(git branch)`, `Bash(git push * -f*)`. No args: any use of the command.
 pub fn bash_rules(exec: &str, args: &[String]) -> Vec<String> {
     if args.is_empty() {
         return vec![format!("Bash({exec}:*)")];
@@ -94,6 +94,9 @@ pub fn bash_rules(exec: &str, args: &[String]) -> Vec<String> {
     args.iter()
         .map(|a| match a.strip_suffix('*') {
             Some(p) if p.trim().is_empty() => format!("Bash({exec}:*)"),
+            // A `*` before the end makes `:*` read literally in Claude Code (it warns and the rule does not
+            // match); such a pattern uses the plain wildcard form instead.
+            Some(p) if p.contains('*') => format!("Bash({exec} {p}*)"),
             Some(p) => format!("Bash({exec} {}:*)", p.trim_end()),
             None => format!("Bash({exec} {a})"),
         })

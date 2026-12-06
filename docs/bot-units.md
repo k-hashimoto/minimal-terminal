@@ -77,7 +77,7 @@ bot は自分の送信箱以外には書けない(サンドボックスの `allo
 
 `git-push` は `git push*` と `~/Library/Keychains` の `read` を許可する。push できるかは `git-push` を付けたかどうかだけで決まる(`git-read` は push を拒否しない。deny は allow に勝つので、全 push を拒否する deny が 1 つでもあると `git-push` は効かない)。`git-write` には含めない(commit できる bot が自動で push しないように)。main への push の拒否は入れない。保護は GitHub のブランチ保護で行うこと。
 
-**force push・ブランチ削除の拒否は前方一致の best effort で、境界ではない。** 規則は `Bash(git push --force:*)` のような前方一致になるため、`git push origin --force` や `git push origin +main` のようにフラグが後ろに来る形には、追加のパターン(`push * --force*` `push * -f*` `push * +*` `push --delete*` `push * --delete*` `push * :*`)も入れている。ただし先頭以外の `*` が Claude Code のルールで効くかは実機で確認していない(生成されるルールの形だけをテストで固定している)。`git -C . push` のような別の書き方も止まらない。
+**force push・ブランチ削除の拒否は前方一致の best effort で、境界ではない。** 規則は `Bash(git push --force:*)` のような前方一致になるため、`git push origin --force` や `git push origin +main` のようにフラグが後ろに来る形には、追加のパターン(`push * --force*` `push * -f*` `push * +*` `push --delete*` `push * --delete*` `push * :*`)も入れている。これらは途中に `*` を含むので `:*` ではなく `Bash(git push * -f*)` の形で出力する(`:*` のままだと Claude Code が `*` を文字どおりに読み、起動時に警告が出る)。`git -C . push` のような別の書き方も止まらない。
 
 **既存の環境の移行**: すでにある `git-read.yaml` は上書きされない。#162 より前の標準のままなら `push*` の deny が残り、`git-push` を付けても push は通らない(`bot doctor` が `allow-denied` の警告を出す)。`bot profiles init` は、`git-read.yaml` が旧標準と完全に同じ(未編集)ときだけ新しい標準に更新する。編集してある場合は触らず、警告を出すので、`deny` から `git push*` の 1 行を手で消す。変更を反映するには、動いている bot を再起動する。
 
