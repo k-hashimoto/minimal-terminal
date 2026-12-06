@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use crate::bot::Agent;
-use crate::botpanel::NbField;
+use crate::botpanel::{model_options, NbField, AGENTS};
 use crate::prompt::LineInput;
 use crate::unit::{self, AgentSpec, EffGrant, Grant, Manifest, Profile, ProfileGrant, Verb};
 
@@ -325,7 +325,10 @@ pub struct EditBody {
     /// The values as loaded: what "unsaved" is measured against.
     pub clean: EditValues,
     pub agent: Agent,
-    pub model: LineInput,
+    /// One of [`model_options`] (a model written in `bot.yaml` outside the list is offered too); empty: the agent's default.
+    pub model: String,
+    /// The drop-down (`Agent` / `Model`) whose option list is open.
+    pub open: Option<NbField>,
     pub profiles: Vec<Choice>,
     pub links: Vec<Choice>,
     /// The `grants` rows (#174). A verb the form does not offer (`exec`) stays in the row's `verbs` untouched.
@@ -348,11 +351,11 @@ fn stamp_of(root: &Path, name: &str) -> Option<std::time::SystemTime> {
 impl EditBody {
     fn from_manifest(m: Manifest, catalog: &Catalog, stamp: Option<std::time::SystemTime>) -> EditBody {
         let clean = values_of(&m);
-        let mut model = LineInput::new();
-        model.set(clean.model.as_deref().unwrap_or(""));
+        let model = clean.model.clone().unwrap_or_default().trim().to_string();
         EditBody {
             agent: if clean.agent_kind == "agy" { Agent::Agy } else { Agent::Claude },
             model,
+            open: None,
             profiles: choices(&catalog.profile_names(), &clean.profiles),
             links: choices(&catalog.link_targets, &clean.links),
             grants: clean.grants.iter().map(GrantRow::from_grant).collect(),
@@ -371,7 +374,7 @@ impl EditBody {
     pub fn values(&self) -> EditValues {
         EditValues {
             agent_kind: self.agent.name().to_string(),
-            model: Some(self.model.text().trim().to_string()).filter(|m| !m.is_empty()),
+            model: Some(self.model.trim().to_string()).filter(|m| !m.is_empty()),
             profiles: picked(&self.profiles),
             links: picked(&self.links),
             grants: self.grants.iter().map(GrantRow::to_grant).collect(),
@@ -399,6 +402,7 @@ impl EditBody {
     }
 
     pub fn step_focus(&mut self, back: bool) {
+        self.open = None;
         let f = self.fields();
         let i = f.iter().position(|x| *x == self.focus).unwrap_or(0);
         self.focus = f[if back { (i + f.len() - 1) % f.len() } else { (i + 1) % f.len() }];
@@ -436,7 +440,15 @@ impl EditBody {
                     }
                 }
             }
-            NbField::Agent => self.agent = if self.agent == Agent::Claude { Agent::Agy } else { Agent::Claude },
+            NbField::Agent => {
+                let i = AGENTS.iter().position(|a| *a == self.agent).unwrap_or(0);
+                self.set_agent(AGENTS[(i + 1) % AGENTS.len()]);
+            }
+            NbField::Model => {
+                let opts = self.model_choices();
+                let i = opts.iter().position(|(v, _)| *v == self.model).unwrap_or(0);
+                self.model = opts[(i + 1) % opts.len()].0.clone();
+            }
             NbField::Profile(i) => {
                 if let Some(c) = self.profiles.get_mut(i) {
                     c.on = !c.on;
@@ -451,9 +463,49 @@ impl EditBody {
         }
     }
 
+    /// The model drop-down's options `(value, label)`: the provider's list, plus the model the file names when it is not in it.
+    pub fn model_choices(&self) -> Vec<(String, String)> {
+        let mut v: Vec<(String, String)> = model_options(self.agent).iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+        if !self.model.is_empty() && !v.iter().any(|(x, _)| *x == self.model) {
+            v.push((self.model.clone(), self.model.clone()));
+        }
+        v
+    }
+
+    /// Choose a provider: the model list switches with it, back to the new provider's default.
+    pub fn set_agent(&mut self, agent: Agent) {
+        if self.agent != agent {
+            self.agent = agent;
+            self.model = String::new();
+        }
+    }
+
+    /// Choose the i-th option of a drop-down and close its list.
+    pub fn select(&mut self, field: NbField, i: usize) {
+        match field {
+            NbField::Agent => {
+                if let Some(a) = AGENTS.get(i) {
+                    self.set_agent(*a);
+                }
+            }
+            NbField::Model => {
+                if let Some((v, _)) = self.model_choices().get(i) {
+                    self.model = v.clone();
+                }
+            }
+            _ => {}
+        }
+        self.open = None;
+    }
+
+    /// Open / close the option list of a drop-down (a click on its row).
+    pub fn toggle_open(&mut self, field: NbField) {
+        self.focus = field;
+        self.open = if self.open == Some(field) { None } else { Some(field) };
+    }
+
     pub fn active_input(&mut self) -> Option<&mut LineInput> {
         match self.focus {
-            NbField::Model => Some(&mut self.model),
             NbField::GrantPath(i) => self.grants.get_mut(i).map(|r| &mut r.path),
             _ => None,
         }
@@ -618,9 +670,31 @@ mod tests {
         assert!(b.is_dirty());
         b.toggle(NbField::Link(0));
         assert!(!b.is_dirty());
-        b.model.set("sonnet");
+        b.select(NbField::Model, 3);
         assert_eq!(b.values().model.as_deref(), Some("sonnet"));
         assert!(b.is_dirty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn model_and_provider_are_drop_downs_that_start_on_the_saved_values() {
+        let root = tmp("select");
+        std::fs::write(root.join("bots/a/bot.yaml"), crate::unit_ops::manifest_yaml(&base())).unwrap();
+        let f = EditForm::load(&root, "a", &Catalog::default());
+        let EditState::Form(mut b) = f.state else { panic!() };
+        assert_eq!((b.agent, b.model.as_str()), (Agent::Claude, "opus"));
+        assert!(!b.is_dirty());
+        b.toggle_open(NbField::Model);
+        assert_eq!(b.open, Some(NbField::Model));
+        b.select(NbField::Model, 0);
+        assert_eq!((b.open, b.values().model), (None, None));
+        assert!(b.is_dirty());
+        b.select(NbField::Agent, 1);
+        assert_eq!((b.agent, b.model.as_str()), (Agent::Agy, ""));
+        // A model outside the list is kept and offered.
+        b.agent = Agent::Claude;
+        b.model = "custom-x".into();
+        assert_eq!(b.model_choices().last().map(|c| c.0.as_str()), Some("custom-x"));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -653,13 +727,13 @@ mod tests {
         let EditState::Form(b) = &mut f.state else { panic!() };
         assert_eq!(picked(&b.links), vec!["c"], "read again");
         // Now with an unsaved change: the form keeps it and raises the banner.
-        b.model.set("typed");
+        b.select(NbField::Model, 1);
         std::thread::sleep(std::time::Duration::from_millis(1100));
         std::fs::write(&path, crate::unit_ops::manifest_yaml(&base())).unwrap();
         assert!(f.follow_disk(&root, &cat));
         let EditState::Form(b) = &f.state else { panic!() };
         assert!(b.external);
-        assert_eq!(b.model.text(), "typed");
+        assert_eq!(b.model, "fable");
         assert_eq!(picked(&b.links), vec!["c"]);
         assert!(!f.follow_disk(&root, &cat), "the banner is raised once");
         let _ = std::fs::remove_dir_all(&root);

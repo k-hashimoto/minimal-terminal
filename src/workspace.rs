@@ -2834,6 +2834,8 @@ impl Workspace {
     fn panel_open(&mut self, field: NbField, cx: &mut Context<Self>) {
         if let Some(f) = self.bot_panel.as_mut().filter(|f| !f.busy()) {
             f.toggle_open(field);
+        } else if let Some(EditState::Form(b)) = self.bot_edit.as_mut().map(|e| &mut e.state) {
+            b.toggle_open(field);
         }
         cx.notify();
     }
@@ -2843,6 +2845,10 @@ impl Workspace {
         if let Some(f) = self.bot_panel.as_mut().filter(|f| !f.busy()) {
             f.focus = field;
             f.select(field, i);
+        } else if let Some(EditState::Form(b)) = self.bot_edit.as_mut().map(|e| &mut e.state) {
+            b.focus = field;
+            b.select(field, i);
+            self.refresh_edit_preview();
         }
         cx.notify();
     }
@@ -3794,9 +3800,14 @@ impl Workspace {
                             .into_any_element(),
                     );
                 }
-                rows.push(div().text_size(px(12.)).child(format!("名前: {}", e.name)).into_any_element());
-                rows.push(ui.check_row(format!("エージェント: {}(クリック / Space で切替)", b.agent.name()), "⇄", NbField::Agent));
-                rows.push(ui.text_row("モデル", &b.model, NbField::Model, "(エージェントの既定)"));
+                rows.push(div().text_size(px(12.)).child(format!("Bot名: {}", e.name)).into_any_element());
+                let agents: Vec<(&str, &str)> = botpanel::AGENTS.iter().map(|a| (a.name(), a.name())).collect();
+                let agent_ix = botpanel::AGENTS.iter().position(|a| *a == b.agent).unwrap_or(0);
+                rows.extend(ui.select_rows("プロバイダ", &agents, agent_ix, NbField::Agent, b.open == Some(NbField::Agent)));
+                let models = b.model_choices();
+                let models: Vec<(&str, &str)> = models.iter().map(|(v, l)| (v.as_str(), l.as_str())).collect();
+                let model_ix = models.iter().position(|(v, _)| *v == b.model).unwrap_or(0);
+                rows.extend(ui.select_rows("モデル", &models, model_ix, NbField::Model, b.open == Some(NbField::Model)));
                 rows.push(div().text_size(px(11.)).text_color(ui.fg_dim).child(format!("workdir: {}", b.workdir)).into_any_element());
                 rows.push(ui.link("edit-open-role", "ROLE.md を開く", |t, w, cx| t.open_edit_role(w, cx)));
                 rows.extend(ui.perms(&b.profiles, &b.links, &self.panel_catalog, &self.panel_expanded, b.agent == crate::bot::Agent::Agy));
@@ -7494,8 +7505,12 @@ impl EntityInputHandler for Workspace {
             ));
         }
         if let Some(EditState::Form(b)) = self.bot_edit.as_ref().map(|e| &e.state) {
-            // The model row: the second field, below the header and the link rows.
-            let cols: usize = b.model.before().chars().map(crate::terminal::char_cols).sum::<usize>()
+            // Only a grant path is typed into now (the model is a drop-down); the row is approximate.
+            let before = match b.focus {
+                NbField::GrantPath(i) => b.grants.get(i).map(|r| r.path.before()).unwrap_or_default(),
+                _ => Default::default(),
+            };
+            let cols: usize = before.chars().map(crate::terminal::char_cols).sum::<usize>()
                 + self.rename_marked.as_ref().map_or(0, |(m, _)| m.chars().map(crate::terminal::char_cols).sum());
             let left = f32::from(element_bounds.size.width) - self.panel_width;
             let x = left + 12.0 + 8.0 + PROMPT_LABEL_W + 8.0 + cols as f32 * PROMPT_COL_PX;
