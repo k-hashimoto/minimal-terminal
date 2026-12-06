@@ -47,8 +47,8 @@ fn destructive() -> Vec<ExecRule> {
                 "clean*",
                 "branch -D*",
                 // Rules are prefix matches, so the same push with the flag after the remote / branch needs its own
-                // pattern. A `*` in the middle is not verified to work in Claude Code's `:*` rule form (#162): the
-                // generated rule is fixed by a test, whether it takes effect is not.
+                // pattern. A `*` in the middle cannot use the `:*` form (Claude Code reads it literally and warns), so
+                // `bash_rules` writes these as `Bash(git push * -f*)`. A test fixes the generated rule.
                 "push * --force*",
                 "push * -f*",
                 "push * +*",
@@ -581,14 +581,14 @@ mod tests {
         for want in ["Bash(git push --force:*)", "Bash(git push -f:*)", "Bash(gh pr merge:*)"] {
             assert!(deny.contains(&want.to_string()), "{want} in {deny:?}");
         }
-        // The extra patterns as they are generated (whether Claude Code applies a `*` in the middle is not verified).
+        // The extra patterns as they are generated: a `*` in the middle uses the plain wildcard form, not `:*`.
         for want in [
-            "Bash(git push * --force:*)",
-            "Bash(git push * -f:*)",
-            "Bash(git push * +:*)",
+            "Bash(git push * --force*)",
+            "Bash(git push * -f*)",
+            "Bash(git push * +*)",
             "Bash(git push --delete:*)",
-            "Bash(git push * --delete:*)",
-            "Bash(git push * ::*)",
+            "Bash(git push * --delete*)",
+            "Bash(git push * :*)",
         ] {
             assert!(deny.contains(&want.to_string()), "{want} in {deny:?}");
         }
