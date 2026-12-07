@@ -871,7 +871,7 @@ const PROMPT_COL_PX: f32 = 7.0;
 /// One file of an `mt-edit` request, ready to open.
 enum Plan {
     /// An editor pane already has it.
-    Existing(Entity<EditorPane>),
+    Existing(Entity<EditorPane>, PathBuf),
     New(crate::buffer::Buffer, PathBuf),
     /// Over `editor.large_file_warn_bytes` (size): not read yet; asked about when its turn comes.
     Large(PathBuf, u64),
@@ -884,7 +884,7 @@ struct OpenJob {
     /// The pane the next new editor is split next to (the calling pane, then each opened one).
     anchor: Option<EntityId>,
     /// Editor panes that hold the requested files (what `--wait` waits for).
-    ids: Vec<EntityId>,
+    ids: Vec<(EntityId, u64)>,
     /// No file has been placed yet (only the first one may reuse an editor pane).
     first: bool,
     wait: bool,
@@ -947,7 +947,8 @@ pub struct Workspace {
     notice: Option<(u64, String)>,
     notice_gen: u64,
     /// Pending `mt-edit --wait` requests by the editor pane they wait for.
-    waiters: Waiters<EntityId>,
+    /// `--wait` requests by (editor pane, file tab id).
+    waiters: Waiters<(EntityId, u64)>,
     /// Editor panes by last focus, most recent last (`mt-edit` reuses the latest of a tab).
     editor_mru: std::cell::RefCell<Vec<EntityId>>,
     /// Panes folded into a bar (`ToggleMinimizePane`). Their PTY / buffer keeps running; only the view is replaced.
@@ -3333,6 +3334,7 @@ impl Workspace {
                 if matches!(ed.update(cx, |e, cx| e.close_doc(doc, cx)), editor::TabClosed::LastOne) {
                     self.close_pane(pane, window, cx);
                 } else {
+                    self.waiters.release(&[(pane, doc)]); // `mt-edit --wait` of that file returns
                     cx.notify();
                 }
             }
@@ -4751,7 +4753,7 @@ impl Workspace {
             }
             seen.push(key.clone());
             match self.editor_with(&key, cx) {
-                Some(e) => plans.push_back((Plan::Existing(e), line)),
+                Some(e) => plans.push_back((Plan::Existing(e, key.clone()), line)),
                 // Over the size threshold: read only after the user agreed (see `run_open_job`).
                 None => match self.large_size(&path) {
                     Some(size) => plans.push_back((Plan::Large(path, size), line)),
@@ -4772,7 +4774,7 @@ impl Workspace {
     /// An editor pane showing the file `key` (see `canon_key`), in any tab.
     fn editor_with(&self, key: &std::path::Path, cx: &App) -> Option<Entity<EditorPane>> {
         self.all_panes().into_iter().find_map(|p| match p {
-            Pane::Edit(e) if e.read(cx).path().is_some_and(|ep| canon_key(ep) == key) => Some(e),
+            Pane::Edit(e) if e.read(cx).has_path(key) => Some(e),
             _ => None,
         })
     }
@@ -4822,7 +4824,8 @@ impl Workspace {
                 p => p,
             };
             let ed = match plan {
-                Plan::Existing(e) => {
+                Plan::Existing(e, key) => {
+                    e.update(cx, |e, cx| e.show_path(&key, cx));
                     self.reveal_pane(e.entity_id());
                     self.focus_active(window, cx);
                     e
@@ -4844,29 +4847,11 @@ impl Workspace {
                     let dest = openplan::decide(None, target.as_ref().map(|t| t.entity_id()));
                     match (dest, target) {
                         (Dest::Replace(_), Some(t)) => {
-                            if t.read(cx).is_dirty() {
-                                if self.modal_active() {
-                                    let _ = job.reply.try_send(Reply::err(
-                                        "another dialog is open in minimal-terminal; finish it and try again",
-                                    ));
-                                    return;
-                                }
-                                let names = vec![t.read(cx).title()];
-                                self.reveal_pane(t.entity_id());
-                                job.replacing = Some(t.clone());
-                                job.plans.push_front((Plan::New(buf, path), line));
-                                self.commit_rename();
-                                self.rename_marked = None;
-                                self.confirm = Some(ConfirmState {
-                                    closing: Closing::Pane(t.entity_id()),
-                                    names,
-                                    job: Some(Box::new(job)),
-                                });
-                                window.focus(&self.focus_handle, cx);
-                                cx.notify();
-                                return;
-                            }
-                            self.replace_editor(&t, buf, path, window, cx);
+                            // The file opens as a new tab of that editor (no buffer is replaced, so nothing
+                            // unsaved is at stake and no dialog is needed).
+                            t.update(cx, |e, cx| e.open_tab(buf, path, cx));
+                            self.reveal_pane(t.entity_id());
+                            self.focus_active(window, cx);
                             t
                         }
                         (Dest::Split | Dest::Focus(_), _) | (Dest::Replace(_), None) => {
@@ -4899,8 +4884,9 @@ impl Workspace {
             if let Some(l) = line {
                 ed.update(cx, |e, cx| e.goto_line(l as usize, cx));
             }
-            if !job.ids.contains(&ed.entity_id()) {
-                job.ids.push(ed.entity_id());
+            let key = (ed.entity_id(), ed.read(cx).active_doc_id());
+            if !job.ids.contains(&key) {
+                job.ids.push(key);
             }
         }
         if self.modal_active() {
@@ -4922,14 +4908,6 @@ impl Workspace {
             .find_map(|t| t.root.in_side_by_side(at, false))
             .unwrap_or(false);
         axis_of(openplan::split_axis(config::get().editor.open_split, sbs))
-    }
-
-    /// Load `buf`/`path` into the editor pane `t`; whoever waited for its old file is released.
-    fn replace_editor(&mut self, t: &Entity<EditorPane>, buf: crate::buffer::Buffer, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        self.release_waiters(&[t.entity_id()]);
-        t.update(cx, |e, cx| e.replace_file(buf, path, cx));
-        self.reveal_pane(t.entity_id());
-        self.focus_active(window, cx);
     }
 
     /// The dialog about the unsaved editor of an `mt-edit` request was answered.
@@ -4962,7 +4940,7 @@ impl Workspace {
 
     /// Editor panes `ids` are closing: finish the `--wait` requests that were waiting for them.
     fn release_waiters(&mut self, ids: &[EntityId]) {
-        self.waiters.release(ids);
+        self.waiters.release_where(|(pane, _)| ids.contains(pane));
     }
 
     // ---- file tree ----------------------------------------------------

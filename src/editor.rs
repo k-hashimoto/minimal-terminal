@@ -265,8 +265,8 @@ fn next_doc_id() -> u64 {
 pub enum TabClosed {
     /// It was the only file: nothing was changed, the caller closes the pane.
     LastOne,
-    /// The tab (of this file, if it had a path) is gone; the pane lives on.
-    Closed(Option<PathBuf>),
+    /// The tab is gone; the pane lives on.
+    Closed,
 }
 
 pub struct EditorPane {
@@ -633,6 +633,18 @@ impl EditorPane {
         }
     }
 
+    /// Some file tab holds the file `key` (see `canon_key`).
+    pub fn has_path(&self, key: &Path) -> bool {
+        self.doc_with(key).is_some()
+    }
+
+    /// Activate the tab holding the file `key`, if any.
+    pub fn show_path(&mut self, key: &Path, cx: &mut Context<Self>) {
+        if let Some(ix) = self.doc_with(key) {
+            self.activate_ix(ix, cx);
+        }
+    }
+
     /// Index of the tab holding the file `key` (see `canon_key`).
     fn doc_with(&self, key: &Path) -> Option<usize> {
         (0..self.docs.len()).find(|&i| {
@@ -643,7 +655,6 @@ impl EditorPane {
 
     /// Show `path` in a file tab: the tab that already holds it is activated, otherwise `buf` opens as a new tab
     /// next to the active one. Returns whether a new tab was added.
-    #[allow(dead_code)] // wired to mt-edit / the file tree in the next step
     pub fn open_tab(&mut self, buf: Buffer, path: PathBuf, cx: &mut Context<Self>) -> bool {
         if let Some(ix) = self.doc_with(&crate::ipc_proto::canon_key(&path)) {
             self.activate_ix(ix, cx);
@@ -657,27 +668,24 @@ impl EditorPane {
 
     /// Close the file tab `id` (unsaved changes are the caller's business: it asked first).
     pub fn close_doc(&mut self, id: u64, cx: &mut Context<Self>) -> TabClosed {
-        let Some(ix) = self.docs.iter().position(|s| s.id == id) else { return TabClosed::Closed(None) };
+        let Some(ix) = self.docs.iter().position(|s| s.id == id) else { return TabClosed::Closed };
         if self.docs.len() == 1 {
             return TabClosed::LastOne;
         }
         let was_active = ix == self.active;
-        let slot = self.docs.remove(ix);
+        self.docs.remove(ix);
         let new_active = crate::filetabs::active_after_close(self.active, ix, self.docs.len());
-        let path;
         if was_active {
-            path = self.path.clone();
             let mut d = self.docs[new_active].state.take().expect("inactive tab has its state");
             self.swap_doc(&mut d); // the closed file's state ends up in `d` and is dropped
             self.active = new_active;
             self.reset_preview();
             self.reveal_cursor();
         } else {
-            path = slot.state.as_ref().and_then(|d| d.path.clone());
             self.active = new_active;
         }
         self.changed(cx);
-        TabClosed::Closed(path)
+        TabClosed::Closed
     }
 
     /// Titles of the file tabs with unsaved changes (only tab `only` when given).
@@ -776,23 +784,6 @@ impl EditorPane {
         self.banner = None;
         self.marked = None;
         Ok(())
-    }
-
-    /// Swap this pane over to another file (`mt-edit` reuse): new buffer (undo history
-    /// is gone), path, disk record (the watch target), language and view all restart.
-    pub fn replace_file(&mut self, buf: Buffer, path: PathBuf, cx: &mut Context<Self>) {
-        self.rec = DiskRecord::current(&path);
-        self.buf = buf;
-        self.path = Some(path);
-        self.syntax = None; // re-detected from the new path on the next paint
-        self.search = SearchModel::default();
-        self.banner = None;
-        self.marked = None;
-        self.drag = None;
-        self.top = 0;
-        self.left = 0;
-        self.reset_preview();
-        self.changed(cx);
     }
 
     /// The pane now holds another document: the cached preview blocks (keyed on the buffer revision, which
@@ -2542,7 +2533,7 @@ mod tests {
     #[test]
     fn fresh_buffers_share_revision_so_preview_cache_must_be_dropped_on_replace() {
         // Cause of #109: the preview cache is keyed on `revision()`, which is 0 for every freshly loaded
-        // buffer, so a swapped-in file hit the old file's cached blocks. `replace_file` now resets the cache.
+        // buffer, so a swapped-in file hit the old file's cached blocks. opening a file resets the cache (`reset_preview`).
         let a = Buffer::from_text("# A");
         let b = Buffer::from_text("# B");
         assert_eq!(a.revision(), b.revision());
