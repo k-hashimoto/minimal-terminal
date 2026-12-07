@@ -108,6 +108,8 @@ bot ではない普通のペインで動かしている Claude Code からも、
 
 初回起動時に `mt-pdm` (プロダクトマネージャー役) と `mt-dev` (開発者役) が 1 回だけ配置されます。互いに `links` が設定済みで、すぐ `bot send` で送り合えます。削除しても復活しません (配置済みマーカー `~/.minimal-terminal/bots/.samples-seeded`。消すと再配置)。この 2 体には標準プロファイルの `git-write`・`git-push`・`gh-write` が付き、commit・push・PR 作成ができます (`gh pr merge` や強制 push は拒否のまま)。同名の既存 bot は上書きされません。
 
+あわせて、Issue 起票から PR 作成までを回すチーム `issue-team` も 1 回だけ配置されます (合計 4 体)。`issue-team-lead` (Issuer) が workdir の repo の Issue を起票して番号つきで `issue-team-w1` (企画・開発) に渡し、`issue-team-w1` が実装して PR を作り PR 番号を返します。Issuer は `gh-write` はあっても `git-push` が無く、実装はしません。どちらも `gh pr merge` はできません (マージは持ち主)。同名のチーム・bot があれば作りません。
+
 ## 権限・認証情報・サンドボックス
 
 bot の Bash は OS サンドボックスの中で動きます。書き込めるのは、自分の workdir と記憶、送信箱、持ち主が `grants` やプロファイルで与えた場所だけです。`bot.yaml` と他の bot のホーム・受信箱は書き換えられません。

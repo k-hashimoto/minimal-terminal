@@ -173,6 +173,8 @@ pub struct TeamOpts {
     pub profiles: Option<Vec<String>>,
     /// Bots (or `owner`) both team bots may message, besides each other.
     pub links: Vec<String>,
+    /// Profiles of the worker only. `None`: the same as `profiles`.
+    pub worker_profiles: Option<Vec<String>>,
 }
 
 /// [`create`] with the profiles and links of the bots.
@@ -208,22 +210,87 @@ fn build(
     made: &mut Vec<PathBuf>,
     file: &Path,
 ) -> Result<(), String> {
-    let roles = [(&cfg.lead, role_lead(&cfg.name, &cfg.lead, &cfg.worker), None), (&cfg.worker, role_worker(&cfg.name, &cfg.lead, &cfg.worker), Some(&cfg.lead))];
+    let roles = [
+        (&cfg.lead, role_lead(&cfg.name, &cfg.lead, &cfg.worker), None, opts.profiles.clone()),
+        (&cfg.worker, role_worker(&cfg.name, &cfg.lead, &cfg.worker), Some(&cfg.lead), opts.worker_profiles.clone().or_else(|| opts.profiles.clone())),
+    ];
     // One workdir for the whole team; each bot keeps its own home (memory, journal).
     let workdir = workdir_base.join(bot::random_suffix());
     std::fs::create_dir_all(&workdir).map_err(|e| format!("cannot create {}: {e}", workdir.display()))?;
     made.push(workdir.clone());
-    for (b, role, link) in roles {
+    for (b, role, link, profiles) in roles {
         let home = root.join(b);
         made.push(home.clone()); // before create: a half-written home is removed too
         // The worker is linked to the lead on creation, which links them both ways.
         let links: Vec<String> = link.into_iter().cloned().chain(opts.links.iter().cloned()).collect();
-        bot::create_linked(root, b, &workdir, &links, opts.profiles.clone())?;
+        bot::create_linked(root, b, &workdir, &links, profiles)?;
         std::fs::write(home.join("ROLE.md"), role).map_err(|e| format!("cannot write {}: {e}", home.display()))?;
     }
     std::fs::create_dir_all(teams).map_err(|e| format!("cannot create {}: {e}", teams.display()))?;
     let yaml = serde_yaml_ng::to_string(cfg).map_err(|e| e.to_string())?;
     std::fs::write(file, yaml).map_err(|e| format!("cannot write {}: {e}", file.display()))
+}
+
+/// Name of the team the first run puts next to the sample bots (#202): `issue-team-lead` files issues,
+/// `issue-team-w1` implements one and opens the PR.
+pub const ISSUE_TEAM: &str = "issue-team";
+
+/// The issuer files issues; it never commits or pushes (no `git-write` / `git-push`).
+pub const ISSUER_PROFILES: [&str; 4] = ["base", "git-read", "gh-read", "gh-write"];
+
+fn role_issuer(lead: &str, worker: &str) -> String {
+    format!(
+        "\
+# {lead} (Issuer: Issue を起票し続ける)
+
+デフォルトの Bot チーム `{ISSUE_TEAM}` の司令塔。自由に書き換えてよい。作業ディレクトリ (workdir) は bot.yaml の `workdir` で、チームの 2 体で共有する。対象リポジトリは **workdir にある repo** (`git remote -v` で確認する。リポジトリ名はここに決め打ちしない)。
+
+## 役割
+- repo の現状 (コード・README・既存 Issue) を読み、足りない機能・不具合・改善点を GitHub Issue として起票する。
+- Issue は単体で読める品質にする: 題、期待する動作、実際の動作、再現手順、根拠 (ファイル・行・ログ)。`gh issue create` を使う。
+- 起票の前に `gh issue list --state all --search '<キーワード>'` で既存 Issue を検索し、重複は起票しない。
+- 実装はしない。commit / push もできない (権限が無い)。
+- 起票した Issue のうち着手してよいものを **1 件ずつ**、番号つきで `{worker}` に渡す: `bot send --from {lead} {worker} '#<番号> を実装して PR まで作成してください'` (コマンドは起動時の案内文にある bot send の絶対パスで実行する)
+- `{worker}` から PR 番号の報告が届いたら次の Issue を渡す。マージは持ち主が行う。
+"
+    )
+}
+
+fn role_planner_dev(lead: &str, worker: &str) -> String {
+    format!(
+        "\
+# {worker} (企画・開発: Issue を実装して PR を作る)
+
+デフォルトの Bot チーム `{ISSUE_TEAM}` の作業 bot。自由に書き換えてよい。作業ディレクトリ (workdir) は bot.yaml の `workdir` で、チームの 2 体で共有する。対象リポジトリは **workdir にある repo**。
+
+## 役割
+- Issuer `{lead}` から Issue 番号を受け取ったら、`gh issue view <番号>` で読み、必要なら要件と受け入れ条件を整理する。
+- ブランチ作成 → 実装 → テスト → commit → push → `gh pr create` まで行う。PR 本文に `Closes #<番号>` を書く。
+- 完了したら PR 番号を Issuer に返す: `bot send --from {worker} {lead} 'PR #<番号> を作成しました (Issue #<番号>)'` (コマンドは起動時の案内文にある bot send の絶対パスで実行する)
+- 仕様が曖昧なときは推測せず Issuer に質問する。
+- `gh pr merge` と強制 push はしない (拒否される)。マージは持ち主が行う。
+"
+    )
+}
+
+/// First-run default team (#202): Issuer (lead, no push) + 企画・開発 (worker, the sample profiles), wired like
+/// `team create`. Never overwrites: an existing team file or bot of the same name means nothing is made (`Ok(None)`).
+pub fn seed_issue_team(root: &Path, teams: &Path, workdir_base: &Path) -> Result<Option<TeamConfig>, String> {
+    let (lead, worker) = (format!("{ISSUE_TEAM}{LEAD_SUFFIX}"), format!("{ISSUE_TEAM}{WORKER_SUFFIX}"));
+    if team_file(teams, ISSUE_TEAM).exists() || root.join(&lead).exists() || root.join(&worker).exists() {
+        return Ok(None);
+    }
+    let opts = TeamOpts {
+        profiles: Some(ISSUER_PROFILES.iter().map(|p| p.to_string()).collect()),
+        worker_profiles: Some(crate::profiles::SAMPLE_PROFILES.iter().map(|p| p.to_string()).collect()),
+        links: Vec::new(),
+    };
+    let cfg = create_with(root, teams, ISSUE_TEAM, workdir_base, &opts)?;
+    for (b, role) in [(&cfg.lead, role_issuer(&cfg.lead, &cfg.worker)), (&cfg.worker, role_planner_dev(&cfg.lead, &cfg.worker))] {
+        let p = root.join(b).join("ROLE.md");
+        std::fs::write(&p, role).map_err(|e| format!("cannot write {}: {e}", p.display()))?;
+    }
+    Ok(Some(cfg))
 }
 
 /// Delete the team's bot homes (those still there) and the team file. Workdirs are never touched.
@@ -449,7 +516,7 @@ mod tests {
             let m = std::fs::read_to_string(root.join(b).join("bot.yaml")).unwrap();
             assert!(m.contains("profiles:") && m.contains("git-read") && !m.contains("git-write") && !m.contains("gh-write"), "{b}: {m}");
         }
-        let opts = TeamOpts { profiles: Some(vec!["base".into(), "git-write".into()]), links: vec!["ext".into(), "owner".into()] };
+        let opts = TeamOpts { profiles: Some(vec!["base".into(), "git-write".into()]), links: vec!["ext".into(), "owner".into()], ..Default::default() };
         let cfg = create_with(&root, &teams, "q", &wd, &opts).unwrap();
         let man = |b: &str| -> crate::unit::Manifest { serde_yaml_ng::from_str(&std::fs::read_to_string(root.join(b).join("bot.yaml")).unwrap()).unwrap() };
         let (lead, worker, ext) = (man(&cfg.lead), man(&cfg.worker), man("ext"));
@@ -458,6 +525,45 @@ mod tests {
         assert!(lead.links.contains(&"ext".to_string()) && lead.links.contains(&"owner".to_string()) && lead.links.contains(&cfg.worker));
         assert!(worker.links.contains(&cfg.lead) && worker.links.contains(&"ext".to_string()));
         assert!(ext.links.contains(&cfg.lead) && ext.links.contains(&cfg.worker), "links are two-way: {:?}", ext.links);
+    }
+
+    #[test]
+    fn issue_team_is_seeded_with_split_profiles_and_links() {
+        let (root, teams, wd) = setup("issue-seed");
+        let cfg = seed_issue_team(&root, &teams, &wd).unwrap().unwrap();
+        assert_eq!((cfg.lead.as_str(), cfg.worker.as_str()), ("issue-team-lead", "issue-team-w1"));
+        assert_eq!(list(&teams), vec![cfg.clone()]);
+        let man = |b: &str| -> crate::unit::Manifest { serde_yaml_ng::from_str(&std::fs::read_to_string(root.join(b).join("bot.yaml")).unwrap()).unwrap() };
+        let (lead, worker) = (man(&cfg.lead), man(&cfg.worker));
+        assert!(lead.profiles.contains(&"gh-write".to_string()) && lead.profiles.contains(&"gh-read".to_string()));
+        assert!(!lead.profiles.contains(&"git-push".to_string()) && !lead.profiles.contains(&"git-write".to_string()), "{:?}", lead.profiles);
+        for p in ["git-write", "git-push", "gh-write"] {
+            assert!(worker.profiles.contains(&p.to_string()), "{p}");
+        }
+        assert_eq!((lead.links, worker.links), (vec![cfg.worker.clone()], vec![cfg.lead.clone()]), "linked both ways");
+        assert_eq!(bot::load(&root, &cfg.lead).unwrap().workdir, bot::load(&root, &cfg.worker).unwrap().workdir);
+        let (r_lead, r_worker) = (std::fs::read_to_string(root.join(&cfg.lead).join("ROLE.md")).unwrap(), std::fs::read_to_string(root.join(&cfg.worker).join("ROLE.md")).unwrap());
+        assert!(r_lead.contains("issue-team-w1") && r_lead.contains("既存 Issue") && !r_lead.contains("minimal-terminal bot send"));
+        assert!(r_worker.contains("Closes #") && r_worker.contains("issue-team-lead") && !r_worker.contains("minimal-terminal bot send"));
+    }
+
+    #[test]
+    fn issue_team_never_overwrites_an_existing_team_or_bot() {
+        let (root, teams, wd) = setup("issue-keep");
+        // an existing bot of the same name
+        std::fs::create_dir_all(wd.join("own")).unwrap();
+        bot::create(&root, "issue-team-w1", &wd.join("own")).unwrap();
+        std::fs::write(root.join("issue-team-w1/ROLE.md"), "mine").unwrap();
+        assert_eq!(seed_issue_team(&root, &teams, &wd).unwrap(), None);
+        assert_eq!(std::fs::read_to_string(root.join("issue-team-w1/ROLE.md")).unwrap(), "mine");
+        assert!(!root.join("issue-team-lead").exists() && !teams.join("issue-team.yaml").exists());
+        // an existing team file of the same name
+        let (root2, teams2, wd2) = setup("issue-keep2");
+        std::fs::create_dir_all(&teams2).unwrap();
+        std::fs::write(teams2.join("issue-team.yaml"), "mine").unwrap();
+        assert_eq!(seed_issue_team(&root2, &teams2, &wd2).unwrap(), None);
+        assert_eq!(std::fs::read_to_string(teams2.join("issue-team.yaml")).unwrap(), "mine");
+        assert!(!root2.join("issue-team-lead").exists());
     }
 
     #[test]

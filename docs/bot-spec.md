@@ -72,6 +72,10 @@ minimal-terminal bot delete <name> [--yes]
 
 - 構成は `bot create` と同じ(ユニット: ホーム・送信箱・受信箱・manifest)。`ROLE.md` に役割を日本語で書き、manifest の `links` で互いに送り合える(双方向)。すぐ `bot send` で送り合える (`claude` が PATH に必要)。生成する `ROLE.md` (サンプル bot とチームの司令塔・作業) は素の `minimal-terminal bot send` を書かず、「コマンドは起動時の案内文にある `bot send` の絶対パスで実行する」と書く (実バイナリ名は `MinimalTerminal` で PATH にも無いため)。生成済みの `ROLE.md` は書き換えない。
 - workdir は 2 体で共有する 1 つの `~/.minimal-terminal/workdirs/<8 桁の英数字小文字>` (配置時に作成し `bot.yaml` に書く。乱数は標準ライブラリのハッシュキー+時刻+PID+カウンタで生成し、依存は増やさない)。サンプルなので `bot.yaml` の `workdir` や `ROLE.md` は自由に編集してよい。
+- **デフォルトの Bot チーム `issue-team`** (issue #202): 同じ初回起動で、上の 2 体に加えてチーム `issue-team` (司令塔 `issue-team-lead` = Issuer、作業 `issue-team-w1` = 企画・開発。合計 4 体) を配置する (`bot::seed_first_run` → `team::seed_issue_team`)。`team create` と同じ形式 (`~/.minimal-terminal/teams/issue-team.yaml`、2 体は互いに `links`、workdir 共有)。対象リポジトリは ROLE.md に決め打ちせず、チームの workdir にある repo。
+  - Issuer: repo と既存 Issue を読み、重複を検索したうえで `write-issue` 相当の品質で Issue を起票し、着手してよいものを 1 件ずつ番号つきで作業 bot に `bot send` する。実装しない。権限は `base` `git-read` `gh-read` `gh-write` (`git-write` / `git-push` なし)。
+  - 企画・開発: 受け取った Issue を読み、ブランチ → 実装 → テスト → commit → push → `gh pr create` (本文に `Closes #N`) まで行い、PR 番号を Issuer に返す。権限はサンプルと同じ標準プロファイル (`git-write` `git-push` `gh-write` を含む)。`gh pr merge` と強制 push は拒否のまま。
+  - 配置はサンプルと同じマーカーに乗る (マーカーがあれば何もしない = 2 回目以降は再配置せず、削除しても復活しない。既にサンプル配置済みの環境へは足されない)。同名のチームファイルまたは bot (`issue-team-lead` / `issue-team-w1`) が既にあれば、チームごと作らず上書きもしない。失敗は stderr の警告のみ。
 - 配置は **1 回きり**: bots ルートに空のマーカー `.samples-seeded` を作る。マーカーがあれば何もしないので、ユーザーが bot を削除しても復活しない。再配置したいときはマーカーを消す。
 - **既存は上書きしない**: 同名のディレクトリがあればその bot は飛ばす (中身も触らない)。他の bot があっても、同名がなければ追加する。
 - ルートは `$MINIMAL_TERMINAL_ROOT` に従う (workdir の置き場は `~/.minimal-terminal/workdirs`、環境変数 `MINIMAL_TERMINAL_WORKDIRS_DIR` で差し替え可。bots ルートの兄弟にして、bot 一覧の走査や home の `CLAUDE.md` の自動読み込みに混ざらないようにする)。失敗は stderr の警告のみ。

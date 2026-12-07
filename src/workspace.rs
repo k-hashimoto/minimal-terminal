@@ -2670,7 +2670,7 @@ impl Workspace {
     fn run_new_bot_plan(&mut self, plan: NewBotPlan, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
         match plan {
             NewBotPlan::Team { name, profiles, links } => {
-                let opts = crate::team::TeamOpts { profiles: Some(profiles), links };
+                let opts = crate::team::TeamOpts { profiles: Some(profiles), links, ..Default::default() };
                 let cfg = crate::bot::default_root()
                     .and_then(|r| crate::team::teams_root(&r).map(|t| (r, t)))
                     .ok_or_else(|| "$HOME is not set".to_string())
