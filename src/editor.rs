@@ -766,6 +766,11 @@ impl EditorPane {
         self.path.as_deref()
     }
 
+    /// The text of the active document (what an embedded editor, e.g. the Issue body, hands back).
+    pub fn contents(&self) -> String {
+        self.buf.contents()
+    }
+
     /// Cursor to the start of the 1-based `line` and scroll to it.
     pub fn goto_line(&mut self, line: usize, cx: &mut Context<Self>) {
         self.buf.goto_line(line);
