@@ -782,6 +782,14 @@ fn next_group_uid() -> u64 {
     N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+/// The file tab a closing is limited to (`None` = everything inside it).
+fn only_doc(closing: &Closing) -> Option<u64> {
+    match closing {
+        Closing::FileTab(_, doc) => Some(*doc),
+        _ => None,
+    }
+}
+
 /// What is being closed; unsaved editors inside it are confirmed first.
 #[derive(Clone)]
 enum Closing {
@@ -790,6 +798,8 @@ enum Closing {
     Tab(EntityId),
     Group(usize),
     Quit,
+    /// One file tab (its id) of an editor pane that has several.
+    FileTab(EntityId, u64),
 }
 
 #[derive(Clone, Copy)]
@@ -1953,6 +1963,7 @@ impl Workspace {
             PaneEvent::NeedSavePath => {
                 self.open_prompt(PromptKind::SaveAs { pane: pane.id(), then: None }, window, cx)
             }
+            PaneEvent::CloseFileTab(doc) => self.request_close(Closing::FileTab(pane.id(), *doc), window, cx),
         }
     }
 
@@ -3229,7 +3240,7 @@ impl Workspace {
     fn leaves_of(&self, closing: &Closing) -> Vec<Pane> {
         let mut v = Vec::new();
         match closing {
-            Closing::Pane(id) => v.extend(self.all_panes().into_iter().filter(|p| p.id() == *id)),
+            Closing::Pane(id) | Closing::FileTab(id, _) => v.extend(self.all_panes().into_iter().filter(|p| p.id() == *id)),
             Closing::Tab(id) => {
                 if let Some(t) = self.groups.iter().flat_map(|g| &g.tabs).find(|t| t.root.contains(*id)) {
                     t.root.leaves(&mut v);
@@ -3250,7 +3261,7 @@ impl Workspace {
         self.leaves_of(closing)
             .into_iter()
             .filter_map(|p| match p {
-                Pane::Edit(e) if e.read(cx).is_dirty() => Some(e),
+                Pane::Edit(e) if !e.read(cx).dirty_titles(only_doc(closing)).is_empty() => Some(e),
                 _ => None,
             })
             .collect()
@@ -3270,7 +3281,7 @@ impl Workspace {
         self.commit_rename();
         self.prompt = None;
         self.rename_marked = None;
-        let names = dirty.iter().map(|e| e.read(cx).title()).collect();
+        let names = dirty.iter().flat_map(|e| e.read(cx).dirty_titles(only_doc(&closing))).collect();
         self.drop_confirm();
         self.drop_large();
         self.confirm = Some(ConfirmState { closing, names, job: None });
@@ -3282,8 +3293,9 @@ impl Workspace {
     /// (the close resumes afterwards). A failed save cancels the close.
     fn continue_closing(&mut self, closing: Closing, window: &mut Window, cx: &mut Context<Self>) {
         for ed in self.dirty_in(&closing, cx) {
+            let only = only_doc(&closing);
             match ed.update(cx, |e, cx| {
-                let r = e.save();
+                let r = e.save_dirty_docs(only, cx);
                 cx.notify();
                 r
             }) {
@@ -3309,6 +3321,15 @@ impl Workspace {
             Closing::Pane(id) => self.close_pane(id, window, cx),
             Closing::Tab(id) => self.close_tab(id, window, cx),
             Closing::Group(ix) => self.delete_group(ix, window, cx),
+            Closing::FileTab(pane, doc) => {
+                let Some(ed) = self.find_editor(pane) else { return };
+                // The last file tab closes the pane, as before; otherwise only the tab goes.
+                if matches!(ed.update(cx, |e, cx| e.close_doc(doc, cx)), editor::TabClosed::LastOne) {
+                    self.close_pane(pane, window, cx);
+                } else {
+                    cx.notify();
+                }
+            }
             Closing::Quit => {
                 self.save_session(true, window, cx);
                 self.force_quit = true;
@@ -7174,7 +7195,12 @@ impl Render for Workspace {
                 .on_action(cx.listener(|this, _: &ClosePane, w, cx| {
                 if let Some(tab) = this.groups[this.cur].tabs.get(this.groups[this.cur].active_tab) {
                     let id = tab.active.id();
-                    this.request_close(Closing::Pane(id), w, cx);
+                    // An editor with several file tabs closes just the active one.
+                    let closing = match this.find_editor(id) {
+                        Some(ed) if ed.read(cx).doc_count() > 1 => Closing::FileTab(id, ed.read(cx).active_doc_id()),
+                        _ => Closing::Pane(id),
+                    };
+                    this.request_close(closing, w, cx);
                 }
             }))
                 .on_action(cx.listener(|this, _: &SplitRight, w, cx| {

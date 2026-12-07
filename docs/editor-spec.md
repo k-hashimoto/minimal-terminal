@@ -204,3 +204,12 @@ GUI は未確認: 警告バー/確認バーの見た目・配置とボタン、�
 - エディタ上部のツールバー帯 (高さ 28px、既存の空き領域) の左側に、開いているファイル名を常時表示する (Markdown では Preview/Edit ボタンの右)。切り替え (`replace_file`) に追従する。
 - 未保存 (`is_dirty`) のときは名前の左に `●` (theme.attention 色)。パス未設定は `Untitled`。
 - 長い名前は中央を `…` で省略して先頭と拡張子を残す (`middle_ellipsis`)。ホバーでフルパスのツールチップ。
+
+## ファイルタブ (#191)
+1 つのエディタペイン (`Entity<EditorPane>`) に複数のファイルを持てる。アプリ全体のタブ・ペイン分割の仕組みは変えない。段階: ①複数バッファ・切替・閉じる (実装済み) → ②mt-edit/ツリー連携 → ③D&D → ④セッション復元。
+- **持ち方**: ファイルごとの状態 (`Buffer`・path・top/left・`SearchModel`・`Syntax`・`DiskRecord`・banner・preview/split・preview キャッシュ) を `DocState` にまとめる。`EditorPane` の既存フィールドは常に*アクティブなファイル*のもので、`EditorPane::docs: Vec<Slot>` (`Slot { id, state: Option<DocState> }`、アクティブの `state` は `None`) に他のタブの `DocState` を持つ。タブ切替は `swap_doc` で両者を `mem::swap` するだけなので、描画・入力・検索・syntax には手を入れない。切替で捨てるもの: IME 変換中・ドラッグ・スクロールバーのつまみ・`widest` キャッシュ・プレビューの選択。
+- **ID**: タブは安定した `id: u64` (`next_doc_id`) を持つ。ワークスペースは `Closing::FileTab(pane, doc_id)` でタブを指す。インデックスは使わない (並べ替え・閉じるでずれる)。
+- **表示**: 2 つ以上のとき、ツールバー帯 (28px) のファイル名の代わりにタブ列 (`render_file_tabs`) を出す (1 つのときは従来のファイル名表示)。アクティブタブは濃い背景、未保存は `●` (theme.attention)、右に `×`。クリックで切替、`×` は `PaneEvent::CloseFileTab(id)` → `request_close(Closing::FileTab)`。帯の高さは変わらないのでテキスト領域の座標 (`banner_h`) は不変。
+- **閉じる**: `Cmd+W` は、タブが 2 つ以上あるエディタでは*アクティブなタブだけ*を閉じる (`Closing::FileTab`)。最後の 1 つなら従来どおりペインを閉じる (`close_doc` が `TabClosed::LastOne`)。未保存なら既存の確認ダイアログ (保存/保存せず閉じる/キャンセル。保存は `save_dirty_docs`)。ペイン/アプリ/グループ/アプリのタブを閉じるときのダイアログは、全タブの未保存ファイルを列挙して全部保存する (`dirty_titles`)。閉じたあとのアクティブは右隣 (最後なら左隣、`filetabs::active_after_close`)。
+- **外部変更**: `poll_external` は全タブを見る (非アクティブのタブは一時的に swap して `poll_active`)。バナーはタブごとに保持される。
+- **`EditorPane::is_dirty`** は全タブの OR、タイトル・ステータスバーの `●` はアクティブのみ (`active_dirty`)。

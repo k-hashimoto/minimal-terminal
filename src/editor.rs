@@ -208,7 +208,71 @@ struct Drag {
     base: Range<usize>,
 }
 
+/// Everything that belongs to one open file of an editor pane (a file tab). The pane's own fields of the same
+/// names hold the *active* file; switching tabs swaps them with the `DocState` of the other tab (`swap_doc`),
+/// so the editing, drawing and search code never has to know about tabs.
+struct DocState {
+    buf: Buffer,
+    path: Option<PathBuf>,
+    top: usize,
+    left: usize,
+    search: SearchModel,
+    syntax: Option<Syntax>,
+    rec: DiskRecord,
+    banner: Option<Banner>,
+    large_size: u64,
+    preview: bool,
+    split: bool,
+    preview_blocks: Option<(u64, std::rc::Rc<Vec<crate::markdown_preview::Block>>)>,
+    sync_key: Option<(usize, usize, u64, i32)>,
+    parsed_at: Option<std::time::Instant>,
+}
+
+impl DocState {
+    fn new(buf: Buffer, path: Option<PathBuf>) -> Self {
+        let rec = path.as_deref().map(DiskRecord::current).unwrap_or_else(DiskRecord::absent);
+        Self {
+            buf,
+            path,
+            top: 0,
+            left: 0,
+            search: SearchModel::default(),
+            syntax: None,
+            rec,
+            banner: None,
+            large_size: 0,
+            preview: false,
+            split: false,
+            preview_blocks: None,
+            sync_key: None,
+            parsed_at: None,
+        }
+    }
+}
+
+/// One file tab. The active tab's state lives in the pane's own fields (`state` is `None` then).
+struct Slot {
+    id: u64,
+    state: Option<DocState>,
+}
+
+fn next_doc_id() -> u64 {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Result of closing a file tab.
+pub enum TabClosed {
+    /// It was the only file: nothing was changed, the caller closes the pane.
+    LastOne,
+    /// The tab (of this file, if it had a path) is gone; the pane lives on.
+    Closed(Option<PathBuf>),
+}
+
 pub struct EditorPane {
+    /// File tabs, in display order; `active` indexes the one whose state is in the fields below.
+    docs: Vec<Slot>,
+    active: usize,
     buf: Buffer,
     path: Option<PathBuf>,
     focus_handle: FocusHandle,
@@ -269,6 +333,8 @@ impl EditorPane {
         let (cw, lh) = metrics(window.text_system());
         let rec = path.as_deref().map(DiskRecord::current).unwrap_or_else(DiskRecord::absent);
         Self {
+            docs: vec![Slot { id: next_doc_id(), state: None }],
+            active: 0,
             rec,
             banner: None,
             large_size: 0,
@@ -511,6 +577,142 @@ impl EditorPane {
         cx.notify();
     }
 
+    // --- file tabs -------------------------------------------------------------
+
+    /// Exchange the live per-file fields with `d`.
+    fn swap_doc(&mut self, d: &mut DocState) {
+        std::mem::swap(&mut self.buf, &mut d.buf);
+        std::mem::swap(&mut self.path, &mut d.path);
+        std::mem::swap(&mut self.top, &mut d.top);
+        std::mem::swap(&mut self.left, &mut d.left);
+        std::mem::swap(&mut self.search, &mut d.search);
+        std::mem::swap(&mut self.syntax, &mut d.syntax);
+        std::mem::swap(&mut self.rec, &mut d.rec);
+        std::mem::swap(&mut self.banner, &mut d.banner);
+        std::mem::swap(&mut self.large_size, &mut d.large_size);
+        std::mem::swap(&mut self.preview, &mut d.preview);
+        std::mem::swap(&mut self.split, &mut d.split);
+        std::mem::swap(&mut self.preview_blocks, &mut d.preview_blocks);
+        std::mem::swap(&mut self.sync_key, &mut d.sync_key);
+        std::mem::swap(&mut self.parsed_at, &mut d.parsed_at);
+        // View state that is not the file's own: cached per buffer revision, or a gesture in progress.
+        self.widest.set((u64::MAX, 0));
+        self.marked = None;
+        self.marked_sel = 0..0;
+        self.drag = None;
+        self.sb_drag = None;
+    }
+
+    pub fn doc_count(&self) -> usize {
+        self.docs.len()
+    }
+
+    /// Id of the active file tab (stable while the tab lives; used by the workspace to name a tab to close).
+    pub fn active_doc_id(&self) -> u64 {
+        self.docs[self.active].id
+    }
+
+    /// Make the tab at `ix` the active one.
+    fn activate_ix(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if ix == self.active || ix >= self.docs.len() {
+            return;
+        }
+        let Some(mut d) = self.docs[ix].state.take() else { return };
+        self.swap_doc(&mut d);
+        self.docs[self.active].state = Some(d);
+        self.active = ix;
+        self.reset_preview();
+        self.reveal_cursor();
+        self.changed(cx);
+    }
+
+    /// Make the tab with this id the active one.
+    pub fn activate_doc(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let Some(ix) = self.docs.iter().position(|s| s.id == id) {
+            self.activate_ix(ix, cx);
+        }
+    }
+
+    /// Index of the tab holding the file `key` (see `canon_key`).
+    fn doc_with(&self, key: &Path) -> Option<usize> {
+        (0..self.docs.len()).find(|&i| {
+            let path = if i == self.active { self.path.as_deref() } else { self.docs[i].state.as_ref().and_then(|d| d.path.as_deref()) };
+            path.is_some_and(|p| crate::ipc_proto::canon_key(p) == key)
+        })
+    }
+
+    /// Show `path` in a file tab: the tab that already holds it is activated, otherwise `buf` opens as a new tab
+    /// next to the active one. Returns whether a new tab was added.
+    #[allow(dead_code)] // wired to mt-edit / the file tree in the next step
+    pub fn open_tab(&mut self, buf: Buffer, path: PathBuf, cx: &mut Context<Self>) -> bool {
+        if let Some(ix) = self.doc_with(&crate::ipc_proto::canon_key(&path)) {
+            self.activate_ix(ix, cx);
+            return false;
+        }
+        let at = self.active + 1;
+        self.docs.insert(at, Slot { id: next_doc_id(), state: Some(DocState::new(buf, Some(path))) });
+        self.activate_ix(at, cx);
+        true
+    }
+
+    /// Close the file tab `id` (unsaved changes are the caller's business: it asked first).
+    pub fn close_doc(&mut self, id: u64, cx: &mut Context<Self>) -> TabClosed {
+        let Some(ix) = self.docs.iter().position(|s| s.id == id) else { return TabClosed::Closed(None) };
+        if self.docs.len() == 1 {
+            return TabClosed::LastOne;
+        }
+        let was_active = ix == self.active;
+        let slot = self.docs.remove(ix);
+        let new_active = crate::filetabs::active_after_close(self.active, ix, self.docs.len());
+        let path;
+        if was_active {
+            path = self.path.clone();
+            let mut d = self.docs[new_active].state.take().expect("inactive tab has its state");
+            self.swap_doc(&mut d); // the closed file's state ends up in `d` and is dropped
+            self.active = new_active;
+            self.reset_preview();
+            self.reveal_cursor();
+        } else {
+            path = slot.state.as_ref().and_then(|d| d.path.clone());
+            self.active = new_active;
+        }
+        self.changed(cx);
+        TabClosed::Closed(path)
+    }
+
+    /// Titles of the file tabs with unsaved changes (only tab `only` when given).
+    pub fn dirty_titles(&self, only: Option<u64>) -> Vec<String> {
+        let name = |p: &Option<PathBuf>| p.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Untitled".into());
+        (0..self.docs.len())
+            .filter(|&i| only.is_none_or(|o| o == self.docs[i].id))
+            .filter_map(|i| {
+                if i == self.active {
+                    self.buf.is_dirty().then(|| name(&self.path))
+                } else {
+                    self.docs[i].state.as_ref().filter(|d| d.buf.is_dirty()).map(|d| name(&d.path))
+                }
+            })
+            .collect()
+    }
+
+    /// Save the unsaved file tabs (only tab `only` when given), each activated in turn. `Ok(false)` = that
+    /// tab has no path yet and is now the active one (the caller asks for a save destination).
+    pub fn save_dirty_docs(&mut self, only: Option<u64>, cx: &mut Context<Self>) -> Result<bool, String> {
+        let ids: Vec<u64> = self.docs.iter().map(|s| s.id).filter(|id| only.is_none_or(|o| o == *id)).collect();
+        for id in ids {
+            let Some(ix) = self.docs.iter().position(|s| s.id == id) else { continue };
+            let dirty = if ix == self.active { self.buf.is_dirty() } else { self.docs[ix].state.as_ref().is_some_and(|d| d.buf.is_dirty()) };
+            if !dirty {
+                continue;
+            }
+            self.activate_ix(ix, cx);
+            if !self.save()? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     // --- file state ---------------------------------------------------------
 
     pub fn path(&self) -> Option<&Path> {
@@ -524,7 +726,13 @@ impl EditorPane {
         self.changed(cx);
     }
 
+    /// Any file tab has unsaved changes.
     pub fn is_dirty(&self) -> bool {
+        self.buf.is_dirty() || self.docs.iter().any(|s| s.state.as_ref().is_some_and(|d| d.buf.is_dirty()))
+    }
+
+    /// The active file has unsaved changes (the ● of the file name / its tab).
+    fn active_dirty(&self) -> bool {
         self.buf.is_dirty()
     }
 
@@ -539,7 +747,7 @@ impl EditorPane {
 
     /// Tab/pane title with the unsaved mark.
     pub fn display_title(&self) -> String {
-        if self.is_dirty() { format!("● {}", self.title()) } else { self.title() }
+        if self.active_dirty() { format!("● {}", self.title()) } else { self.title() }
     }
 
     /// Write to the path. `Ok(false)` = there is no path yet (caller asks for one).
@@ -632,12 +840,28 @@ impl EditorPane {
     /// Look at the file on disk (called about once a second and when the window is
     /// activated). A clean buffer follows the file; unsaved edits make a conflict bar.
     pub fn poll_external(&mut self, cx: &mut Context<Self>) {
+        self.poll_active(cx);
+        // The other file tabs are watched too: each one is swapped in for its check and back out.
+        for i in 0..self.docs.len() {
+            if i == self.active {
+                continue;
+            }
+            if let Some(mut d) = self.docs[i].state.take() {
+                self.swap_doc(&mut d);
+                self.poll_active(cx);
+                self.swap_doc(&mut d);
+                self.docs[i].state = Some(d);
+            }
+        }
+    }
+
+    fn poll_active(&mut self, cx: &mut Context<Self>) {
         if matches!(self.banner, Some(Banner::Changed | Banner::ConfirmReload | Banner::ConfirmOverwrite | Banner::TooLarge)) {
             return; // waiting for the user
         }
         let Some(path) = self.path.clone() else { return };
         let (change, now) = self.rec.check(&path);
-        match diskwatch::decide(change, self.is_dirty()) {
+        match diskwatch::decide(change, self.active_dirty()) {
             Action::Nothing => self.rec = now, // e.g. touched, same content
             Action::Reload => {
                 // A file that grew past the threshold is not read behind the user's back.
@@ -693,7 +917,7 @@ impl EditorPane {
 
     /// Bar button "再読み込み": with unsaved edits, ask before discarding them.
     fn banner_reload(&mut self, cx: &mut Context<Self>) {
-        if self.is_dirty() {
+        if self.active_dirty() {
             self.banner = Some(Banner::ConfirmReload);
             cx.notify();
         } else {
@@ -752,7 +976,7 @@ impl EditorPane {
             self.buf.eol.label(),
             self.syntax_note(),
             self.path.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "Untitled".into()),
-            if self.is_dirty() { " ●" } else { "" }
+            if self.active_dirty() { " ●" } else { "" }
         )
     }
 
@@ -1417,6 +1641,79 @@ impl EditorPane {
             cx.stop_propagation();
             f(this, cx);
         })
+    }
+
+    /// The file tab strip (shown in the toolbar row from two files on): click to switch, × to close.
+    fn render_file_tabs(&self, left: f32, cx: &mut Context<Self>) -> gpui_kit::Stateful<gpui_kit::Div> {
+        let cfg = config::get();
+        let (th, fg) = (&cfg.theme, hsla(cfg.theme.foreground));
+        let n = self.docs.len();
+        // About 6.6px per character; every tab gets an equal share of the strip, at most 24 characters.
+        let max_chars = (((f32::from(self.view.width) - left - 12.0) / n as f32 - 44.0) / 6.6).floor().clamp(6.0, 24.0) as usize;
+        let mut strip = div()
+            .id("editor-file-tabs")
+            .absolute()
+            .top_0()
+            .left(px(left))
+            .right(px(8.0))
+            .h(px(TOOLBAR_H))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(2.0))
+            .overflow_hidden()
+            .text_size(px(11.0))
+            .text_color(fg);
+        for (i, slot) in self.docs.iter().enumerate() {
+            let (path, dirty) = if i == self.active {
+                (&self.path, self.buf.is_dirty())
+            } else {
+                let d = slot.state.as_ref();
+                (d.map(|d| &d.path).unwrap_or(&None), d.is_some_and(|d| d.buf.is_dirty()))
+            };
+            let name = path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Untitled".into());
+            let (id, active) = (slot.id, i == self.active);
+            let full: SharedString = path.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "Untitled".into()).into();
+            let this = cx.entity();
+            let closer = cx.entity();
+            strip = strip.child(
+                div()
+                    .id(("file-tab", id as usize))
+                    .flex_none()
+                    .h(px(22.0))
+                    .px(px(8.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(5.0))
+                    .rounded(px(5.0))
+                    .whitespace_nowrap()
+                    .bg(hsla(crate::config::mix_rgb(th.background, th.foreground, if active { 0.2 } else { 0.06 })))
+                    .when(!active, |d| d.opacity(0.75))
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        cx.stop_propagation();
+                        this.update(cx, |p, cx| p.activate_doc(id, cx));
+                    })
+                    .tooltip(move |_, cx| cx.new(|_| PathTip(full.clone())).into())
+                    .when(dirty, |d| d.child(div().text_color(hsla(th.attention)).child("●")))
+                    .child(middle_ellipsis(&name, max_chars))
+                    .child(
+                        div()
+                            .id(("file-tab-close", id as usize))
+                            .px(px(2.0))
+                            .rounded(px(3.0))
+                            .opacity(0.6)
+                            .hover(|d| d.opacity(1.0))
+                            .child("×")
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                cx.stop_propagation();
+                                closer.update(cx, |_, cx| cx.emit(PaneEvent::CloseFileTab(id)));
+                            }),
+                    ),
+            );
+        }
+        strip
     }
 
     /// The bar at the top about a file that changed, vanished or would be overwritten.
@@ -2178,7 +2475,7 @@ impl Render for EditorPane {
         let max_chars = (((f32::from(self.view.width) - name_x - 12.0) / 6.6).floor().max(8.0)) as usize;
         let shown = middle_ellipsis(&self.title(), max_chars);
         let full: SharedString = self.path.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "Untitled".into()).into();
-        let dirty = self.is_dirty();
+        let dirty = self.active_dirty();
         let mut name_fg = fg;
         name_fg.a = 0.85;
         let name_el = div()
@@ -2198,7 +2495,9 @@ impl Render for EditorPane {
             .child(shown)
             .when(too_narrow, |d| d.child(div().opacity(0.6).child("· pane too narrow for split")))
             .tooltip(move |_, cx| cx.new(|_| PathTip(full.clone())).into());
-        let root = root.child(div().flex_none().w_full().h(px(TOOLBAR_H))).child(name_el).children(banner);
+        // With several file tabs, the tab strip takes the place of the file name.
+        let tabs = (self.docs.len() > 1).then(|| self.render_file_tabs(name_x, cx));
+        let root = root.child(div().flex_none().w_full().h(px(TOOLBAR_H))).when(tabs.is_none(), |r| r.child(name_el)).children(tabs).children(banner);
         if self.preview {
             let p = self.render_preview(false, cx);
             root.child(p).children(button).children(split_button)
