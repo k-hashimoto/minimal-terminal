@@ -374,12 +374,22 @@ pub struct FiletreeConfig {
 
 pub const FILETREE_MAX_ENTRIES_LIMIT: usize = 1_000_000;
 
+/// GitHub Issue management (`github:`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GithubConfig {
+    /// `github.repos`: repositories always offered to the Issue screens (invalid entries are dropped with a warning).
+    pub repos: Vec<crate::gh_issues::RepoId>,
+}
+
+pub const GITHUB_REPOS_MAX: usize = 50;
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub ui: UiConfig,
     pub session: SessionConfig,
     pub ai: AiConfig,
     pub filetree: FiletreeConfig,
+    pub github: GithubConfig,
     pub font: FontConfig,
     pub editor: EditorConfig,
     pub window: WindowConfig,
@@ -419,6 +429,7 @@ fn blank() -> Config {
         session: SessionConfig { restore: true, restore_window: true, resume_claude: true, save_interval_secs: 2 },
         ai: AiConfig { claude_skill_install: crate::claude_skill::InstallMode::Ask },
         filetree: FiletreeConfig { root: None, show_hidden: false, respect_gitignore: true, max_entries: 5000 },
+        github: GithubConfig::default(),
         font: FontConfig { family: String::new(), fallback: Vec::new(), size: 0.0, line_height: 0.0 },
         editor: EditorConfig {
             tab_width: 2,
@@ -778,7 +789,7 @@ pub(crate) fn parse_layered(
     };
 
     let mut cfg = base;
-    check_keys(&root, "", &["font", "window", "terminal", "theme", "theme_dirs", "ui", "editor", "startup", "session", "ai", "filetree", "keybindings"]);
+    check_keys(&root, "", &["font", "window", "terminal", "theme", "theme_dirs", "ui", "editor", "startup", "session", "ai", "filetree", "github", "keybindings"]);
     cfg.theme_dirs = read_theme_dirs(root.get("theme_dirs"), dir);
 
     // Layer 1: the theme file (when `theme:` is a string).
@@ -834,6 +845,9 @@ pub(crate) fn parse_layered(
     }
     if let Some(m) = section(&merged, "filetree") {
         read_filetree(&m, &mut cfg.filetree);
+    }
+    if let Some(m) = section(&merged, "github") {
+        read_github(&m, &mut cfg.github);
     }
     if let Some(m) = section(&merged, "window") {
         read_window(&m, &mut cfg.window);
@@ -1145,6 +1159,25 @@ fn read_ai(m: &Mapping, out: &mut AiConfig) {
     }
 }
 
+fn read_github(m: &Mapping, out: &mut GithubConfig) {
+    check_keys(m, "github.", &["repos"]);
+    if let Some(v) = field::<Vec<String>>(m, "github", "repos") {
+        let mut repos: Vec<crate::gh_issues::RepoId> = Vec::new();
+        for s in v {
+            match crate::gh_issues::RepoId::parse(&s) {
+                Some(r) if repos.iter().any(|o| o.key() == r.key()) => {} // a repeat is harmless
+                Some(r) if repos.len() >= GITHUB_REPOS_MAX => {
+                    warn(format!("`github.repos`: more than {GITHUB_REPOS_MAX} entries; `{r}` and the rest are ignored"));
+                    break;
+                }
+                Some(r) => repos.push(r),
+                None => warn(format!("invalid `github.repos` entry `{s}`: expected `owner/name`; ignored")),
+            }
+        }
+        out.repos = repos;
+    }
+}
+
 fn read_filetree(m: &Mapping, out: &mut FiletreeConfig) {
     check_keys(m, "filetree.", &["root", "show_hidden", "respect_gitignore", "max_entries"]);
     if let Some(v) = field::<String>(m, "filetree", "root") {
@@ -1411,7 +1444,7 @@ fn theme_file_layer(text: &str, label: &str, dir: Option<&std::path::Path>) -> R
     let mut section_colors = Mapping::new();
     for (k, v) in m {
         match k.as_str() {
-            Some("font" | "window" | "terminal" | "ui" | "editor" | "startup" | "session" | "ai" | "filetree" | "keybindings") => {
+            Some("font" | "window" | "terminal" | "ui" | "editor" | "startup" | "session" | "ai" | "filetree" | "github" | "keybindings") => {
                 out.insert(k, v);
             }
             Some("mode" | "foreground" | "background" | "ansi") => {

@@ -98,6 +98,7 @@ Every setting of config.yaml (and theme files): type, allowed values, built-in d
 | `filetree.show_hidden` | boolean | - | `false` | immediate | Show dotfiles. |
 | `filetree.respect_gitignore` | boolean | - | `true` | immediate | Hide what .gitignore / .ignore / global ignore files exclude. |
 | `filetree.max_entries` | integer | 1..1000000 | `5000` | immediate | Entries shown per directory; the rest becomes "...and N more" (1-1000000). |
+| `github.repos` | string[] | pattern ^\s*[A-Za-z0-9-]+/[A-Za-z0-9._-]+\s*$; max 50 items | `[]` | immediate | Repositories (`owner/name`) always offered to the GitHub Issue screens, in this order (at most 50; a malformed or repeated entry is ignored with a warning). The app also offers the GitHub `origin` of the directories it has open (terminal panes, bot workdirs). Issues are read and changed through the `gh` CLI, which must be installed and logged in (`gh auth login`); no token is stored. |
 | `window.columns` | integer | 1..1000 | `129` | restart | Initial window width in terminal columns (1-1000). Not used when the previous window state is restored. |
 | `window.rows` | integer | 1..1000 | `31` | restart | Initial window height in terminal rows (1-1000). Not used when the previous window state is restored. |
 | `window.opacity` | number | 0..1 | `1.0` | immediate | Alpha of the background, 0.0 (clear) - 1.0 (opaque); text stays opaque. Below 1.0 the window itself becomes see-through; changes apply immediately, including crossing 1.0. |

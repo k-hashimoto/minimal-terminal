@@ -22,6 +22,8 @@ mod docs;
 mod editor;
 mod filetabs;
 mod filetree;
+mod gh_issues;
+mod gh_repos;
 mod gitstatus;
 mod ipc;
 mod keymap;

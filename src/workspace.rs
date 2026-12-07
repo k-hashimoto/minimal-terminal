@@ -995,6 +995,9 @@ pub struct Workspace {
     side_owner: Option<SideOwner>,
     /// Fold state of the Bot button (saved with the session).
     bot_side: Option<session::SideState>,
+    /// GitHub repositories of the Issue screens and the selected one (saved with the session).
+    #[allow(dead_code)] // read by the Issue screens (#206)
+    gh_repos: crate::gh_repos::RepoSelection,
     /// The sidebar's FILE TREE section is unfolded (memory only, like `bots_open`).
     tree_open: bool,
     /// Teams defined in `teams/*.yaml` (re-read with the bots); folded teams are in `teams_folded` (memory only, like `bots_open`).
@@ -1112,6 +1115,7 @@ impl Workspace {
             bots_open: true,
             side_owner: None,
             bot_side: None,
+            gh_repos: crate::gh_repos::RepoSelection::default(),
             tree_open: true,
             teams: Vec::new(),
             teams_folded: Default::default(),
@@ -1619,6 +1623,7 @@ impl Workspace {
             window: config::get().session.restore_window.then(|| Self::window_state(window)),
             filetree_expanded: self.tree.expanded_paths(),
             bot_side: if self.side_owner == Some(SideOwner::Bots) { Some(live_side) } else { self.bot_side.clone() },
+            github_repo: self.gh_repos.selected_string(),
             groups,
         }
     }
@@ -1762,6 +1767,7 @@ impl Workspace {
         self.sidebar_width = s.sidebar_width;
         self.tree.set_expanded(s.filetree_expanded.clone());
         self.bot_side = s.bot_side.clone();
+        self.gh_repos = crate::gh_repos::RepoSelection::restored(s.github_repo.as_deref());
         self.tree_rows = None;
         if !missing.is_empty() {
             for m in &missing {

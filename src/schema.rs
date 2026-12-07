@@ -70,6 +70,9 @@ pub struct ConfigFile {
     /// Sidebar file tree.
     #[schemars(extend("x-apply" = "immediate"))]
     pub filetree: Option<FiletreeSection>,
+    /// GitHub Issue management (the repositories offered to the Issue screens).
+    #[schemars(extend("x-apply" = "immediate"))]
+    pub github: Option<GithubSection>,
     /// Window size, transparency and background image.
     pub window: Option<WindowSection>,
     /// Shell and environment of new terminal panes.
@@ -428,6 +431,18 @@ pub struct FiletreeSection {
     /// Entries shown per directory; the rest becomes "...and N more" (1-1000000).
     #[schemars(extend("minimum" = 1, "maximum" = 1000000))]
     pub max_entries: Option<u32>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+pub struct GithubSection {
+    /// Repositories (`owner/name`) always offered to the GitHub Issue screens, in this order (at most 50;
+    /// a malformed or repeated entry is ignored with a warning). The app also offers the GitHub `origin`
+    /// of the directories it has open (terminal panes, bot workdirs). Issues are read and changed through
+    /// the `gh` CLI, which must be installed and logged in (`gh auth login`); no token is stored.
+    #[schemars(extend("maxItems" = 50, "pattern" = "^\\s*[A-Za-z0-9-]+/[A-Za-z0-9._-]+\\s*$"))]
+    pub repos: Option<Vec<String>>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1243,6 +1258,7 @@ editor:
 session: {{ restore: false, restore_window: false, save_interval_secs: 10 }}
 ai: {{ claude_skill: {{ install: always }} }}
 filetree: {{ root: "~", show_hidden: true, respect_gitignore: false, max_entries: 10 }}
+github: {{ repos: [octo/hello, Acme/tools.rs] }}
 window:
   columns: 100
   rows: 40

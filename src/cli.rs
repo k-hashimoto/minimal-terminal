@@ -386,7 +386,7 @@ fn key_path_in(msg: &str) -> Option<String> {
     let tok = &msg[start..end];
     let ok = !tok.is_empty() && tok.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '[' | ']' | '-'));
     let top = tok.split(['.', '[']).next().unwrap_or("");
-    let known = ["font", "window", "terminal", "theme", "theme_dirs", "ui", "editor", "startup", "session", "ai", "filetree", "keybindings"];
+    let known = ["font", "window", "terminal", "theme", "theme_dirs", "ui", "editor", "startup", "session", "ai", "filetree", "github", "keybindings"];
     (ok && known.contains(&top)).then(|| tok.to_string())
 }
 
@@ -650,6 +650,7 @@ pub fn effective_json(cfg: &Config, raw_startup: Option<&Value>) -> Value {
             "respect_gitignore": cfg.filetree.respect_gitignore,
             "max_entries": cfg.filetree.max_entries,
         },
+        "github": { "repos": cfg.github.repos.iter().map(|r| r.to_string()).collect::<Vec<_>>() },
         "window": {
             "columns": cfg.window.columns,
             "rows": cfg.window.rows,
