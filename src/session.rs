@@ -46,6 +46,9 @@ pub struct Session {
     /// Sidebar fold state of the title bar's Bot button (all bot groups share it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot_side: Option<SideState>,
+    /// Repository (`owner/name`) selected on the GitHub Issue screens (absent = the first candidate).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github_repo: Option<String>,
     pub groups: Vec<Group>,
 }
 
@@ -466,6 +469,8 @@ impl Session {
         }
         self.filetree_expanded.retain(|p| p.is_absolute());
         self.filetree_expanded.truncate(crate::filetree::MAX_PERSISTED_EXPANDED);
+        // Only a well-formed `owner/name` is kept; anything else means "first candidate".
+        self.github_repo = self.github_repo.take().and_then(|s| crate::gh_issues::RepoId::parse(&s)).map(|r| r.to_string());
         Ok(())
     }
 }
@@ -636,6 +641,7 @@ mod tests {
             window: Some(WindowState { width: 1000.0, height: 700.0, x: Some(120.0), y: Some(80.0), mode: WindowMode::Maximized }),
             filetree_expanded: vec!["/tmp".into(), "/tmp/a".into()],
             bot_side: Some(SideState { bots_open: false, ..Default::default() }),
+            github_repo: Some("octo/hello".into()),
             groups: vec![
                 Group {
                     name: "Dev".into(),

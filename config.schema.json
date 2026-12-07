@@ -274,6 +274,18 @@
       ],
       "x-apply": "immediate"
     },
+    "github": {
+      "description": "GitHub Issue management (the repositories offered to the Issue screens).",
+      "anyOf": [
+        {
+          "$ref": "#/definitions/GithubSection"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "x-apply": "immediate"
+    },
     "window": {
       "description": "Window size, transparency and background image.",
       "anyOf": [
@@ -2471,6 +2483,25 @@
           "minimum": 1,
           "maximum": 1000000,
           "default": 5000
+        }
+      },
+      "additionalProperties": false
+    },
+    "GithubSection": {
+      "type": "object",
+      "properties": {
+        "repos": {
+          "description": "Repositories (`owner/name`) always offered to the GitHub Issue screens, in this order (at most 50;\na malformed or repeated entry is ignored with a warning). The app also offers the GitHub `origin`\nof the directories it has open (terminal panes, bot workdirs). Issues are read and changed through\nthe `gh` CLI, which must be installed and logged in (`gh auth login`); no token is stored.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 50,
+          "pattern": "^\\s*[A-Za-z0-9-]+/[A-Za-z0-9._-]+\\s*$",
+          "default": []
         }
       },
       "additionalProperties": false

@@ -86,6 +86,10 @@ filetree:
   respect_gitignore: true # hide what .gitignore / .ignore / global ignore files exclude
   max_entries: 5000       # entries shown per directory (the rest becomes "...and N more")
 
+# --- github --- (GitHub Issue management through the `gh` CLI; applied immediately on reload)
+github:
+  repos: []               # repositories (owner/name) always offered to the Issue screens, at most 50. The GitHub `origin` of the directories open in the app is offered as well. `gh` must be installed and logged in (`gh auth login`)
+
 # --- window ---
 window:
   columns: 129            # restart required
