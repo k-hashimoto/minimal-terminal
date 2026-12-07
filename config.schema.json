@@ -135,6 +135,28 @@
                       "type": "null"
                     }
                   ]
+                },
+                "surface_tint": {
+                  "description": "Colour the sidebar, top bar, hover / selected rows, borders and panels are blended toward (unset => white on dark themes, black on light ones). A saturated tint keeps those surfaces coloured instead of grey.",
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^#[0-9a-fA-F]{6}$",
+                  "examples": [
+                    "#1e1e1e"
+                  ]
+                },
+                "accent": {
+                  "description": "Colour of the bar beside a selected row / tab and of the keyboard focus ring (unset => the built-in blue `#3b8eea`).",
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^#[0-9a-fA-F]{6}$",
+                  "examples": [
+                    "#1e1e1e"
+                  ]
                 }
               },
               "additionalProperties": false

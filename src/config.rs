@@ -112,6 +112,11 @@ pub struct ThemeConfig {
     pub usage: u32,
     /// Bar a minimized pane folds into (`theme.minimized`).
     pub minimized: MinimizedColors,
+    /// Colour the sidebar / top bar / hover / border surfaces are blended toward (`theme.surface_tint`); `None` = white
+    /// (dark themes) or black (light themes).
+    pub surface_tint: Option<u32>,
+    /// Colour of the selected-row bar and the keyboard focus ring (`theme.accent`); `None` = the built-in blue.
+    pub accent: Option<u32>,
 }
 
 /// Colors of a minimized pane's bar (`theme.minimized`).
@@ -449,6 +454,8 @@ fn blank() -> Config {
             attention_done: derive_attention_done_color(0, 0),
             usage: derive_usage_color(0, 0),
             minimized: derive_minimized_colors(0, 0),
+            surface_tint: None,
+            accent: None,
         },
         theme_source: None,
         theme_dirs: Vec::new(),
@@ -1466,7 +1473,7 @@ fn load_theme_layer(spec: &str, dir: Option<&std::path::Path>, theme_dirs: &[Pat
 }
 
 fn read_theme(m: &Mapping, sec: &str, out: &mut ThemeConfig) {
-    check_keys(m, &format!("{sec}."), &["mode", "foreground", "background", "ansi", "editor", "filetree", "attention", "attention_done", "usage", "minimized"]);
+    check_keys(m, &format!("{sec}."), &["mode", "foreground", "background", "ansi", "editor", "filetree", "attention", "attention_done", "usage", "minimized", "surface_tint", "accent"]);
     if let Some(s) = field::<String>(m, sec, "mode") {
         match s.as_str() {
             "dark" => out.mode = ThemeModeSetting::Dark,
@@ -1506,6 +1513,12 @@ fn read_theme(m: &Mapping, sec: &str, out: &mut ThemeConfig) {
             out.usage = derive_usage_color(out.foreground, out.background)
         }
         None => {}
+    }
+    if let Some(c) = color_field(m, sec, "surface_tint") {
+        out.surface_tint = Some(c);
+    }
+    if let Some(c) = color_field(m, sec, "accent") {
+        out.accent = Some(c);
     }
     match m.get("ansi") {
         None | Some(Value::Null) => {}
@@ -2336,6 +2349,23 @@ mod tests {
                 (7.0, 1.0, 8.0, 38.0)
             };
             assert_eq!(got, want, "{name}");
+        }
+    }
+
+    /// `cyberpunk` tints the sidebar surfaces (`surface_tint`) and has its own accent; no other built-in theme does,
+    /// so their surfaces keep blending toward white / black and the accent stays the built-in blue.
+    #[test]
+    fn only_cyberpunk_tints_surfaces_and_sets_an_accent() {
+        let (t, w) = capture_warnings(|| parse("theme:\n  surface_tint: \"#112233\"\n  accent: nope\n", "t").theme);
+        assert_eq!((t.surface_tint, t.accent), (Some(0x112233), None), "a bad colour is ignored");
+        assert!(w.iter().any(|m| m.contains("accent")), "{w:?}");
+        for name in crate::themes::embedded_names() {
+            let t = parse(&format!("theme: {name}\n"), "t").theme;
+            if name == "cyberpunk" {
+                assert_eq!((t.surface_tint, t.accent), (Some(0x6c4bff), Some(0x00f0ff)));
+            } else {
+                assert_eq!((t.surface_tint, t.accent), (None, None), "{name}");
+            }
         }
     }
 
