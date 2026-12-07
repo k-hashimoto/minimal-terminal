@@ -13,9 +13,35 @@ pub fn active_after_close(active: usize, closed: usize, len_after: usize) -> usi
     }
 }
 
+/// Index of the active tab after the tab at `from` was moved to position `to` (the tab it was dropped on:
+/// `Vec::remove(from)` then `insert(to)`).
+pub fn active_after_move(active: usize, from: usize, to: usize) -> usize {
+    if active == from {
+        to
+    } else if from < active && to >= active {
+        active - 1
+    } else if from > active && to <= active {
+        active + 1
+    } else {
+        active
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_active_tab_follows_a_move() {
+        // [a b c d]: apply the move to a list of names and look at where the active one went
+        for (active, from, to) in (0..4).flat_map(|a| (0..4).flat_map(move |f| (0..4).map(move |t| (a, f, t)))) {
+            let mut v = vec!['a', 'b', 'c', 'd'];
+            let name = v[active];
+            let x = v.remove(from);
+            v.insert(to, x);
+            assert_eq!(v[active_after_move(active, from, to)], name, "active {active}, {from} -> {to}");
+        }
+    }
 
     #[test]
     fn closing_keeps_the_active_tab_or_picks_a_neighbour() {
