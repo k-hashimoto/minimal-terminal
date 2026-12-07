@@ -239,6 +239,14 @@ pub struct EditorView {
     pub left: usize,
 }
 
+/// One file tab of an editor pane.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EditorTab {
+    pub path: PathBuf,
+    #[serde(default)]
+    pub view: EditorView,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Node {
@@ -251,9 +259,13 @@ pub enum Node {
         claude_session: Option<String>,
     },
     Editor {
+        /// The active file (the one shown); kept as before so older readers and checks still work.
         path: PathBuf,
         #[serde(default)]
         view: EditorView,
+        /// All file tabs in order, the active one included (absent = a single file, as in older session files).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tabs: Vec<EditorTab>,
     },
     Split {
         dir: Dir,
@@ -268,9 +280,47 @@ impl Node {
     /// and becomes a plain terminal in its place.
     pub fn editor(path: Option<&Path>, view: EditorView) -> Node {
         match path {
-            Some(p) => Node::Editor { path: p.to_path_buf(), view },
+            Some(p) => Node::Editor { path: p.to_path_buf(), view, tabs: Vec::new() },
             None => Node::Terminal { cwd: None, claude_session: None },
         }
+    }
+
+    /// An editor pane with file tabs: `files` are the tabs that have a path, in order (untitled ones are not
+    /// restorable and are left out); `active` indexes `files` (out of range = the first). One file is stored
+    /// like a plain editor, none becomes a terminal.
+    pub fn editor_tabs(files: Vec<EditorTab>, active: usize) -> Node {
+        let a = if active < files.len() { active } else { 0 };
+        let Some(cur) = files.get(a).cloned() else { return Node::Terminal { cwd: None, claude_session: None } };
+        Node::Editor { path: cur.path, view: cur.view, tabs: if files.len() > 1 { files } else { Vec::new() } }
+    }
+
+    /// Drop the file tabs of an editor node for which `gone(path)` holds (a missing / too-large file). If the active
+    /// file goes, the first remaining tab becomes the active one. Returns the dropped paths, and whether any
+    /// file is left. A node without `tabs` is the single file `path`.
+    fn prune_files(path: &mut PathBuf, view: &mut EditorView, tabs: &mut Vec<EditorTab>, gone: &dyn Fn(&Path) -> bool) -> (Vec<PathBuf>, bool) {
+        if tabs.is_empty() {
+            return if gone(path) { (vec![std::mem::take(path)], false) } else { (Vec::new(), true) };
+        }
+        let active = tabs.iter().position(|t| t.path == *path).unwrap_or(0);
+        let mut dropped = Vec::new();
+        let mut kept = Vec::new();
+        let mut new_active = None;
+        for (i, t) in std::mem::take(tabs).into_iter().enumerate() {
+            if gone(&t.path) {
+                dropped.push(t.path);
+            } else {
+                if i == active {
+                    new_active = Some(kept.len());
+                }
+                kept.push(t);
+            }
+        }
+        let Some(first) = kept.first().cloned() else { return (dropped, false) };
+        let cur = kept.get(new_active.unwrap_or(0)).cloned().unwrap_or(first);
+        *path = cur.path;
+        *view = cur.view;
+        *tabs = if kept.len() > 1 { kept } else { Vec::new() };
+        (dropped, true)
     }
 
     pub fn leaves(&self) -> Vec<&Node> {
@@ -306,10 +356,11 @@ impl Node {
                     *claude_session = None;
                 }
             }
-            Node::Editor { path, .. } => {
-                if !is_file(path) {
-                    let dir = path.parent().filter(|d| is_dir(d)).map(Path::to_path_buf);
-                    missing.push(std::mem::take(path));
+            Node::Editor { path, view, tabs } => {
+                let dir = path.parent().filter(|d| is_dir(d)).map(Path::to_path_buf);
+                let (dropped, any) = Node::prune_files(path, view, tabs, &|p| !is_file(p));
+                missing.extend(dropped);
+                if !any {
                     *self = Node::Terminal { cwd: dir, claude_session: None };
                 }
             }
@@ -328,10 +379,11 @@ impl Node {
         let mut skipped = Vec::new();
         match self {
             Node::Terminal { .. } => {}
-            Node::Editor { path, .. } => {
-                if too_large(path) {
-                    let dir = path.parent().filter(|d| is_dir(d)).map(Path::to_path_buf);
-                    skipped.push(std::mem::take(path));
+            Node::Editor { path, view, tabs } => {
+                let dir = path.parent().filter(|d| is_dir(d)).map(Path::to_path_buf);
+                let (dropped, any) = Node::prune_files(path, view, tabs, too_large);
+                skipped.extend(dropped);
+                if !any {
                     *self = Node::Terminal { cwd: dir, claude_session: None };
                 }
             }
@@ -601,6 +653,7 @@ mod tests {
                                     Node::Editor {
                                         path: "/tmp/a.rs".into(),
                                         view: EditorView { line: 10, col: 3, top: 4, left: 0 },
+                                        tabs: Vec::new(),
                                     },
                                     Node::Split {
                                         dir: Dir::Down,
@@ -680,6 +733,56 @@ mod tests {
         let mut e = Node::editor(Some(Path::new("/gone/big.log")), EditorView::default());
         assert_eq!(e.replace_large(&|_| true, &|_| false).len(), 1);
         assert_eq!(e, Node::Terminal { cwd: None, claude_session: None });
+    }
+
+    fn tab(p: &str, line: usize) -> EditorTab {
+        EditorTab { path: p.into(), view: EditorView { line, ..Default::default() } }
+    }
+
+    #[test]
+    fn editor_file_tabs_round_trip_and_old_files_still_read() {
+        let n = Node::editor_tabs(vec![tab("/a", 1), tab("/b", 2), tab("/c", 3)], 1);
+        let Node::Editor { path, view, tabs } = &n else { panic!("{n:?}") };
+        assert_eq!((path.as_path(), view.line, tabs.len()), (Path::new("/b"), 2, 3), "path/view mirror the active tab");
+        let json = serde_json::to_string(&n).unwrap();
+        assert_eq!(serde_json::from_str::<Node>(&json).unwrap(), n);
+        // one file: stored exactly like a plain editor (no `tabs` key); none: a terminal
+        let one = serde_json::to_string(&Node::editor_tabs(vec![tab("/a", 1)], 0)).unwrap();
+        assert!(!one.contains("tabs"), "{one}");
+        assert!(matches!(Node::editor_tabs(vec![], 0), Node::Terminal { .. }));
+        // a session file written before file tabs
+        let old: Node = serde_json::from_str(r#"{"kind":"editor","path":"/x","view":{"line":4,"col":0,"top":0,"left":0}}"#).unwrap();
+        assert_eq!(old, Node::Editor { path: "/x".into(), view: EditorView { line: 4, ..Default::default() }, tabs: vec![] });
+        // out of range active = the first
+        let Node::Editor { path, .. } = Node::editor_tabs(vec![tab("/a", 1), tab("/b", 2)], 9) else { panic!() };
+        assert_eq!(path, Path::new("/a"));
+    }
+
+    #[test]
+    fn missing_files_drop_out_of_the_tabs_and_the_active_one_moves() {
+        let is_file = |p: &Path| p != Path::new("/gone");
+        let is_dir = |_: &Path| true;
+        // the active tab's file is gone: the first remaining tab takes over
+        let mut n = Node::editor_tabs(vec![tab("/a", 1), tab("/gone", 2), tab("/c", 3)], 1);
+        assert_eq!(n.replace_missing(&is_file, &is_dir), vec![PathBuf::from("/gone")]);
+        let Node::Editor { path, view, tabs } = &n else { panic!("{n:?}") };
+        assert_eq!((path.as_path(), view.line, tabs.len()), (Path::new("/a"), 1, 2));
+        // an inactive tab goes: the active one stays
+        let mut n = Node::editor_tabs(vec![tab("/a", 1), tab("/gone", 2), tab("/c", 3)], 2);
+        n.replace_missing(&is_file, &is_dir);
+        let Node::Editor { path, view, .. } = &n else { panic!("{n:?}") };
+        assert_eq!((path.as_path(), view.line), (Path::new("/c"), 3));
+        // down to one file: stored plainly; none left: a terminal in the directory
+        let mut n = Node::editor_tabs(vec![tab("/a", 1), tab("/gone", 2)], 0);
+        n.replace_missing(&is_file, &is_dir);
+        assert!(matches!(&n, Node::Editor { tabs, .. } if tabs.is_empty()));
+        let mut n = Node::editor_tabs(vec![tab("/gone", 1)], 0);
+        n.replace_missing(&is_file, &is_dir);
+        assert!(matches!(n, Node::Terminal { .. }));
+        // too-large files drop the same way
+        let mut n = Node::editor_tabs(vec![tab("/big", 1), tab("/b", 2)], 0);
+        assert_eq!(n.replace_large(&|p| p == Path::new("/big"), &is_dir), vec![PathBuf::from("/big")]);
+        assert!(matches!(&n, Node::Editor { path, .. } if path == Path::new("/b")));
     }
 
     #[test]
