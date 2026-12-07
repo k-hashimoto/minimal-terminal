@@ -547,6 +547,10 @@ pub struct ThemeColors {
     pub surface_tint: Option<Color>,
     /// Colour of the bar beside a selected row / tab and of the keyboard focus ring (unset => the built-in blue `#3b8eea`).
     pub accent: Option<Color>,
+    /// Text colour of the selected row in the sidebar (groups, bots, file tree header; not the terminal or editor text). Unset => `foreground`.
+    pub sidebar_text: Option<Color>,
+    /// Text colour of unselected sidebar rows, counts and meta lines (not the terminal or editor text). Unset => `foreground` mixed toward `background`.
+    pub sidebar_text_dim: Option<Color>,
 }
 
 /// `theme.minimized`: colors of the bar a minimized pane is folded into. Unset values are derived from the
