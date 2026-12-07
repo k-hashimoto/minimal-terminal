@@ -117,6 +117,11 @@ pub struct ThemeConfig {
     pub surface_tint: Option<u32>,
     /// Colour of the selected-row bar and the keyboard focus ring (`theme.accent`); `None` = the built-in blue.
     pub accent: Option<u32>,
+    /// Sidebar text colour of the selected row (`theme.sidebar_text`); `None` = `foreground`.
+    pub sidebar_text: Option<u32>,
+    /// Sidebar text colour of unselected rows, counts and meta lines (`theme.sidebar_text_dim`); `None` = `foreground`
+    /// mixed toward `background` by `TEXT_DIM`.
+    pub sidebar_text_dim: Option<u32>,
 }
 
 /// Colors of a minimized pane's bar (`theme.minimized`).
@@ -456,6 +461,8 @@ fn blank() -> Config {
             minimized: derive_minimized_colors(0, 0),
             surface_tint: None,
             accent: None,
+            sidebar_text: None,
+            sidebar_text_dim: None,
         },
         theme_source: None,
         theme_dirs: Vec::new(),
@@ -1473,7 +1480,7 @@ fn load_theme_layer(spec: &str, dir: Option<&std::path::Path>, theme_dirs: &[Pat
 }
 
 fn read_theme(m: &Mapping, sec: &str, out: &mut ThemeConfig) {
-    check_keys(m, &format!("{sec}."), &["mode", "foreground", "background", "ansi", "editor", "filetree", "attention", "attention_done", "usage", "minimized", "surface_tint", "accent"]);
+    check_keys(m, &format!("{sec}."), &["mode", "foreground", "background", "ansi", "editor", "filetree", "attention", "attention_done", "usage", "minimized", "surface_tint", "accent", "sidebar_text", "sidebar_text_dim"]);
     if let Some(s) = field::<String>(m, sec, "mode") {
         match s.as_str() {
             "dark" => out.mode = ThemeModeSetting::Dark,
@@ -1519,6 +1526,12 @@ fn read_theme(m: &Mapping, sec: &str, out: &mut ThemeConfig) {
     }
     if let Some(c) = color_field(m, sec, "accent") {
         out.accent = Some(c);
+    }
+    if let Some(c) = color_field(m, sec, "sidebar_text") {
+        out.sidebar_text = Some(c);
+    }
+    if let Some(c) = color_field(m, sec, "sidebar_text_dim") {
+        out.sidebar_text_dim = Some(c);
     }
     match m.get("ansi") {
         None | Some(Value::Null) => {}
@@ -2365,6 +2378,45 @@ mod tests {
                 assert_eq!((t.surface_tint, t.accent), (Some(0x6c4bff), Some(0x00f0ff)));
             } else {
                 assert_eq!((t.surface_tint, t.accent), (None, None), "{name}");
+            }
+        }
+    }
+
+    /// `sidebar_text` / `sidebar_text_dim` are optional: only `cyberpunk` sets them, so every other built-in theme keeps
+    /// the computed sidebar text. The cyberpunk pair stays AA (4.5:1) on the surfaces the sidebar is drawn on.
+    #[test]
+    fn only_cyberpunk_sets_sidebar_text_colours() {
+        let (t, w) = capture_warnings(|| parse("theme:\n  sidebar_text: \"#e0ffff\"\n  sidebar_text_dim: nope\n", "t").theme);
+        assert_eq!((t.sidebar_text, t.sidebar_text_dim), (Some(0xe0ffff), None), "a bad colour is ignored");
+        assert!(w.iter().any(|m| m.contains("sidebar_text_dim")), "{w:?}");
+        let lin = |c: u32| {
+            let f = |sh: u32| {
+                let x = ((c >> sh) & 0xff) as f32 / 255.0;
+                if x <= 0.03928 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * f(16) + 0.7152 * f(8) + 0.0722 * f(0)
+        };
+        let contrast = |a: u32, b: u32| (lin(a).max(lin(b)) + 0.05) / (lin(a).min(lin(b)) + 0.05);
+        let mix = |a: u32, b: u32, t: f32| {
+            let ch = |sh: u32| {
+                let (x, y) = (((a >> sh) & 0xff) as f32, ((b >> sh) & 0xff) as f32);
+                (x + (y - x) * t).round() as u32
+            };
+            (ch(16) << 16) | (ch(8) << 8) | ch(0)
+        };
+        for name in crate::themes::embedded_names() {
+            let t = parse(&format!("theme: {name}\n"), "t").theme;
+            if name == "cyberpunk" {
+                assert_eq!((t.sidebar_text, t.sidebar_text_dim), (Some(0xe0ffff), Some(0x5ee6f2)));
+                let towards = t.surface_tint.unwrap();
+                for s in [0.0, 0.07, 0.12, 0.20, 0.30] {
+                    let bg = mix(t.background, towards, s);
+                    for c in [t.sidebar_text.unwrap(), t.sidebar_text_dim.unwrap()] {
+                        assert!(contrast(c, bg) >= 4.5, "{c:06x} on {bg:06x}: {}", contrast(c, bg));
+                    }
+                }
+            } else {
+                assert_eq!((t.sidebar_text, t.sidebar_text_dim), (None, None), "{name}");
             }
         }
     }

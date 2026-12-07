@@ -233,6 +233,10 @@ theme:
   # indigo instead of turning grey; the bar beside a selected row and the focus ring are neon cyan.
   surface_tint: "#6c4bff"
   accent: "#00f0ff"
+  # Sidebar text only (the terminal and editor keep `foreground`): a near-white cyan core for the selected row, a bright
+  # cyan for the rest instead of the foreground mixed toward the dark background, which reads as grey-blue.
+  sidebar_text: "#e0ffff"
+  sidebar_text_dim: "#5ee6f2"
   attention: "#fce300"
   attention_done: "#01cdfe"
   usage: "#b967ff"

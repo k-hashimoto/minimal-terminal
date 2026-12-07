@@ -60,6 +60,15 @@ fn surface_towards(th: &config::ThemeConfig) -> u32 {
     th.surface_tint.unwrap_or(if luminance(th.background) < 0.5 { 0xffffff } else { 0x000000 })
 }
 
+/// Sidebar text colours `(selected, dim)`: `theme.sidebar_text` / `theme.sidebar_text_dim`, else the foreground and the
+/// foreground mixed toward the background.
+fn sidebar_text(th: &config::ThemeConfig) -> (u32, u32) {
+    (
+        th.sidebar_text.unwrap_or(th.foreground),
+        th.sidebar_text_dim.unwrap_or_else(|| mix(th.foreground, th.background, ui_tokens::TEXT_DIM)),
+    )
+}
+
 /// Colour of the selected-row bar and the focus ring: `theme.accent`, else the built-in blue.
 fn accent_color() -> u32 {
     config::get().theme.accent.unwrap_or(ui_tokens::ACCENT)
@@ -5679,8 +5688,8 @@ impl Workspace {
         let th = &config::get().theme;
         let dark = luminance(th.background) < 0.5;
         let towards = surface_towards(th);
-        let fg = hsla(th.foreground);
-        let fg_dim = hsla(mix(th.foreground, th.background, ui_tokens::TEXT_DIM));
+        let (sel_text, dim_text) = sidebar_text(th);
+        let (fg, fg_dim) = (hsla(sel_text), hsla(dim_text));
         let btn_bg = if ui_tokens::TOPBAR_BTN_SURFACE > 0.0 {
             hsla(mix(th.background, towards, ui_tokens::TOPBAR_BTN_SURFACE))
         } else {
@@ -5757,7 +5766,7 @@ impl Workspace {
         let groups_mode = tree_rows.is_none() && !tabs_on;
         let files_el = tree_rows.map(|rows| self.render_filetree(rows, cx));
         // The unselected label sits on the lifted track (SURFACE_3), so it needs more weight than TEXT_DIM.
-        let seg_off = hsla(mix(th.foreground, th.background, ui_tokens::TEXT_DIM / 2.0));
+        let seg_off = hsla(mix(sel_text, th.background, ui_tokens::TEXT_DIM / 2.0));
         let seg_btn = |label: &'static str, mode: session::SidebarMode| {
             let this = this.clone();
             let on = self.side_mode() == mode;
@@ -6603,7 +6612,7 @@ impl Workspace {
         let label = shorten_root(&label, max);
 
         let has_active_file = self.active_editor_path(cx).is_some();
-        let fg_dim_t = hsla(mix(th.foreground, th.background, ui_tokens::TEXT_DIM));
+        let fg_dim_t = hsla(sidebar_text(th).1);
         let btn = |id: &'static str, glyph: &'static str, tip: &'static str, f: fn(&mut Workspace, &mut Window, &mut Context<Workspace>)| {
             let this = this.clone();
             div()
@@ -6669,7 +6678,7 @@ impl Workspace {
             .justify_between()
             .text_size(px(11.))
             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-            .text_color(hsla(mix(th.foreground, th.background, ui_tokens::TEXT_DIM)))
+            .text_color(hsla(sidebar_text(th).1))
             .rounded(px(ui_tokens::radius_md()))
             .hover(|h| h.bg(hover))
             .cursor_pointer()
