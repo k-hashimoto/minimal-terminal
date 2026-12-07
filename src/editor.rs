@@ -261,6 +261,33 @@ fn next_doc_id() -> u64 {
     N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Payload of a file tab being dragged along the strip (`pane` keeps a tab from moving into another editor).
+#[derive(Clone)]
+struct FileTabDrag {
+    pane: gpui_kit::EntityId,
+    id: u64,
+    name: String,
+}
+
+/// What follows the pointer while a file tab is dragged.
+struct FileTabDragView(String);
+
+impl Render for FileTabDragView {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let th = &config::get().theme;
+        div()
+            .px(px(8.0))
+            .h(px(22.0))
+            .flex()
+            .items_center()
+            .rounded(px(5.0))
+            .text_size(px(11.0))
+            .text_color(hsla(th.foreground))
+            .bg(hsla(crate::config::mix_rgb(th.background, th.foreground, 0.25)))
+            .child(self.0.clone())
+    }
+}
+
 /// Result of closing a file tab.
 pub enum TabClosed {
     /// It was the only file: nothing was changed, the caller closes the pane.
@@ -664,6 +691,18 @@ impl EditorPane {
         self.docs.insert(at, Slot { id: next_doc_id(), state: Some(DocState::new(buf, Some(path))) });
         self.activate_ix(at, cx);
         true
+    }
+
+    /// Drag and drop: move tab `from` to the place of tab `to` (both ids). The active file stays active.
+    fn move_doc(&mut self, from: u64, to: u64, cx: &mut Context<Self>) {
+        let (Some(f), Some(t)) = (self.docs.iter().position(|s| s.id == from), self.docs.iter().position(|s| s.id == to)) else { return };
+        if f == t {
+            return;
+        }
+        let slot = self.docs.remove(f);
+        self.docs.insert(t, slot);
+        self.active = crate::filetabs::active_after_move(self.active, f, t);
+        self.changed(cx);
     }
 
     /// Close the file tab `id` (unsaved changes are the caller's business: it asked first).
@@ -1667,6 +1706,9 @@ impl EditorPane {
             let full: SharedString = path.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "Untitled".into()).into();
             let this = cx.entity();
             let closer = cx.entity();
+            let (dropper, pane) = (cx.entity(), cx.entity_id());
+            let (drag_name, drag_pane) = (name.clone(), pane);
+            let edge = hsla(th.attention_done);
             strip = strip.child(
                 div()
                     .id(("file-tab", id as usize))
@@ -1685,6 +1727,14 @@ impl EditorPane {
                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                         cx.stop_propagation();
                         this.update(cx, |p, cx| p.activate_doc(id, cx));
+                    })
+                    .on_drag(FileTabDrag { pane: drag_pane, id, name: drag_name }, |d, _, _, cx| cx.new(|_| FileTabDragView(d.name.clone())))
+                    .drag_over::<FileTabDrag>(move |s, d, _, _| if d.pane == pane && d.id != id { s.border_l_2().border_color(edge) } else { s })
+                    .on_drop::<FileTabDrag>(move |d, _, cx| {
+                        if d.pane == pane {
+                            let from = d.id;
+                            dropper.update(cx, |p, cx| p.move_doc(from, id, cx));
+                        }
                     })
                     .tooltip(move |_, cx| cx.new(|_| PathTip(full.clone())).into())
                     .when(dirty, |d| d.child(div().text_color(hsla(th.attention)).child("●")))
