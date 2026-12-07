@@ -18,7 +18,7 @@ use crate::config;
 use crate::diskwatch::{self, Action, Change, DiskRecord};
 use crate::largefile;
 use crate::search::{Field, SearchModel};
-use crate::session::EditorView;
+use crate::session::{EditorTab, EditorView};
 use crate::syntax::{Highlights, Lang, Syntax, CATS};
 use crate::terminal::{bg_alpha, hsla, PaneEvent};
 
@@ -855,6 +855,28 @@ impl EditorPane {
     pub fn view_state(&self) -> EditorView {
         let (line, col) = self.buf.line_col(self.buf.cursor());
         EditorView { line, col, top: self.top, left: self.left }
+    }
+
+    /// The file tabs for the session file: those with a path, in order, and the index of the active one among
+    /// them (an untitled active tab counts as the first).
+    pub fn tab_states(&self) -> (Vec<EditorTab>, usize) {
+        let mut tabs = Vec::new();
+        let mut active = 0;
+        for (i, s) in self.docs.iter().enumerate() {
+            let (path, buf, top, left) = if i == self.active {
+                (&self.path, &self.buf, self.top, self.left)
+            } else {
+                let Some(d) = s.state.as_ref() else { continue };
+                (&d.path, &d.buf, d.top, d.left)
+            };
+            let Some(p) = path else { continue };
+            if i == self.active {
+                active = tabs.len();
+            }
+            let (line, col) = buf.line_col(buf.cursor());
+            tabs.push(EditorTab { path: p.clone(), view: EditorView { line, col, top, left } });
+        }
+        (tabs, active)
     }
 
     pub fn restore_view(&mut self, v: &EditorView) {

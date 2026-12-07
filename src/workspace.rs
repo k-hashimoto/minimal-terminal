@@ -1638,8 +1638,8 @@ impl Workspace {
                 }
             }
             Node::Leaf(Pane::Edit(e)) => {
-                let e = e.read(cx);
-                session::Node::editor(e.path(), e.view_state())
+                let (tabs, active) = e.read(cx).tab_states();
+                session::Node::editor_tabs(tabs, active)
             }
             Node::Split { axis, state, children, init } => {
                 let basis = Node::basis(state, init, children.len(), cx);
@@ -1778,17 +1778,38 @@ impl Workspace {
                 panes.push(pane.clone());
                 Node::Leaf(pane)
             }
-            session::Node::Editor { path, view } => {
-                let pane = match editor::load(Some(path)) {
-                    Ok(buf) => {
-                        let p = self.new_editor_pane(buf, Some(path.clone()), window, cx);
-                        if let Pane::Edit(e) = &p {
-                            e.update(cx, |e, _| e.restore_view(view));
-                        }
-                        p
+            session::Node::Editor { path, view, tabs } => {
+                // The file tabs in order (older session files have just the one file), the active one shown last.
+                let single = [session::EditorTab { path: path.clone(), view: *view }];
+                let files: &[session::EditorTab] = if tabs.is_empty() { &single } else { tabs };
+                let mut pane: Option<Pane> = None;
+                for t in files {
+                    match editor::load(Some(&t.path)) {
+                        Ok(buf) => match &pane {
+                            None => {
+                                let p = self.new_editor_pane(buf, Some(t.path.clone()), window, cx);
+                                if let Pane::Edit(e) = &p {
+                                    e.update(cx, |e, _| e.restore_view(&t.view));
+                                }
+                                pane = Some(p);
+                            }
+                            Some(Pane::Edit(e)) => e.update(cx, |e, cx| {
+                                e.open_tab(buf, t.path.clone(), cx);
+                                e.restore_view(&t.view);
+                            }),
+                            Some(_) => {}
+                        },
+                        Err(e) => eprintln!("minimal-terminal: session: cannot open {}: {e}", t.path.display()),
                     }
-                    Err(e) => {
-                        eprintln!("minimal-terminal: session: cannot open {}: {e}; opening a terminal instead", path.display());
+                }
+                if let Some(Pane::Edit(e)) = &pane {
+                    let key = canon_key(path);
+                    e.update(cx, |e, cx| e.show_path(&key, cx));
+                }
+                let pane = match pane {
+                    Some(p) => p,
+                    None => {
+                        eprintln!("minimal-terminal: session: cannot open {}; opening a terminal instead", path.display());
                         let dir = path.parent().filter(|d| d.is_dir()).map(|d| d.to_path_buf());
                         Pane::Term(self.new_pane(window, cx, dir, None))
                     }
