@@ -588,11 +588,28 @@ pub fn seed_samples(root: &Path, workdir_base: &Path) -> Result<Vec<String>, Str
     Ok(made)
 }
 
-/// App start: seed the samples in the background (workdirs below [`default_workdirs_root`]). Failures only warn.
+/// First run: the samples (`seed_samples`) plus the default team `issue-team` (#202, `team::seed_issue_team`).
+/// Both ride on the same marker: nothing at all is made once `.samples-seeded` exists. A team that cannot be made
+/// only warns (the samples are already in place and the marker is written).
+pub fn seed_first_run(root: &Path, workdir_base: &Path) -> Result<Vec<String>, String> {
+    let first = !root.join(SAMPLES_MARKER).exists();
+    let mut made = seed_samples(root, workdir_base)?;
+    if first {
+        let team = crate::team::teams_root(root).ok_or_else(|| "cannot place the teams folder".to_string());
+        match team.and_then(|t| crate::team::seed_issue_team(root, &t, workdir_base)) {
+            Ok(Some(cfg)) => made.extend([cfg.lead, cfg.worker]),
+            Ok(None) => {}
+            Err(e) => eprintln!("minimal-terminal: bots: cannot seed the default team: {e}"),
+        }
+    }
+    Ok(made)
+}
+
+/// App start: seed the samples and the default team in the background (workdirs below [`default_workdirs_root`]). Failures only warn.
 pub fn spawn_seed_samples() {
     let Some(root) = default_root() else { return };
     let _ = std::thread::Builder::new().name("seed-bots".into()).spawn(move || {
-        if let Err(e) = seed_samples(&root, &default_workdirs_root()) {
+        if let Err(e) = seed_first_run(&root, &default_workdirs_root()) {
             eprintln!("minimal-terminal: bots: cannot seed sample bots: {e}");
         }
     });
@@ -1711,6 +1728,41 @@ mod tests {
         assert!(seed_samples(&root, &wd).unwrap().is_empty());
         assert!(!root.join("mt-dev").exists());
         std::fs::remove_dir_all(&root).unwrap();
+        std::fs::remove_dir_all(&wd).unwrap();
+    }
+
+    #[test]
+    fn seed_first_run_adds_the_issue_team_once() {
+        let root = tmp("seed-team");
+        let wd = tmp("seed-team-wd");
+        let made = seed_first_run(&root, &wd).unwrap();
+        assert_eq!(made, ["mt-pdm", "mt-dev", "issue-team-lead", "issue-team-w1"]);
+        let teams = crate::team::teams_root(&root).unwrap();
+        assert_eq!(crate::team::list(&teams).into_iter().map(|t| t.name).collect::<Vec<_>>(), ["issue-team"]);
+        assert_eq!(list(&root).len(), 4);
+        let rep = crate::unit::check(root.parent().unwrap(), Some(root.parent().unwrap()));
+        assert_eq!(rep.errors(), 0, "bot doctor: {:?}", rep.diags.iter().map(|d| format!("{d:?}")).collect::<Vec<_>>());
+        // second launch: nothing; deleting a team bot does not bring it back
+        assert!(seed_first_run(&root, &wd).unwrap().is_empty());
+        std::fs::remove_dir_all(root.join("issue-team-w1")).unwrap();
+        std::fs::remove_dir_all(root.join("mt-pdm")).unwrap();
+        assert!(seed_first_run(&root, &wd).unwrap().is_empty());
+        assert!(!root.join("issue-team-w1").exists() && !root.join("mt-pdm").exists());
+        std::fs::remove_dir_all(root.parent().unwrap()).unwrap();
+        std::fs::remove_dir_all(&wd).unwrap();
+    }
+
+    #[test]
+    fn seed_first_run_keeps_an_existing_team_and_still_seeds_the_samples() {
+        let root = tmp("seed-team-keep");
+        let wd = tmp("seed-team-keep-wd");
+        let teams = crate::team::teams_root(&root).unwrap();
+        std::fs::create_dir_all(&teams).unwrap();
+        std::fs::write(teams.join("issue-team.yaml"), "mine").unwrap();
+        assert_eq!(seed_first_run(&root, &wd).unwrap(), ["mt-pdm", "mt-dev"]);
+        assert_eq!(std::fs::read_to_string(teams.join("issue-team.yaml")).unwrap(), "mine");
+        assert!(!root.join("issue-team-lead").exists());
+        std::fs::remove_dir_all(root.parent().unwrap()).unwrap();
         std::fs::remove_dir_all(&wd).unwrap();
     }
 
