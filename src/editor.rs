@@ -18,7 +18,7 @@ use crate::config;
 use crate::diskwatch::{self, Action, Change, DiskRecord};
 use crate::largefile;
 use crate::search::{Field, SearchModel};
-use crate::session::EditorView;
+use crate::session::{EditorTab, EditorView};
 use crate::syntax::{Highlights, Lang, Syntax, CATS};
 use crate::terminal::{bg_alpha, hsla, PaneEvent};
 
@@ -261,12 +261,39 @@ fn next_doc_id() -> u64 {
     N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Payload of a file tab being dragged along the strip (`pane` keeps a tab from moving into another editor).
+#[derive(Clone)]
+struct FileTabDrag {
+    pane: gpui_kit::EntityId,
+    id: u64,
+    name: String,
+}
+
+/// What follows the pointer while a file tab is dragged.
+struct FileTabDragView(String);
+
+impl Render for FileTabDragView {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let th = &config::get().theme;
+        div()
+            .px(px(8.0))
+            .h(px(22.0))
+            .flex()
+            .items_center()
+            .rounded(px(5.0))
+            .text_size(px(11.0))
+            .text_color(hsla(th.foreground))
+            .bg(hsla(crate::config::mix_rgb(th.background, th.foreground, 0.25)))
+            .child(self.0.clone())
+    }
+}
+
 /// Result of closing a file tab.
 pub enum TabClosed {
     /// It was the only file: nothing was changed, the caller closes the pane.
     LastOne,
-    /// The tab (of this file, if it had a path) is gone; the pane lives on.
-    Closed(Option<PathBuf>),
+    /// The tab is gone; the pane lives on.
+    Closed,
 }
 
 pub struct EditorPane {
@@ -633,6 +660,18 @@ impl EditorPane {
         }
     }
 
+    /// Some file tab holds the file `key` (see `canon_key`).
+    pub fn has_path(&self, key: &Path) -> bool {
+        self.doc_with(key).is_some()
+    }
+
+    /// Activate the tab holding the file `key`, if any.
+    pub fn show_path(&mut self, key: &Path, cx: &mut Context<Self>) {
+        if let Some(ix) = self.doc_with(key) {
+            self.activate_ix(ix, cx);
+        }
+    }
+
     /// Index of the tab holding the file `key` (see `canon_key`).
     fn doc_with(&self, key: &Path) -> Option<usize> {
         (0..self.docs.len()).find(|&i| {
@@ -643,7 +682,6 @@ impl EditorPane {
 
     /// Show `path` in a file tab: the tab that already holds it is activated, otherwise `buf` opens as a new tab
     /// next to the active one. Returns whether a new tab was added.
-    #[allow(dead_code)] // wired to mt-edit / the file tree in the next step
     pub fn open_tab(&mut self, buf: Buffer, path: PathBuf, cx: &mut Context<Self>) -> bool {
         if let Some(ix) = self.doc_with(&crate::ipc_proto::canon_key(&path)) {
             self.activate_ix(ix, cx);
@@ -655,29 +693,38 @@ impl EditorPane {
         true
     }
 
+    /// Drag and drop: move tab `from` to the place of tab `to` (both ids). The active file stays active.
+    fn move_doc(&mut self, from: u64, to: u64, cx: &mut Context<Self>) {
+        let (Some(f), Some(t)) = (self.docs.iter().position(|s| s.id == from), self.docs.iter().position(|s| s.id == to)) else { return };
+        if f == t {
+            return;
+        }
+        let slot = self.docs.remove(f);
+        self.docs.insert(t, slot);
+        self.active = crate::filetabs::active_after_move(self.active, f, t);
+        self.changed(cx);
+    }
+
     /// Close the file tab `id` (unsaved changes are the caller's business: it asked first).
     pub fn close_doc(&mut self, id: u64, cx: &mut Context<Self>) -> TabClosed {
-        let Some(ix) = self.docs.iter().position(|s| s.id == id) else { return TabClosed::Closed(None) };
+        let Some(ix) = self.docs.iter().position(|s| s.id == id) else { return TabClosed::Closed };
         if self.docs.len() == 1 {
             return TabClosed::LastOne;
         }
         let was_active = ix == self.active;
-        let slot = self.docs.remove(ix);
+        self.docs.remove(ix);
         let new_active = crate::filetabs::active_after_close(self.active, ix, self.docs.len());
-        let path;
         if was_active {
-            path = self.path.clone();
             let mut d = self.docs[new_active].state.take().expect("inactive tab has its state");
             self.swap_doc(&mut d); // the closed file's state ends up in `d` and is dropped
             self.active = new_active;
             self.reset_preview();
             self.reveal_cursor();
         } else {
-            path = slot.state.as_ref().and_then(|d| d.path.clone());
             self.active = new_active;
         }
         self.changed(cx);
-        TabClosed::Closed(path)
+        TabClosed::Closed
     }
 
     /// Titles of the file tabs with unsaved changes (only tab `only` when given).
@@ -778,23 +825,6 @@ impl EditorPane {
         Ok(())
     }
 
-    /// Swap this pane over to another file (`mt-edit` reuse): new buffer (undo history
-    /// is gone), path, disk record (the watch target), language and view all restart.
-    pub fn replace_file(&mut self, buf: Buffer, path: PathBuf, cx: &mut Context<Self>) {
-        self.rec = DiskRecord::current(&path);
-        self.buf = buf;
-        self.path = Some(path);
-        self.syntax = None; // re-detected from the new path on the next paint
-        self.search = SearchModel::default();
-        self.banner = None;
-        self.marked = None;
-        self.drag = None;
-        self.top = 0;
-        self.left = 0;
-        self.reset_preview();
-        self.changed(cx);
-    }
-
     /// The pane now holds another document: the cached preview blocks (keyed on the buffer revision, which
     /// restarts at 0 for a fresh buffer and so can equal the old key) and their selection / scroll belong to
     /// the old one. Preview mode only stays on for a Markdown file.
@@ -825,6 +855,28 @@ impl EditorPane {
     pub fn view_state(&self) -> EditorView {
         let (line, col) = self.buf.line_col(self.buf.cursor());
         EditorView { line, col, top: self.top, left: self.left }
+    }
+
+    /// The file tabs for the session file: those with a path, in order, and the index of the active one among
+    /// them (an untitled active tab counts as the first).
+    pub fn tab_states(&self) -> (Vec<EditorTab>, usize) {
+        let mut tabs = Vec::new();
+        let mut active = 0;
+        for (i, s) in self.docs.iter().enumerate() {
+            let (path, buf, top, left) = if i == self.active {
+                (&self.path, &self.buf, self.top, self.left)
+            } else {
+                let Some(d) = s.state.as_ref() else { continue };
+                (&d.path, &d.buf, d.top, d.left)
+            };
+            let Some(p) = path else { continue };
+            if i == self.active {
+                active = tabs.len();
+            }
+            let (line, col) = buf.line_col(buf.cursor());
+            tabs.push(EditorTab { path: p.clone(), view: EditorView { line, col, top, left } });
+        }
+        (tabs, active)
     }
 
     pub fn restore_view(&mut self, v: &EditorView) {
@@ -1676,6 +1728,9 @@ impl EditorPane {
             let full: SharedString = path.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "Untitled".into()).into();
             let this = cx.entity();
             let closer = cx.entity();
+            let (dropper, pane) = (cx.entity(), cx.entity_id());
+            let (drag_name, drag_pane) = (name.clone(), pane);
+            let edge = hsla(th.attention_done);
             strip = strip.child(
                 div()
                     .id(("file-tab", id as usize))
@@ -1694,6 +1749,14 @@ impl EditorPane {
                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                         cx.stop_propagation();
                         this.update(cx, |p, cx| p.activate_doc(id, cx));
+                    })
+                    .on_drag(FileTabDrag { pane: drag_pane, id, name: drag_name }, |d, _, _, cx| cx.new(|_| FileTabDragView(d.name.clone())))
+                    .drag_over::<FileTabDrag>(move |s, d, _, _| if d.pane == pane && d.id != id { s.border_l_2().border_color(edge) } else { s })
+                    .on_drop::<FileTabDrag>(move |d, _, cx| {
+                        if d.pane == pane {
+                            let from = d.id;
+                            dropper.update(cx, |p, cx| p.move_doc(from, id, cx));
+                        }
                     })
                     .tooltip(move |_, cx| cx.new(|_| PathTip(full.clone())).into())
                     .when(dirty, |d| d.child(div().text_color(hsla(th.attention)).child("●")))
@@ -2542,7 +2605,7 @@ mod tests {
     #[test]
     fn fresh_buffers_share_revision_so_preview_cache_must_be_dropped_on_replace() {
         // Cause of #109: the preview cache is keyed on `revision()`, which is 0 for every freshly loaded
-        // buffer, so a swapped-in file hit the old file's cached blocks. `replace_file` now resets the cache.
+        // buffer, so a swapped-in file hit the old file's cached blocks. opening a file resets the cache (`reset_preview`).
         let a = Buffer::from_text("# A");
         let b = Buffer::from_text("# B");
         assert_eq!(a.revision(), b.revision());

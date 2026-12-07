@@ -98,6 +98,12 @@ impl<K: Hash + Eq + Copy> Waiters<K> {
         }
     }
 
+    /// Everything waiting on a key for which `gone` holds is released (a whole pane closed).
+    pub fn release_where(&mut self, gone: impl Fn(&K) -> bool) {
+        let keys: Vec<K> = self.0.keys().copied().filter(|k| gone(k)).collect();
+        self.release(&keys);
+    }
+
     /// The files in panes `ids` are gone (pane closed, or another file loaded into it).
     pub fn release(&mut self, ids: &[K]) {
         for id in ids {
@@ -225,6 +231,26 @@ mod tests {
         assert!(rb.try_recv().is_err(), "the newly opened file is waited for");
         w.release(&[3]);
         assert!(closed(&rb));
+    }
+
+    #[test]
+    fn wait_is_per_file_tab_and_a_closing_pane_releases_all_its_tabs() {
+        // keys are (pane, file tab id)
+        let mut w = Waiters::<(u32, u64)>::default();
+        let (tx, rx) = smol::channel::unbounded();
+        w.add(vec![(1, 10), (1, 11)], tx);
+        w.release(&[(1, 10)]); // one tab closed, the other file is still open
+        assert!(rx.try_recv().is_err());
+        w.release(&[(1, 11)]);
+        assert!(closed(&rx));
+
+        let (tx, rx) = smol::channel::unbounded();
+        let (other_tx, other_rx) = smol::channel::unbounded();
+        w.add(vec![(1, 12), (1, 13)], tx);
+        w.add(vec![(2, 20)], other_tx);
+        w.release_where(|(pane, _)| *pane == 1); // pane 1 closed
+        assert!(closed(&rx));
+        assert!(other_rx.try_recv().is_err(), "pane 2 is untouched");
     }
 
     #[test]
