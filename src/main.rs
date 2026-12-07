@@ -20,6 +20,7 @@ mod delivery;
 mod diskwatch;
 mod docs;
 mod editor;
+mod filetabs;
 mod filetree;
 mod gitstatus;
 mod ipc;

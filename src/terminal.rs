@@ -99,6 +99,8 @@ pub enum PaneEvent {
     Notice(String),
     /// Editor panes: the buffer has no path yet; ask for a save destination.
     NeedSavePath,
+    /// Editor panes: the × of a file tab was clicked (the workspace asks about unsaved changes, then closes it).
+    CloseFileTab(u64),
 }
 
 #[derive(Clone)]
