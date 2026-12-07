@@ -213,3 +213,6 @@ GUI は未確認: 警告バー/確認バーの見た目・配置とボタン、�
 - **閉じる**: `Cmd+W` は、タブが 2 つ以上あるエディタでは*アクティブなタブだけ*を閉じる (`Closing::FileTab`)。最後の 1 つなら従来どおりペインを閉じる (`close_doc` が `TabClosed::LastOne`)。未保存なら既存の確認ダイアログ (保存/保存せず閉じる/キャンセル。保存は `save_dirty_docs`)。ペイン/アプリ/グループ/アプリのタブを閉じるときのダイアログは、全タブの未保存ファイルを列挙して全部保存する (`dirty_titles`)。閉じたあとのアクティブは右隣 (最後なら左隣、`filetabs::active_after_close`)。
 - **外部変更**: `poll_external` は全タブを見る (非アクティブのタブは一時的に swap して `poll_active`)。バナーはタブごとに保持される。
 - **`EditorPane::is_dirty`** は全タブの OR、タイトル・ステータスバーの `●` はアクティブのみ (`active_dirty`)。
+- **②開き方 (実装済み)**: `Workspace::open_files` / `run_open_job` は、`Dest::Replace` (再利用するエディタが決まった) のとき `EditorPane::open_tab` で新しいファイルタブを足す (バッファの入れ替えと未保存確認は廃止。`replace_file` / `replace_editor` は削除。`OpenJob.replacing` と `replace_decided` はもう使われない)。同じファイルがどこかのファイルタブにあれば `Plan::Existing(e, key)` で `show_path` によりそのタブへ切替 (`editor_with` は `EditorPane::has_path` で全タブを見る)。`--split` / `--here` / 分割は従来どおり新しいペイン。
+- **`--wait`**: `Waiters<(EntityId, u64)>` (ペイン, ファイルタブ id)。タブを閉じる (`Closing::FileTab`) と `waiters.release(&[(pane, doc)])`、ペインやタブ/グループ/アプリを閉じると `release_where` でそのペインの全タブ分を解放。複数ファイルの `--wait` は全部が閉じるまで待つ。
+- パス入力 (`Cmd+O`、`PromptKind::Open`) は、開き先 (新しいタブ / 右 / 下 / 左 / 上) をその場で選ぶ操作なので従来どおり新しいペインで開く。
