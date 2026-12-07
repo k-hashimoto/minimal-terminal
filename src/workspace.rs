@@ -1002,6 +1002,9 @@ pub struct Workspace {
     /// GitHub repositories found behind the open directories (the `origin` lookup runs off the UI thread).
     origin_scan: crate::gh_repos::OriginScan,
     issue_discovered: Vec<crate::gh_issues::RepoId>,
+    /// The Issue detail / edit screen (#207) bound to the issue it was opened with, and its body editor (edit mode).
+    detail: Option<crate::issue_detail::DetailState>,
+    detail_body: Option<Entity<EditorPane>>,
     /// The sidebar's FILE TREE section is unfolded (memory only, like `bots_open`).
     tree_open: bool,
     /// Teams defined in `teams/*.yaml` (re-read with the bots); folded teams are in `teams_folded` (memory only, like `bots_open`).
@@ -1124,6 +1127,8 @@ impl Workspace {
             issues_scroll: UniformListScrollHandle::default(),
             origin_scan: crate::gh_repos::OriginScan::with_git(),
             issue_discovered: Vec::new(),
+            detail: None,
+            detail_body: None,
             tree_open: true,
             teams: Vec::new(),
             teams_folded: Default::default(),
@@ -5570,13 +5575,160 @@ impl Workspace {
         self.issues_scroll.scroll_to_item(self.issues.cursor, ScrollStrategy::Nearest);
     }
 
-    /// The row's issue was chosen (Enter / click). The detail screen is #207: for now only the number is kept.
-    fn open_issue_detail(&mut self, number: u64, cx: &mut Context<Self>) {
-        self.set_notice(format!("#{number} を選択しました (詳細画面は未実装)"), cx);
+    /// The row's issue was chosen (Enter / click): open its detail, bound to the repository selected now.
+    fn open_issue_detail(&mut self, number: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repo) = self.issues.repos.selected().cloned() else { return };
+        self.detail_body = None;
+        self.detail = Some(crate::issue_detail::DetailState::open(
+            crate::issue_detail::Target { repo, number },
+            crate::gh_issues::GhClient::with_real_gh(),
+        ));
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn detail_body_text(&self, cx: &App) -> String {
+        self.detail_body.as_ref().map(|e| e.read(cx).contents()).unwrap_or_default()
+    }
+
+    /// Unsaved changes in the edit form.
+    fn detail_dirty(&self, cx: &App) -> bool {
+        let body = self.detail_body_text(cx);
+        self.detail.as_ref().is_some_and(|d| d.is_dirty(&body))
+    }
+
+    /// Back to the list. With unsaved changes it asks first (`force` skips the question).
+    fn leave_detail(&mut self, force: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !force && self.detail_dirty(cx) {
+            if let Some(d) = self.detail.as_mut() {
+                d.leave_ask = true;
+                d.leave_to_list = true;
+            }
+        } else {
+            self.detail = None;
+            self.detail_body = None;
+            window.focus(&self.focus_handle, cx);
+        }
+        cx.notify();
+    }
+
+    /// Start editing: the body goes into an editor pane (the same editor as the files', in memory only).
+    fn begin_issue_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(d) = self.detail.as_mut() else { return };
+        if !d.begin_edit() {
+            return;
+        }
+        let body = d.issue.as_ref().map(|i| i.body.clone()).unwrap_or_default();
+        let ed = cx.new(|cx| EditorPane::new(crate::buffer::Buffer::from_text(&body), None, window, cx));
+        cx.subscribe_in(&ed, window, |this, _, ev, window, cx| match ev {
+            // Cmd+S in the body editor saves the issue (there is no file to save to).
+            PaneEvent::NeedSavePath => this.save_issue(window, cx),
+            PaneEvent::Notice(t) => this.set_notice(t.clone(), cx),
+            PaneEvent::Changed => cx.notify(),
+            _ => {}
+        })
+        .detach();
+        self.detail_body = Some(ed);
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn cancel_issue_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.detail_dirty(cx) {
+            if let Some(d) = self.detail.as_mut() {
+                d.leave_ask = true;
+                d.leave_to_list = false;
+            }
+        } else {
+            self.discard_issue_edit(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn discard_issue_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(d) = self.detail.as_mut() {
+            d.discard_edit();
+        }
+        self.detail_body = None;
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn save_issue(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let body = self.detail_body_text(cx);
+        if let Some(d) = self.detail.as_mut() {
+            if let Some(draft) = d.draft.as_mut() {
+                // A label typed but not yet confirmed counts.
+                if let Some(i) = d.issue.clone() {
+                    draft.commit_label(&i);
+                }
+            }
+            d.start_save(&body);
+        }
+        cx.notify();
+    }
+
+    /// Keys of the detail / edit screen while the workspace holds the focus.
+    fn on_detail_key(&mut self, ks: &gpui_kit::Keystroke, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::issue_detail::{Field, Save};
+        let m = &ks.modifiers;
+        let Some(d) = self.detail.as_mut() else { return };
+        let (asking, conflict, editing, field) = (d.leave_ask, matches!(d.save, Save::Conflict(_)), d.draft.is_some(), d.draft.as_ref().map(|x| x.field));
+        match ks.key.as_str() {
+            _ if d.saving() => return cx.stop_propagation(),
+            "enter" if asking => {
+                let to_list = d.leave_to_list;
+                d.leave_ask = false;
+                if to_list {
+                    self.leave_detail(true, window, cx);
+                } else {
+                    self.discard_issue_edit(window, cx);
+                }
+            }
+            "escape" if asking => d.leave_ask = false,
+            _ if asking => return,
+            "enter" if conflict => d.resolve_conflict(true),
+            "escape" if conflict => d.resolve_conflict(false),
+            _ if conflict => return,
+            "s" if m.platform && editing => self.save_issue(window, cx),
+            "escape" if editing => self.cancel_issue_edit(window, cx),
+            "escape" => self.leave_detail(false, window, cx),
+            "enter" if editing && field == Some(Field::Title) => {
+                if let Some(x) = d.draft.as_mut() {
+                    x.field = Field::Body;
+                }
+                if let Some(e) = &self.detail_body {
+                    window.focus(&e.read(cx).focus_handle(cx), cx);
+                }
+            }
+            "enter" if editing && field == Some(Field::Label) => {
+                if let (Some(x), Some(i)) = (d.draft.as_mut(), d.issue.clone()) {
+                    x.commit_label(&i);
+                }
+            }
+            "backspace" if editing => {
+                if let Some(x) = d.draft.as_mut() {
+                    let s = match x.field {
+                        Field::Title => &mut x.title,
+                        Field::Label => &mut x.label_input,
+                        Field::Body => return,
+                    };
+                    if m.platform { s.clear() } else { s.pop(); }
+                }
+            }
+            "e" if !editing && !m.platform && !m.control => self.begin_issue_edit(window, cx),
+            "r" if m.platform && !editing => d.reload(),
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
     }
 
     /// Keys while the Issue screen holds the focus. Printable text goes to the title filter via the input handler.
     fn on_issues_key(&mut self, ks: &gpui_kit::Keystroke, window: &mut Window, cx: &mut Context<Self>) {
+        if self.detail.is_some() {
+            return self.on_detail_key(ks, window, cx);
+        }
         let m = &ks.modifiers;
         match ks.key.as_str() {
             "escape" => {
@@ -5598,7 +5750,7 @@ impl Workspace {
             }
             "enter" => {
                 if let Some(n) = self.issues.open_cursor() {
-                    self.open_issue_detail(n, cx);
+                    self.open_issue_detail(n, window, cx);
                 }
             }
             "backspace" if m.platform => self.issues.set_query(String::new()),
@@ -5638,6 +5790,15 @@ impl Workspace {
                     }
                     if this.issues.poll() {
                         changed = true;
+                    }
+                    if let Some(d) = this.detail.as_mut() {
+                        if d.poll() {
+                            changed = true;
+                        }
+                        // Saved (or discarded): the edit form is gone, so is its editor.
+                        if d.draft.is_none() && this.detail_body.is_some() {
+                            this.detail_body = None;
+                        }
                     }
                     if changed {
                         cx.notify();
@@ -6780,6 +6941,9 @@ impl Workspace {
     /// The Issue list screen (#206): repository switch, state filter, title filter and the rows. It replaces the
     /// tab area while open.
     fn render_issues(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.detail.is_some() {
+            return self.render_issue_detail(cx);
+        }
         use crate::gh_issues::{IssueState, StateFilter};
         use crate::issues_screen::{describe_error, short_time, Load};
         let th = &config::get().theme;
@@ -7013,10 +7177,10 @@ impl Workspace {
                                 .when(!on, |d| d.hover(|h| h.bg(hover)))
                                 .when(on && ui_tokens::ACCENT_BAR > 0.0, |d| d.child(div().absolute().left_0().top(px(5.)).bottom(px(5.)).w(px(ui_tokens::ACCENT_BAR)).rounded(px(1.)).bg(accent)))
                                 .cursor_pointer()
-                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                                     t.update(cx, |t, cx| {
                                         if let Some(n) = t.issues.open_row(ix) {
-                                            t.open_issue_detail(n, cx);
+                                            t.open_issue_detail(n, window, cx);
                                         }
                                         cx.notify();
                                     });
@@ -7123,6 +7287,429 @@ impl Workspace {
             .child(div().flex_1().min_h(px(0.)).w_full().p(px(6.)).child(body))
             .children(footer)
             .children(menu)
+            .into_any_element()
+    }
+
+    /// The Issue detail screen and, once "edit" is pressed, the edit form (#207).
+    fn render_issue_detail(&self, cx: &mut Context<Self>) -> AnyElement {
+        use crate::gh_issues::IssueState;
+        use crate::issue_detail::{Field, Save, View};
+        use crate::issues_screen::{describe_error, short_time};
+        let Some(d) = self.detail.as_ref() else { return div().into_any_element() };
+        let th = &config::get().theme;
+        let towards = surface_towards(th);
+        let (sel_text, dim_text) = sidebar_text(th);
+        let (fg, fg_dim) = (hsla(sel_text), hsla(dim_text));
+        let faint = hsla(mix(th.foreground, th.background, ui_tokens::TEXT_FAINT));
+        let sel_bg = hsla(mix(th.background, towards, ui_tokens::SURFACE_3));
+        let hover = hsla(mix(th.background, towards, ui_tokens::SURFACE_2));
+        let edge = hsla(mix(th.background, towards, ui_tokens::BORDER_SUBTLE));
+        let outline = hsla(mix(th.background, towards, ui_tokens::BORDER));
+        let accent = hsla(accent_color());
+        let err_c = hsla(th.ansi[1]);
+        let open_c = hsla(th.ansi[2]);
+        let closed_c = hsla(th.attention_done);
+        let this = cx.entity();
+        let editing = d.draft.is_some();
+        let busy = d.saving();
+
+        let btn = |id: &'static str, label: &'static str, on: bool, f: fn(&mut Workspace, &mut Window, &mut Context<Workspace>)| {
+            let t = this.clone();
+            div()
+                .id(id)
+                .flex_none()
+                .h(px(24.))
+                .px(px(10.))
+                .flex()
+                .items_center()
+                .rounded(px(ui_tokens::radius_md()))
+                .border_1()
+                .border_color(outline)
+                .text_size(px(ui_tokens::TEXT_MD))
+                .text_color(if on { fg } else { fg_dim })
+                .when(on, |d| d.hover(|h| h.bg(hover)).cursor_pointer())
+                .when(!on, |d| d.opacity(ui_tokens::DISABLED_OPACITY))
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    cx.stop_propagation();
+                    if on {
+                        t.update(cx, |t, cx| f(t, window, cx));
+                    }
+                })
+                .child(label)
+        };
+
+        let loaded = d.view == View::Loaded && d.issue.is_some();
+        let url = d.issue.as_ref().map(|i| i.url.clone()).unwrap_or_default();
+        let (url_open, url_copy) = (url.clone(), url);
+        let header = div()
+            .flex_none()
+            .w_full()
+            .h(px(40.))
+            .px(px(12.))
+            .gap(px(8.))
+            .flex()
+            .flex_row()
+            .items_center()
+            .border_b_1()
+            .border_color(edge)
+            .child(btn("issue-back", "‹ 一覧", !busy, |t, w, cx| t.leave_detail(false, w, cx)))
+            .child(div().flex_1().min_w(px(0.)).truncate().text_size(px(ui_tokens::TEXT_MD)).text_color(fg_dim).child(format!("{} #{}", d.target.repo, d.target.number)))
+            .when(!editing, |h| {
+                let (t_open, t_copy) = (this.clone(), this.clone());
+                h.child(btn("issue-edit", "編集 (E)", loaded, |t, w, cx| t.begin_issue_edit(w, cx)))
+                    .child(
+                        div()
+                            .id("issue-url-open")
+                            .flex_none()
+                            .h(px(24.))
+                            .px(px(10.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(ui_tokens::radius_md()))
+                            .border_1()
+                            .border_color(outline)
+                            .text_size(px(ui_tokens::TEXT_MD))
+                            .text_color(fg_dim)
+                            .when(loaded, |d| d.hover(|h| h.bg(hover)).cursor_pointer())
+                            .when(!loaded, |d| d.opacity(ui_tokens::DISABLED_OPACITY))
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                cx.stop_propagation();
+                                if !url_open.is_empty() {
+                                    t_open.update(cx, |_, cx| cx.open_url(&url_open));
+                                }
+                            })
+                            .child("GitHub で開く"),
+                    )
+                    .child(
+                        div()
+                            .id("issue-url-copy")
+                            .flex_none()
+                            .h(px(24.))
+                            .px(px(10.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(ui_tokens::radius_md()))
+                            .border_1()
+                            .border_color(outline)
+                            .text_size(px(ui_tokens::TEXT_MD))
+                            .text_color(fg_dim)
+                            .when(loaded, |d| d.hover(|h| h.bg(hover)).cursor_pointer())
+                            .when(!loaded, |d| d.opacity(ui_tokens::DISABLED_OPACITY))
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                cx.stop_propagation();
+                                if !url_copy.is_empty() {
+                                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(url_copy.clone()));
+                                    t_copy.update(cx, |t, cx| t.set_notice("URL をコピーしました".into(), cx));
+                                }
+                            })
+                            .child("URL をコピー"),
+                    )
+                    .child(btn("issue-reload", "↻", !busy, |t, _, cx| {
+                        if let Some(d) = t.detail.as_mut() {
+                            d.reload();
+                        }
+                        cx.notify();
+                    }))
+            })
+            .when(editing, |h| {
+                h.child(btn("issue-save", "保存 (⌘S)", !busy, |t, w, cx| t.save_issue(w, cx)))
+                    .child(btn("issue-cancel", "キャンセル", !busy, |t, w, cx| t.cancel_issue_edit(w, cx)))
+            });
+
+        // Banners: saving, the failure of a save (the form stays), the conflict and the discard questions.
+        let bar = |c: Hsla, text: String, actions: Vec<AnyElement>| {
+            div()
+                .flex_none()
+                .w_full()
+                .min_h(px(30.))
+                .px(px(12.))
+                .py(px(4.))
+                .gap(px(8.))
+                .flex()
+                .flex_row()
+                .items_center()
+                .border_b_1()
+                .border_color(edge)
+                .text_size(px(ui_tokens::TEXT_MD))
+                .text_color(c)
+                .child(div().flex_1().min_w(px(0.)).child(text))
+                .children(actions)
+                .into_any_element()
+        };
+        let banner = if d.leave_ask {
+            Some(bar(
+                err_c,
+                "保存していない変更があります。破棄しますか?".into(),
+                vec![
+                    btn("issue-discard", "破棄 (Enter)", true, |t, w, cx| {
+                        let to_list = t.detail.as_ref().is_some_and(|d| d.leave_to_list);
+                        if let Some(d) = t.detail.as_mut() {
+                            d.leave_ask = false;
+                        }
+                        if to_list { t.leave_detail(true, w, cx) } else { t.discard_issue_edit(w, cx) }
+                    })
+                    .into_any_element(),
+                    btn("issue-keep", "続ける (Esc)", true, |t, _, cx| {
+                        if let Some(d) = t.detail.as_mut() {
+                            d.leave_ask = false;
+                        }
+                        cx.notify();
+                    })
+                    .into_any_element(),
+                ],
+            ))
+        } else {
+            match &d.save {
+                Save::Checking | Save::Writing | Save::Refreshing => Some(bar(fg_dim, "保存中…".into(), vec![])),
+                Save::Conflict(r) => Some(bar(
+                    err_c,
+                    format!("保存前に GitHub 側でこの Issue が更新されています ({})。上書きして保存しますか?", short_time(&r.updated_at)),
+                    vec![
+                        btn("issue-overwrite", "上書きして保存 (Enter)", true, |t, _, cx| {
+                            if let Some(d) = t.detail.as_mut() {
+                                d.resolve_conflict(true);
+                            }
+                            cx.notify();
+                        })
+                        .into_any_element(),
+                        btn("issue-no-overwrite", "キャンセル (Esc)", true, |t, _, cx| {
+                            if let Some(d) = t.detail.as_mut() {
+                                d.resolve_conflict(false);
+                            }
+                            cx.notify();
+                        })
+                        .into_any_element(),
+                    ],
+                )),
+                Save::Failed(e) => {
+                    let (head, _) = describe_error(e);
+                    let msg = e.to_string();
+                    let text = if matches!(e, crate::gh_issues::GhError::Invalid(_)) { msg } else { format!("保存に失敗しました: {head} — {msg} (入力は残してあります)") };
+                    Some(bar(err_c, text, vec![]))
+                }
+                Save::Idle => None,
+            }
+        };
+
+        let md = |text: &str| -> AnyElement {
+            let blocks = crate::markdown_preview::parse(text);
+            let lookup: std::rc::Rc<dyn Fn(u64, &str) -> crate::markdown_view::Diagram> = std::rc::Rc::new(|_, _| crate::markdown_view::Diagram::Pending);
+            let st = crate::markdown_view::Style::from_config(config::get(), lookup, Default::default());
+            crate::markdown_view::render(&blocks, &st)
+        };
+        let chip = |name: String, color: Option<u32>, struck: bool| {
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(4.))
+                .px(px(6.))
+                .h(px(20.))
+                .rounded(px(ui_tokens::radius_sm()))
+                .border_1()
+                .border_color(outline)
+                .text_size(px(11.))
+                .text_color(if struck { faint } else { fg })
+                .when(struck, |d| d.line_through())
+                .child(div().size(px(7.)).rounded(px(4.)).bg(color.map(hsla).unwrap_or(fg_dim)))
+                .child(name)
+        };
+        let state_badge = |s: IssueState| {
+            let (txt, c) = match s {
+                IssueState::Open => ("● open", open_c),
+                IssueState::Closed => ("✓ closed", closed_c),
+            };
+            div().flex_none().text_size(px(12.)).text_color(c).child(txt)
+        };
+
+        let body: AnyElement = match (&d.view, &d.issue) {
+            (View::Failed(e), _) => {
+                let (head, hint) = describe_error(e);
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(6.))
+                    .child(div().text_size(px(14.)).text_color(fg).child(head))
+                    .when(!hint.is_empty(), |d| d.child(div().text_size(px(ui_tokens::TEXT_MD)).text_color(fg_dim).child(hint)))
+                    .child(div().max_w(px(560.)).text_size(px(11.)).text_color(faint).child(e.to_string()))
+                    .into_any_element()
+            }
+            (View::Loading, None) | (_, None) => div().size_full().flex().items_center().justify_center().text_color(fg_dim).child("読み込み中…").into_any_element(),
+            (_, Some(issue)) => {
+                let mut col = div().id("issue-detail-body").size_full().overflow_y_scroll().px(px(24.)).py(px(16.)).flex().flex_col().gap(px(12.));
+                match &d.draft {
+                    None => {
+                        col = col
+                            .child(div().text_size(px(18.)).font_weight(gpui_kit::FontWeight::SEMIBOLD).text_color(fg).child(issue.title.clone()))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(state_badge(issue.state))
+                                    .children(issue.labels.iter().map(|l| chip(l.name.clone(), l.color.as_deref().and_then(|c| u32::from_str_radix(c, 16).ok()), false)))
+                                    .when(!issue.assignees.is_empty(), |d| {
+                                        d.child(div().text_size(px(11.)).text_color(fg_dim).child(issue.assignees.iter().map(|a| format!("@{a}")).collect::<Vec<_>>().join(" ")))
+                                    })
+                                    .child(div().text_size(px(11.)).text_color(faint).child(format!("更新 {}", short_time(&issue.updated_at)))),
+                            )
+                            .child(if issue.body.trim().is_empty() {
+                                div().text_color(faint).child("(本文なし)").into_any_element()
+                            } else {
+                                md(&issue.body)
+                            })
+                            .child(div().pt(px(8.)).border_t_1().border_color(edge).text_size(px(12.)).font_weight(gpui_kit::FontWeight::SEMIBOLD).text_color(fg_dim).child(format!("コメント ({})", issue.comments.len())))
+                            .children(issue.comments.iter().map(|c| {
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(4.))
+                                    .p(px(10.))
+                                    .rounded(px(ui_tokens::radius_md()))
+                                    .border_1()
+                                    .border_color(edge)
+                                    .child(div().text_size(px(11.)).text_color(fg_dim).child(format!("{} · {}", c.author.as_deref().map(|a| format!("@{a}")).unwrap_or_else(|| "(削除されたユーザー)".into()), short_time(&c.created_at))))
+                                    .child(md(&c.body))
+                            }));
+                    }
+                    Some(draft) => {
+                        let field_box = |id: &'static str, f: Field, text: String, placeholder: &'static str| {
+                            let t = this.clone();
+                            let on = draft.field == f;
+                            div()
+                                .id(id)
+                                .w_full()
+                                .min_h(px(28.))
+                                .px(px(8.))
+                                .flex()
+                                .items_center()
+                                .rounded(px(ui_tokens::radius_md()))
+                                .border_1()
+                                .border_color(if on { accent } else { outline })
+                                .text_size(px(ui_tokens::TEXT_LG))
+                                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                    cx.stop_propagation();
+                                    t.update(cx, |t, cx| {
+                                        if let Some(x) = t.detail.as_mut().and_then(|d| d.draft.as_mut()) {
+                                            x.field = f;
+                                        }
+                                        window.focus(&t.focus_handle, cx);
+                                        cx.notify();
+                                    });
+                                })
+                                .child(if text.is_empty() {
+                                    div().text_color(faint).child(placeholder).into_any_element()
+                                } else {
+                                    div().text_color(fg).child(if on { format!("{text}▏") } else { text }).into_any_element()
+                                })
+                        };
+                        let state_btn = |label: &'static str, s: IssueState| {
+                            let t = this.clone();
+                            let on = draft.state == s;
+                            div()
+                                .id(label)
+                                .px(px(10.))
+                                .h_full()
+                                .flex()
+                                .items_center()
+                                .rounded(px(ui_tokens::radius_md()))
+                                .text_size(px(11.))
+                                .text_color(if on { fg } else { fg_dim })
+                                .when(on, |d| d.bg(sel_bg).font_weight(gpui_kit::FontWeight::MEDIUM))
+                                .when(!on, |d| d.hover(|h| h.bg(hover).text_color(fg)))
+                                .cursor_pointer()
+                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    t.update(cx, |t, cx| {
+                                        if let Some(x) = t.detail.as_mut().and_then(|d| d.draft.as_mut()) {
+                                            x.state = s;
+                                        }
+                                        cx.notify();
+                                    });
+                                })
+                                .child(label)
+                        };
+                        let label_chips = issue.labels.iter().map(|l| {
+                            let t = this.clone();
+                            let name = l.name.clone();
+                            let struck = draft.remove.contains(&l.name);
+                            chip(l.name.clone(), l.color.as_deref().and_then(|c| u32::from_str_radix(c, 16).ok()), struck)
+                                .id(ElementId::Name(format!("lbl-{}", l.name).into()))
+                                .cursor_pointer()
+                                .hover(|h| h.bg(hover))
+                                .tooltip(move |_, cx| cx.new(|_| crate::editor::PathTip(if struck { "クリックで削除を取り消す" } else { "クリックで削除する" }.into())).into())
+                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    let name = name.clone();
+                                    t.update(cx, |t, cx| {
+                                        if let Some(x) = t.detail.as_mut().and_then(|d| d.draft.as_mut()) {
+                                            x.toggle_remove(&name);
+                                        }
+                                        cx.notify();
+                                    });
+                                })
+                        });
+                        let added_chips = draft.add.iter().map(|a| {
+                            let t = this.clone();
+                            let name = a.clone();
+                            chip(format!("+ {a}"), None, false)
+                                .id(ElementId::Name(format!("add-{a}").into()))
+                                .cursor_pointer()
+                                .hover(|h| h.bg(hover))
+                                .tooltip(|_, cx| cx.new(|_| crate::editor::PathTip("クリックで追加を取り消す".into())).into())
+                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    let name = name.clone();
+                                    t.update(cx, |t, cx| {
+                                        if let Some(x) = t.detail.as_mut().and_then(|d| d.draft.as_mut()) {
+                                            x.unadd(&name);
+                                        }
+                                        cx.notify();
+                                    });
+                                })
+                        });
+                        col = col
+                            .child(div().text_size(px(11.)).text_color(fg_dim).child("題"))
+                            .child(field_box("issue-title-input", Field::Title, draft.title.clone(), "題"))
+                            .child(div().text_size(px(11.)).text_color(fg_dim).child("状態"))
+                            .child(div().flex_none().h(px(24.)).p(px(2.)).gap(px(2.)).flex().flex_row().self_start().rounded(px(ui_tokens::radius_lg())).bg(hover).child(state_btn("open", IssueState::Open)).child(state_btn("closed", IssueState::Closed)))
+                            .child(div().text_size(px(11.)).text_color(fg_dim).child("ラベル(クリックで削除 / 追加は下の欄に名前を入れて Enter。カンマで複数)"))
+                            .child(div().flex().flex_row().flex_wrap().gap(px(6.)).children(label_chips).children(added_chips))
+                            .child(field_box("issue-label-input", Field::Label, draft.label_input.clone(), "追加するラベル名"))
+                            .child(div().text_size(px(11.)).text_color(fg_dim).child("本文 (Markdown)"))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h(px(360.))
+                                    .flex_none()
+                                    .rounded(px(ui_tokens::radius_md()))
+                                    .border_1()
+                                    .border_color(if draft.field == Field::Body { accent } else { outline })
+                                    .overflow_hidden()
+                                    .children(self.detail_body.clone()),
+                            );
+                    }
+                }
+                col.into_any_element()
+            }
+        };
+
+        div()
+            .id("issue-detail")
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(bg_alpha(th.background))
+            .text_color(fg)
+            .child(header)
+            .children(banner)
+            .child(div().flex_1().min_h(px(0.)).w_full().child(body))
             .into_any_element()
     }
 
@@ -8042,7 +8629,20 @@ impl EntityInputHandler for Workspace {
         } else if let Some((_, t)) = self.renaming.as_mut() {
             t.extend(text.chars().filter(|c| !c.is_control()));
         } else if self.issues_open {
-            self.issues.push_query(text);
+            if let Some(d) = self.detail.as_mut() {
+                use crate::issue_detail::Field;
+                let saving = d.saving();
+                if let Some(x) = d.draft.as_mut().filter(|_| !saving) {
+                    let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+                    match x.field {
+                        Field::Title => x.title.push_str(&clean),
+                        Field::Label => x.label_input.push_str(&clean),
+                        Field::Body => {}
+                    }
+                }
+            } else {
+                self.issues.push_query(text);
+            }
         }
         cx.notify();
     }

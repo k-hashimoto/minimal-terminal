@@ -192,6 +192,8 @@ pub struct IssueDetail {
     pub assignees: Vec<String>,
     pub comments: Vec<Comment>,
     pub url: String,
+    /// RFC 3339 as `gh` prints it; compared to notice a change made by someone else.
+    pub updated_at: String,
 }
 
 #[derive(Deserialize)]
@@ -241,6 +243,8 @@ struct RawDetail {
     #[serde(default)]
     comments: Vec<RawComment>,
     url: String,
+    #[serde(rename = "updatedAt", default)]
+    updated_at: String,
 }
 
 fn labels(v: Vec<RawLabel>) -> Vec<Label> {
@@ -280,6 +284,7 @@ pub fn parse_detail(json: &str) -> Result<IssueDetail, GhError> {
         assignees: logins(r.assignees),
         comments: r.comments.into_iter().map(|c| Comment { author: c.author.map(|a| a.login), body: c.body, created_at: c.created_at }).collect(),
         url: r.url,
+        updated_at: r.updated_at,
     })
 }
 
@@ -359,7 +364,7 @@ pub fn invocation(req: &Request) -> Result<Invocation, GhError> {
             a.push(number.to_string());
             a.push("-R".into());
             a.push(repo.to_string());
-            a.extend(strs(&["--json", "number,title,body,state,labels,assignees,comments,url"]));
+            a.extend(strs(&["--json", "number,title,body,state,labels,assignees,comments,url,updatedAt"]));
             Ok(inv(a, None))
         }
         Request::Edit { repo, number, opts } => {
@@ -579,7 +584,7 @@ mod tests {
     fn parses_detail() {
         let j = r#"{"number":5,"title":"T","body":"line1\nline2","state":"CLOSED","labels":[{"name":"a","color":""}],
           "assignees":[],"comments":[{"author":{"login":"bob"},"body":"hi","createdAt":"2026-01-01T00:00:00Z"},
-          {"author":null,"body":"ghost","createdAt":"2026-01-02T00:00:00Z"}],"url":"https://github.com/o/r/issues/5"}"#;
+          {"author":null,"body":"ghost","createdAt":"2026-01-02T00:00:00Z"}],"url":"https://github.com/o/r/issues/5","updatedAt":"2026-02-03T04:05:06Z"}"#;
         let d = parse_detail(j).unwrap();
         assert_eq!((d.number, d.state), (5, IssueState::Closed));
         assert_eq!(d.body, "line1\nline2");
@@ -587,6 +592,7 @@ mod tests {
         assert_eq!(d.comments[0].author.as_deref(), Some("bob"));
         assert_eq!(d.comments[1].author, None);
         assert_eq!(d.url, "https://github.com/o/r/issues/5");
+        assert_eq!(d.updated_at, "2026-02-03T04:05:06Z");
         // a null body and no comments / labels
         let d = parse_detail(r#"{"number":1,"title":"t","body":null,"state":"OPEN","url":"u"}"#).unwrap();
         assert_eq!(d.body, "");
@@ -612,7 +618,7 @@ mod tests {
         );
         assert_eq!(l.stdin, None);
         let v = invocation(&Request::View { repo: repo(), number: 7 }).unwrap();
-        assert_eq!(v.args.join(" "), "issue view 7 -R octo/hello-world --json number,title,body,state,labels,assignees,comments,url");
+        assert_eq!(v.args.join(" "), "issue view 7 -R octo/hello-world --json number,title,body,state,labels,assignees,comments,url,updatedAt");
         let e = invocation(&Request::Edit {
             repo: repo(),
             number: 7,
