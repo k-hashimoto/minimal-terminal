@@ -995,9 +995,13 @@ pub struct Workspace {
     side_owner: Option<SideOwner>,
     /// Fold state of the Bot button (saved with the session).
     bot_side: Option<session::SideState>,
-    /// GitHub repositories of the Issue screens and the selected one (saved with the session).
-    #[allow(dead_code)] // read by the Issue screens (#206)
-    gh_repos: crate::gh_repos::RepoSelection,
+    /// The Issue list screen (#206): state, and whether it replaces the tab area.
+    issues: crate::issues_screen::IssuesState,
+    issues_open: bool,
+    issues_scroll: UniformListScrollHandle,
+    /// GitHub repositories found behind the open directories (the `origin` lookup runs off the UI thread).
+    origin_scan: crate::gh_repos::OriginScan,
+    issue_discovered: Vec<crate::gh_issues::RepoId>,
     /// The sidebar's FILE TREE section is unfolded (memory only, like `bots_open`).
     tree_open: bool,
     /// Teams defined in `teams/*.yaml` (re-read with the bots); folded teams are in `teams_folded` (memory only, like `bots_open`).
@@ -1115,7 +1119,11 @@ impl Workspace {
             bots_open: true,
             side_owner: None,
             bot_side: None,
-            gh_repos: crate::gh_repos::RepoSelection::default(),
+            issues: crate::issues_screen::IssuesState::new(crate::gh_issues::GhClient::with_real_gh()),
+            issues_open: false,
+            issues_scroll: UniformListScrollHandle::default(),
+            origin_scan: crate::gh_repos::OriginScan::with_git(),
+            issue_discovered: Vec::new(),
             tree_open: true,
             teams: Vec::new(),
             teams_folded: Default::default(),
@@ -1174,6 +1182,7 @@ impl Workspace {
         this.watch_mascot(window, cx);
         this.watch_config(window, cx);
         this.watch_agents(window, cx);
+        this.watch_issues(window, cx);
         this.watch_files(window, cx);
         this.watch_session(window, cx);
         this.watch_ipc(window, cx);
@@ -1623,7 +1632,7 @@ impl Workspace {
             window: config::get().session.restore_window.then(|| Self::window_state(window)),
             filetree_expanded: self.tree.expanded_paths(),
             bot_side: if self.side_owner == Some(SideOwner::Bots) { Some(live_side) } else { self.bot_side.clone() },
-            github_repo: self.gh_repos.selected_string(),
+            github_repo: self.issues.repos.selected_string(),
             groups,
         }
     }
@@ -1767,7 +1776,7 @@ impl Workspace {
         self.sidebar_width = s.sidebar_width;
         self.tree.set_expanded(s.filetree_expanded.clone());
         self.bot_side = s.bot_side.clone();
-        self.gh_repos = crate::gh_repos::RepoSelection::restored(s.github_repo.as_deref());
+        self.issues.repos = crate::gh_repos::RepoSelection::restored(s.github_repo.as_deref());
         self.tree_rows = None;
         if !missing.is_empty() {
             for m in &missing {
@@ -2034,6 +2043,7 @@ impl Workspace {
     }
 
     fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.issues_open = false;
         // `inherit`: the active pane's directory (None, e.g. unknown: configured default).
         let cwd = crate::session::new_tab_cwd(config::get().terminal.new_tab_cwd, self.pane_cwd(cx), self.pane_claude_cwd(cx));
         let pane = Pane::Term(self.new_pane(window, cx, cwd, None));
@@ -2068,6 +2078,7 @@ impl Workspace {
 
     fn select_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if ix < self.group().tabs.len() {
+            self.issues_open = false;
             self.commit_rename();
             self.group_mut().active_tab = ix;
             self.focus_active(window, cx);
@@ -5497,6 +5508,149 @@ impl Workspace {
 
     // ---- groups -------------------------------------------------------
 
+    // --- Issue list screen (#206) ---------------------------------------------------------------
+
+    /// Directories whose GitHub `origin` becomes a repository candidate: every terminal pane's cwd and the
+    /// bots' workdirs.
+    fn issue_scan_dirs(&self, cx: &App) -> Vec<PathBuf> {
+        let mut dirs: Vec<PathBuf> = self
+            .all_panes()
+            .iter()
+            .filter_map(|p| match p {
+                Pane::Term(t) => t.read(cx).cwd(),
+                _ => None,
+            })
+            .collect();
+        dirs.extend(self.bots.iter().map(|b| PathBuf::from(&b.1)));
+        dirs
+    }
+
+    /// Candidates = `github.repos` + what was discovered; the origin lookup is (re)started.
+    fn refresh_issue_repos(&mut self, cx: &App) {
+        let merged = crate::gh_repos::merge_candidates(&config::get().github.repos, &self.issue_discovered);
+        self.issues.set_candidates(merged);
+        let dirs = self.issue_scan_dirs(cx);
+        self.origin_scan.request(&dirs);
+    }
+
+    fn open_issues(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_rename();
+        self.issues_open = true;
+        self.issues.menu_open = false;
+        self.refresh_issue_repos(cx);
+        if !self.issues.is_busy() {
+            self.issues.reload();
+        }
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn close_issues(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.issues_open = false;
+        self.issues.menu_open = false;
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    fn toggle_issues(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.issues_open {
+            self.close_issues(window, cx);
+        } else {
+            self.open_issues(window, cx);
+        }
+    }
+
+    fn reload_issues(&mut self, cx: &mut Context<Self>) {
+        self.refresh_issue_repos(cx);
+        self.issues.reload();
+        cx.notify();
+    }
+
+    fn scroll_issues_to_cursor(&self) {
+        self.issues_scroll.scroll_to_item(self.issues.cursor, ScrollStrategy::Nearest);
+    }
+
+    /// The row's issue was chosen (Enter / click). The detail screen is #207: for now only the number is kept.
+    fn open_issue_detail(&mut self, number: u64, cx: &mut Context<Self>) {
+        self.set_notice(format!("#{number} を選択しました (詳細画面は未実装)"), cx);
+    }
+
+    /// Keys while the Issue screen holds the focus. Printable text goes to the title filter via the input handler.
+    fn on_issues_key(&mut self, ks: &gpui_kit::Keystroke, window: &mut Window, cx: &mut Context<Self>) {
+        let m = &ks.modifiers;
+        match ks.key.as_str() {
+            "escape" => {
+                if self.issues.menu_open {
+                    self.issues.menu_open = false;
+                } else if !self.issues.query.is_empty() {
+                    self.issues.set_query(String::new());
+                } else {
+                    self.close_issues(window, cx);
+                }
+            }
+            "up" => {
+                self.issues.move_cursor(-1);
+                self.scroll_issues_to_cursor();
+            }
+            "down" => {
+                self.issues.move_cursor(1);
+                self.scroll_issues_to_cursor();
+            }
+            "enter" => {
+                if let Some(n) = self.issues.open_cursor() {
+                    self.open_issue_detail(n, cx);
+                }
+            }
+            "backspace" if m.platform => self.issues.set_query(String::new()),
+            "backspace" => self.issues.pop_query(),
+            "r" if m.platform => self.reload_issues(cx),
+            // Printable text arrives via the input handler (IME aware).
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// While the screen is open: pick up the origin lookup and finished `gh` runs (off the UI thread), and
+    /// look at the open directories again now and then.
+    fn watch_issues(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let mut tick = 0u32;
+            loop {
+                smol::Timer::after(std::time::Duration::from_millis(250)).await;
+                tick = tick.wrapping_add(1);
+                let alive = this.update_in(cx, |this, _, cx| {
+                    if !this.issues_open {
+                        return;
+                    }
+                    let mut changed = false;
+                    if let Some(found) = this.origin_scan.poll() {
+                        if found != this.issue_discovered {
+                            this.issue_discovered = found;
+                            let merged = crate::gh_repos::merge_candidates(&config::get().github.repos, &this.issue_discovered);
+                            this.issues.set_candidates(merged);
+                            changed = true;
+                        }
+                    }
+                    if tick % 40 == 0 {
+                        let dirs = this.issue_scan_dirs(cx);
+                        this.origin_scan.request(&dirs);
+                    }
+                    if this.issues.poll() {
+                        changed = true;
+                    }
+                    if changed {
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
     fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar = !self.sidebar;
         if self.tree_showing() {
@@ -5508,6 +5662,7 @@ impl Workspace {
     }
 
     fn new_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.issues_open = false;
         self.commit_rename();
         self.group_seq += 1;
         let pane = Pane::Term(self.new_pane(window, cx, None, None));
@@ -5530,6 +5685,7 @@ impl Workspace {
 
     fn select_group(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if ix < self.groups.len() {
+            self.issues_open = false;
             if self.renaming.as_ref().is_some_and(|(r, _)| *r != ix) {
                 self.commit_rename();
             }
@@ -5662,6 +5818,9 @@ impl Workspace {
         }
         if self.bot_edit.is_some() && panel_focused {
             return self.on_edit_key(ks, window, cx);
+        }
+        if self.issues_open && panel_focused && self.renaming.is_none() {
+            return self.on_issues_key(ks, window, cx);
         }
         if self.renaming.is_some() {
             match ks.key.as_str() {
@@ -6324,6 +6483,34 @@ impl Workspace {
                     .into_any_element()
             })
             .collect();
+        // The entry to the Issue screen: the top of the sidebar, with every `ui.tab_layout`.
+        let issues_entry = {
+            let on = self.issues_open;
+            let t = this.clone();
+            div()
+                .id("issues-entry")
+                .flex_none()
+                .w_full()
+                .h(px(ui_tokens::ROW_H + 4.))
+                .px(px(ui_tokens::ROW_PAD_X))
+                .mb(px(2.))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.))
+                .rounded(px(ui_tokens::radius_md()))
+                .text_size(px(ui_tokens::TEXT_MD))
+                .text_color(if on { fg } else { fg_dim })
+                .when(on, |d| d.bg(sel_bg).font_weight(gpui_kit::FontWeight::MEDIUM))
+                .when(!on, |d| d.hover(|h| h.bg(hover).text_color(fg)))
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    cx.stop_propagation();
+                    t.update(cx, |t, cx| t.toggle_issues(window, cx));
+                })
+                .child(div().flex_none().w(px(14.)).flex().justify_center().text_size(px(12.)).child("◎"))
+                .child("Issues")
+        };
         let sidebar = div()
             .id("sidebar")
             .flex_none()
@@ -6337,6 +6524,7 @@ impl Workspace {
             .bg(side_bg)
             .border_r_1()
             .border_color(edge)
+            .child(issues_entry)
             .when(!tabs_on, |d| d.child(seg))
             .when(groups_mode, |d| {
                 d
@@ -6589,6 +6777,355 @@ impl Workspace {
     }
 
     /// The sidebar's file tree: root bar (path, refresh, match pane, reveal) and the rows.
+    /// The Issue list screen (#206): repository switch, state filter, title filter and the rows. It replaces the
+    /// tab area while open.
+    fn render_issues(&self, cx: &mut Context<Self>) -> AnyElement {
+        use crate::gh_issues::{IssueState, StateFilter};
+        use crate::issues_screen::{describe_error, short_time, Load};
+        let th = &config::get().theme;
+        let towards = surface_towards(th);
+        let (sel_text, dim_text) = sidebar_text(th);
+        let (fg, fg_dim) = (hsla(sel_text), hsla(dim_text));
+        let faint = hsla(mix(th.foreground, th.background, ui_tokens::TEXT_FAINT));
+        let panel = hsla(mix(th.background, towards, ui_tokens::SURFACE_1));
+        let sel_bg = hsla(mix(th.background, towards, ui_tokens::SURFACE_3));
+        let hover = hsla(mix(th.background, towards, ui_tokens::SURFACE_2));
+        let edge = hsla(mix(th.background, towards, ui_tokens::BORDER_SUBTLE));
+        let outline = hsla(mix(th.background, towards, ui_tokens::BORDER));
+        let accent = hsla(accent_color());
+        let open_c = hsla(th.ansi[2]);
+        let closed_c = hsla(th.attention_done);
+        let this = cx.entity();
+        let st = &self.issues;
+
+        // Repository switch: always names the selected repository, even with a single candidate.
+        let selected = st.repos.selected().map(|r| r.to_string());
+        let many = st.repos.candidates().len() > 1;
+        let repo_btn = {
+            let t = this.clone();
+            div()
+                .id("issues-repo")
+                .flex_none()
+                .max_w(px(260.))
+                .h(px(24.))
+                .px(px(8.))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.))
+                .rounded(px(ui_tokens::radius_md()))
+                .border_1()
+                .border_color(outline)
+                .text_size(px(ui_tokens::TEXT_MD))
+                .text_color(if selected.is_some() { fg } else { fg_dim })
+                .when(many, |d| d.cursor_pointer().hover(|h| h.bg(hover)))
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    cx.stop_propagation();
+                    t.update(cx, |t, cx| {
+                        if t.issues.repos.candidates().len() > 1 {
+                            t.issues.menu_open = !t.issues.menu_open;
+                            cx.notify();
+                        }
+                    });
+                })
+                .child(div().min_w(px(0.)).truncate().child(selected.clone().unwrap_or_else(|| "リポジトリ未設定".into())))
+                .when(many, |d| d.child(div().flex_none().text_size(px(10.)).text_color(fg_dim).child("▾")))
+        };
+        let seg_btn = |label: &'static str, f: StateFilter| {
+            let t = this.clone();
+            let on = st.filter == f;
+            div()
+                .id(label)
+                .px(px(8.))
+                .h_full()
+                .flex()
+                .items_center()
+                .rounded(px(ui_tokens::radius_md()))
+                .text_size(px(11.))
+                .text_color(if on { fg } else { fg_dim })
+                .when(on, |d| d.bg(sel_bg).font_weight(gpui_kit::FontWeight::MEDIUM))
+                .when(!on, |d| d.hover(|h| h.bg(hover).text_color(fg)))
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    cx.stop_propagation();
+                    t.update(cx, |t, cx| {
+                        t.issues.set_filter(f);
+                        cx.notify();
+                    });
+                })
+                .child(label)
+        };
+        let seg = div()
+            .flex_none()
+            .h(px(24.))
+            .p(px(2.))
+            .gap(px(2.))
+            .flex()
+            .flex_row()
+            .rounded(px(ui_tokens::radius_lg()))
+            .bg(hover)
+            .child(seg_btn("open", StateFilter::Open))
+            .child(seg_btn("closed", StateFilter::Closed))
+            .child(seg_btn("all", StateFilter::All));
+        let query_box = div()
+            .id("issues-query")
+            .flex_1()
+            .min_w(px(80.))
+            .h(px(24.))
+            .px(px(8.))
+            .flex()
+            .flex_row()
+            .items_center()
+            .rounded(px(ui_tokens::radius_md()))
+            .border_1()
+            .border_color(outline)
+            .text_size(px(ui_tokens::TEXT_MD))
+            .whitespace_nowrap()
+            .overflow_hidden()
+            .child(if st.query.is_empty() {
+                div().text_color(faint).child("題・ラベル・#番号で絞り込み").into_any_element()
+            } else {
+                div().text_color(fg).child(format!("{}▏", st.query)).into_any_element()
+            });
+        let reload = {
+            let t = this.clone();
+            div()
+                .id("issues-reload")
+                .flex_none()
+                .size(px(24.))
+                .rounded(px(ui_tokens::radius_md()))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(13.))
+                .text_color(fg_dim)
+                .hover(|h| h.bg(hover).text_color(fg))
+                .tooltip(|_, cx| cx.new(|_| crate::editor::PathTip("再読み込み (⌘R)".into())).into())
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    cx.stop_propagation();
+                    t.update(cx, |t, cx| t.reload_issues(cx));
+                })
+                .child("↻")
+        };
+        let visible = st.visible();
+        let count_text = match &st.load {
+            Load::Loading => "読み込み中…".to_string(),
+            Load::Loaded if st.query.trim().is_empty() => format!("{} 件", st.list.len()),
+            Load::Loaded => format!("{} / {} 件", visible.len(), st.list.len()),
+            _ => String::new(),
+        };
+        let header = div()
+            .flex_none()
+            .w_full()
+            .h(px(40.))
+            .px(px(12.))
+            .gap(px(8.))
+            .flex()
+            .flex_row()
+            .items_center()
+            .border_b_1()
+            .border_color(edge)
+            .child(repo_btn)
+            .child(seg)
+            .child(query_box)
+            .child(div().flex_none().min_w(px(64.)).text_size(px(11.)).text_color(fg_dim).child(count_text))
+            .child(reload);
+
+        // The body: the rows, or what stands in their place (one message per kind of failure).
+        let message = |head: String, hint: String, detail: Option<String>| {
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(6.))
+                .px(px(24.))
+                .child(div().text_size(px(14.)).text_color(fg).child(head))
+                .when(!hint.is_empty(), |d| d.child(div().text_size(px(ui_tokens::TEXT_MD)).text_color(fg_dim).child(hint)))
+                .when_some(detail, |d, m| d.child(div().max_w(px(560.)).text_size(px(11.)).text_color(faint).child(m)))
+                .into_any_element()
+        };
+        let body = match &st.load {
+            Load::NoRepo => message(
+                "対象のリポジトリがありません".into(),
+                "設定の `github.repos` に owner/name を書くか、GitHub のリポジトリでターミナルを開いてください".into(),
+                None,
+            ),
+            Load::Failed(e) => {
+                let (head, hint) = describe_error(e);
+                let detail = e.to_string();
+                message(head.into(), hint.into(), (!detail.trim().is_empty() && !matches!(e, crate::gh_issues::GhError::NotInstalled)).then_some(detail))
+            }
+            Load::Loading if st.list.is_empty() => message("読み込み中…".into(), String::new(), None),
+            _ if visible.is_empty() => {
+                let head = if st.list.is_empty() { "Issue がありません" } else { "一致する Issue がありません" };
+                message(head.into(), String::new(), None)
+            }
+            _ => {
+                #[derive(Clone)]
+                struct Row {
+                    number: u64,
+                    title: String,
+                    state: IssueState,
+                    labels: Vec<(String, Option<u32>)>,
+                    assignees: String,
+                    updated: String,
+                }
+                let rows: Rc<Vec<Row>> = Rc::new(
+                    visible
+                        .iter()
+                        .map(|i| Row {
+                            number: i.number,
+                            title: i.title.clone(),
+                            state: i.state,
+                            labels: i.labels.iter().take(3).map(|l| (l.name.clone(), l.color.as_deref().and_then(|c| u32::from_str_radix(c, 16).ok()))).collect(),
+                            assignees: i.assignees.iter().map(|a| format!("@{a}")).collect::<Vec<_>>().join(" "),
+                            updated: short_time(&i.updated_at),
+                        })
+                        .collect(),
+                );
+                let cursor = st.cursor;
+                let row_this = this.clone();
+                uniform_list("issues-rows", rows.len(), move |range, _, _| {
+                    range
+                        .map(|ix| {
+                            let r = &rows[ix];
+                            let t = row_this.clone();
+                            let on = ix == cursor;
+                            let (state_text, state_c) = match r.state {
+                                IssueState::Open => ("● open", open_c),
+                                IssueState::Closed => ("✓ closed", closed_c),
+                            };
+                            div()
+                                .id(ElementId::NamedInteger("issue-row".into(), ix as u64))
+                                .w_full()
+                                .h(px(30.))
+                                .px(px(12.))
+                                .gap(px(10.))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .rounded(px(ui_tokens::radius_sm()))
+                                .text_size(px(ui_tokens::TEXT_MD))
+                                .when(on, |d| d.bg(sel_bg))
+                                .when(!on, |d| d.hover(|h| h.bg(hover)))
+                                .when(on && ui_tokens::ACCENT_BAR > 0.0, |d| d.child(div().absolute().left_0().top(px(5.)).bottom(px(5.)).w(px(ui_tokens::ACCENT_BAR)).rounded(px(1.)).bg(accent)))
+                                .cursor_pointer()
+                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                    t.update(cx, |t, cx| {
+                                        if let Some(n) = t.issues.open_row(ix) {
+                                            t.open_issue_detail(n, cx);
+                                        }
+                                        cx.notify();
+                                    });
+                                })
+                                .child(div().flex_none().w(px(52.)).text_color(fg_dim).child(format!("#{}", r.number)))
+                                .child(div().flex_1().min_w(px(0.)).truncate().text_color(fg).child(r.title.clone()))
+                                .child(div().flex_none().flex().flex_row().gap(px(6.)).children(r.labels.iter().map(|(name, color)| {
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(4.))
+                                        .text_size(px(11.))
+                                        .text_color(fg_dim)
+                                        .child(div().size(px(7.)).rounded(px(4.)).bg(color.map(hsla).unwrap_or(fg_dim)))
+                                        .child(name.clone())
+                                })))
+                                .child(div().flex_none().w(px(120.)).truncate().text_size(px(11.)).text_color(fg_dim).child(r.assignees.clone()))
+                                .child(div().flex_none().w(px(62.)).text_size(px(11.)).text_color(state_c).child(state_text))
+                                .child(div().flex_none().w(px(104.)).text_size(px(11.)).text_color(fg_dim).child(r.updated.clone()))
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .track_scroll(&self.issues_scroll)
+                .size_full()
+                .into_any_element()
+            }
+        };
+
+        let footer = st.opened.map(|n| {
+            div()
+                .flex_none()
+                .w_full()
+                .h(px(24.))
+                .px(px(12.))
+                .flex()
+                .items_center()
+                .border_t_1()
+                .border_color(edge)
+                .text_size(px(11.))
+                .text_color(fg_dim)
+                .child(format!("選択中: #{n}(詳細・編集画面は次の対応で追加されます)"))
+        });
+
+        // The repository drop-down, drawn over the list.
+        let menu = (st.menu_open && many).then(|| {
+            div()
+                .id("issues-repo-menu")
+                .absolute()
+                .top(px(38.))
+                .left(px(12.))
+                .w(px(300.))
+                .max_h(px(320.))
+                .overflow_y_scroll()
+                .p(px(4.))
+                .flex()
+                .flex_col()
+                .gap(px(1.))
+                .rounded(px(ui_tokens::radius_lg()))
+                .bg(panel)
+                .border_1()
+                .border_color(outline)
+                .shadow_md()
+                .children(st.repos.candidates().iter().enumerate().map(|(i, r)| {
+                    let t = this.clone();
+                    let target = r.clone();
+                    let on = selected.as_deref() == Some(r.to_string().as_str());
+                    div()
+                        .id(ElementId::NamedInteger("issues-repo-item".into(), i as u64))
+                        .h(px(26.))
+                        .px(px(8.))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.))
+                        .rounded(px(ui_tokens::radius_sm()))
+                        .text_size(px(ui_tokens::TEXT_MD))
+                        .text_color(if on { fg } else { fg_dim })
+                        .when(on, |d| d.bg(sel_bg))
+                        .when(!on, |d| d.hover(|h| h.bg(hover).text_color(fg)))
+                        .cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            cx.stop_propagation();
+                            let target = target.clone();
+                            t.update(cx, |t, cx| {
+                                t.issues.select_repo(&target);
+                                cx.notify();
+                            });
+                        })
+                        .child(div().flex_none().w(px(12.)).child(if on { "✓" } else { "" }))
+                        .child(div().flex_1().min_w(px(0.)).truncate().child(r.to_string()))
+                }))
+        });
+
+        div()
+            .id("issues-screen")
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(bg_alpha(th.background))
+            .text_color(fg)
+            .child(header)
+            .child(div().flex_1().min_h(px(0.)).w_full().p(px(6.)).child(body))
+            .children(footer)
+            .children(menu)
+            .into_any_element()
+    }
+
     fn render_filetree(&self, rows: Rc<Vec<Row>>, cx: &mut Context<Self>) -> AnyElement {
         let th = &config::get().theme;
         let ft = th.filetree;
@@ -7170,7 +7707,7 @@ impl Render for Workspace {
         let bot_panel = self.render_bot_panel(window_w, cx);
 
         // Registers the IME input handler while a group name is being edited.
-        let renaming = self.renaming.is_some() || self.prompt.is_some() || self.bot_panel.is_some() || self.bot_edit.is_some();
+        let renaming = self.renaming.is_some() || self.issues_open || self.prompt.is_some() || self.bot_panel.is_some() || self.bot_edit.is_some();
         let (ime_entity, ime_focus) = (cx.entity(), self.focus_handle.clone());
         let ime_canvas = gpui_kit::canvas(
             |_, _, _| {},
@@ -7319,13 +7856,12 @@ impl Render for Workspace {
                             .h_full()
                             .flex()
                             .flex_col()
-                            .children(tab_bar)
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_h(px(0.))
-                                    .child(self.render_node(&tab.root, tab.active.id(), multi, None, cx)),
-                            )
+                            .children(tab_bar.filter(|_| !self.issues_open))
+                            .child(div().flex_1().min_h(px(0.)).child(if self.issues_open {
+                                self.render_issues(cx)
+                            } else {
+                                self.render_node(&tab.root, tab.active.id(), multi, None, cx)
+                            }))
                             .child(status),
                     )
                     .children(bot_panel),
@@ -7505,6 +8041,8 @@ impl EntityInputHandler for Workspace {
             self.refresh_edit_preview();
         } else if let Some((_, t)) = self.renaming.as_mut() {
             t.extend(text.chars().filter(|c| !c.is_control()));
+        } else if self.issues_open {
+            self.issues.push_query(text);
         }
         cx.notify();
     }
@@ -7580,6 +8118,14 @@ impl EntityInputHandler for Workspace {
             return Some(Bounds::new(
                 gpui_kit::point(element_bounds.origin.x + px(x), element_bounds.origin.y + px(y)),
                 gpui_kit::size(px(PROMPT_COL_PX), px(28.0)),
+            ));
+        }
+        if self.renaming.is_none() && self.issues_open {
+            // The title filter of the Issue screen: right of the repository drop-down and the state buttons.
+            let x = (if self.sidebar { self.sidebar_px() } else { 0.0 }) + 12.0 + 520.0;
+            return Some(Bounds::new(
+                gpui_kit::point(element_bounds.origin.x + px(x), element_bounds.origin.y + px(TITLEBAR_INSET + 6.0)),
+                gpui_kit::size(px(7.0), px(22.0)),
             ));
         }
         let (ix, text) = self.renaming.as_ref()?;

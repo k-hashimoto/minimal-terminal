@@ -24,6 +24,7 @@ mod filetabs;
 mod filetree;
 mod gh_issues;
 mod gh_repos;
+mod issues_screen;
 mod gitstatus;
 mod ipc;
 mod keymap;
