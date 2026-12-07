@@ -543,6 +543,10 @@ pub struct ThemeColors {
     pub usage: Option<Color>,
     /// Bar a minimized pane (`toggle_minimize_pane`) folds into.
     pub minimized: Option<MinimizedColorsSection>,
+    /// Colour the sidebar, top bar, hover / selected rows, borders and panels are blended toward (unset => white on dark themes, black on light ones). A saturated tint keeps those surfaces coloured instead of grey.
+    pub surface_tint: Option<Color>,
+    /// Colour of the bar beside a selected row / tab and of the keyboard focus ring (unset => the built-in blue `#3b8eea`).
+    pub accent: Option<Color>,
 }
 
 /// `theme.minimized`: colors of the bar a minimized pane is folded into. Unset values are derived from the

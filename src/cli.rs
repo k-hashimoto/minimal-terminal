@@ -591,6 +591,8 @@ pub fn effective_json(cfg: &Config, raw_startup: Option<&Value>) -> Value {
             "attention": hex(t.attention),
             "attention_done": hex(t.attention_done),
             "usage": hex(t.usage),
+            "surface_tint": t.surface_tint.map(hex),
+            "accent": t.accent.map(hex),
             "minimized": { "background": hex(t.minimized.background), "foreground": hex(t.minimized.foreground) },
         },
         "theme_dirs": cfg.theme_dirs.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),

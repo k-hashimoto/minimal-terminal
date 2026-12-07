@@ -54,14 +54,25 @@ fn float_shadow() -> Vec<gpui_kit::BoxShadow> {
     }]
 }
 
+/// The colour surfaces (sidebar, hover, borders) are blended toward: `theme.surface_tint`, else white on a dark
+/// background and black on a light one.
+fn surface_towards(th: &config::ThemeConfig) -> u32 {
+    th.surface_tint.unwrap_or(if luminance(th.background) < 0.5 { 0xffffff } else { 0x000000 })
+}
+
+/// Colour of the selected-row bar and the focus ring: `theme.accent`, else the built-in blue.
+fn accent_color() -> u32 {
+    config::get().theme.accent.unwrap_or(ui_tokens::ACCENT)
+}
+
 /// Accent bar for a selected row / tab (absolute, so layout is unchanged).
 fn accent_bar_v() -> gpui_kit::Div {
-    div().absolute().left(px(2.)).top(px(5.)).bottom(px(5.)).w(px(ui_tokens::ACCENT_BAR)).rounded(px(1.)).bg(hsla(ui_tokens::ACCENT))
+    div().absolute().left(px(2.)).top(px(5.)).bottom(px(5.)).w(px(ui_tokens::ACCENT_BAR)).rounded(px(1.)).bg(hsla(accent_color()))
 }
 
 /// Inner accent ring for the keyboard-focused row (absolute overlay: layout and hit area unchanged).
 fn focus_ring() -> gpui_kit::Div {
-    let mut c = hsla(ui_tokens::ACCENT);
+    let mut c = hsla(accent_color());
     c.a = ui_tokens::FOCUS_RING_ALPHA;
     div().absolute().inset_0().rounded(px(ui_tokens::radius_sm())).border(px(ui_tokens::FOCUS_RING_W)).border_color(c)
 }
@@ -81,7 +92,7 @@ fn pane_divider(highlight: bool) -> ResizeHandleRenderer {
         let color = if highlight {
             mix(th.background, th.foreground, if idle { 0.5 } else { 0.7 })
         } else {
-            let towards = if luminance(th.background) < 0.5 { 0xffffff } else { 0x000000 };
+            let towards = surface_towards(th);
             mix(th.background, towards, if idle { ui_tokens::BORDER } else { ui_tokens::SURFACE_4 })
         };
         let line = div().flex_none().bg(hsla(color));
@@ -3611,7 +3622,7 @@ impl Workspace {
             return None;
         }
         let th = &config::get().theme;
-        let towards = if luminance(th.background) < 0.5 { 0xffffff } else { 0x000000 };
+        let towards = surface_towards(th);
         let this = cx.entity();
         let focus = match (&self.bot_panel, self.bot_edit.as_ref().map(|e| &e.state)) {
             (Some(f), _) => f.focus,
@@ -3626,7 +3637,7 @@ impl Workspace {
             input_bg: hsla(mix(th.background, towards, ui_tokens::SURFACE_1)),
             btn_bg: hsla(mix(th.background, towards, ui_tokens::SURFACE_3)),
             btn_hover: hsla(mix(th.background, towards, ui_tokens::SURFACE_4)),
-            accent: hsla(ui_tokens::ACCENT),
+            accent: hsla(accent_color()),
             marked: self.rename_marked.as_ref().map(|(m, _)| m.clone()),
             focus,
         };
@@ -3874,7 +3885,7 @@ impl Workspace {
         }
         let th = &config::get().theme;
         let dark = luminance(th.background) < 0.5;
-        let towards = if dark { 0xffffff } else { 0x000000 };
+        let towards = surface_towards(th);
         let fg = hsla(th.foreground);
         let fg_dim = hsla(mix(th.foreground, th.background, ui_tokens::TEXT_DIM));
         let panel = hsla(mix(th.background, towards, ui_tokens::SURFACE_2));
@@ -3882,7 +3893,7 @@ impl Workspace {
         let input_bg = hsla(mix(th.background, towards, ui_tokens::SURFACE_1));
         let btn_bg = hsla(mix(th.background, towards, ui_tokens::SURFACE_3));
         let btn_hover = hsla(mix(th.background, towards, ui_tokens::SURFACE_4));
-        let accent = hsla(ui_tokens::ACCENT);
+        let accent = hsla(accent_color());
         let this = cx.entity();
 
         let backdrop = div()
@@ -5219,7 +5230,7 @@ impl Workspace {
     fn render_tree_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let m = self.tree_menu.as_ref()?;
         let th = &config::get().theme;
-        let towards = if luminance(th.background) < 0.5 { 0xffffff } else { 0x000000 };
+        let towards = surface_towards(th);
         let fg = hsla(th.foreground);
         let panel = hsla(mix(th.background, towards, ui_tokens::SURFACE_2));
         let edge = hsla(mix(th.background, towards, ui_tokens::BORDER));
@@ -5667,7 +5678,7 @@ impl Workspace {
     fn render_chrome(&self, tree_rows: Option<Rc<Vec<Row>>>, window_w: f32, cx: &mut Context<Self>) -> (impl IntoElement + use<>, Option<AnyElement>) {
         let th = &config::get().theme;
         let dark = luminance(th.background) < 0.5;
-        let towards = if dark { 0xffffff } else { 0x000000 };
+        let towards = surface_towards(th);
         let fg = hsla(th.foreground);
         let fg_dim = hsla(mix(th.foreground, th.background, ui_tokens::TEXT_DIM));
         let btn_bg = if ui_tokens::TOPBAR_BTN_SURFACE > 0.0 {
@@ -6390,7 +6401,7 @@ impl Workspace {
     /// horizontally when the tabs do not fit.
     fn render_group_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
         let th = &config::get().theme;
-        let towards = if luminance(th.background) < 0.5 { 0xffffff } else { 0x000000 };
+        let towards = surface_towards(th);
         let fg = hsla(th.foreground);
         let fg_dim = hsla(mix(th.foreground, th.background, ui_tokens::TEXT_DIM));
         let sel_bg = hsla(mix(th.background, towards, ui_tokens::SURFACE_3));
@@ -6566,7 +6577,7 @@ impl Workspace {
     fn render_filetree(&self, rows: Rc<Vec<Row>>, cx: &mut Context<Self>) -> AnyElement {
         let th = &config::get().theme;
         let ft = th.filetree;
-        let towards = if luminance(th.background) < 0.5 { 0xffffff } else { 0x000000 };
+        let towards = surface_towards(th);
         let hover = hsla(mix(th.background, towards, ui_tokens::SURFACE_2));
         let colors = TreeColors {
             fg: hsla(ft.foreground),
@@ -6965,7 +6976,7 @@ impl Render for Workspace {
         let tab_bar = (group.tabs.len() > 1 || dragging_pane).then(|| {
             let th = &config::get().theme;
             let dark = luminance(th.background) < 0.5;
-            let towards = if dark { 0xffffff } else { 0x000000 };
+            let towards = surface_towards(th);
             let bar_bg = bg_alpha(mix(th.background, towards, ui_tokens::SURFACE_1));
             let sel_bg = bg_alpha(th.background);
             let hover_bg = bg_alpha(mix(th.background, towards, ui_tokens::SURFACE_2));
@@ -7051,7 +7062,7 @@ impl Render for Workspace {
                                     cx.new(|_| PaneDragView(t))
                                 })
                                 .drag_over::<TabDrag>(move |s, d, _, _| {
-                                    let s = s.border_color(hsla(ui_tokens::ACCENT));
+                                    let s = s.border_color(hsla(accent_color()));
                                     if d.from < i { s.border_r_2() } else { s.border_l_2() }
                                 })
                                 .on_drop::<TabDrag>(move |d, window, cx| {
@@ -7071,7 +7082,7 @@ impl Render for Workspace {
                                             .right(px(tab_radius()))
                                             .h(px(ui_tokens::ACCENT_BAR))
                                             .rounded(px(1.))
-                                            .bg(hsla(ui_tokens::ACCENT)),
+                                            .bg(hsla(accent_color())),
                                     )
                                 })
                                 .child(div().flex_1().min_w(px(0.)).truncate().child(label))

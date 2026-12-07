@@ -223,13 +223,17 @@ theme:
       code: "#f9f002"
   filetree:
     foreground: "#c9f4ff"
-    directory: "#01cdfe"
-    selection: "#1d1640"
-    active_file: "#f9f002"
+    directory: "#00f0ff"
+    selection: "#241d5e"
+    active_file: "#e0ffff"
     muted: "#4b5a8a"
     git_modified: "#ff9f1c"
-    git_added: "#05ffa1"
-  attention: "#f9f002"
+    git_added: "#39ff14"
+  # Sidebar, top bar, hover / selected rows and borders are blended toward this violet-blue (not white), so they stay
+  # indigo instead of turning grey; the bar beside a selected row and the focus ring are neon cyan.
+  surface_tint: "#6c4bff"
+  accent: "#00f0ff"
+  attention: "#fce300"
   attention_done: "#01cdfe"
   usage: "#b967ff"
   minimized:
