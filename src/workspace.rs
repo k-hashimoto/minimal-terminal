@@ -5741,6 +5741,12 @@ impl Workspace {
                 "escape" => self.issues.cancel_add(),
                 "backspace" if m.platform => self.issues.adding = Some(String::new()),
                 "backspace" => self.issues.pop_add(),
+                "v" if m.platform => {
+                    if let Some(t) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                        let one_line: String = t.chars().filter(|c| !c.is_control()).collect();
+                        self.issues.push_add(one_line.trim());
+                    }
+                }
                 _ => return,
             }
             cx.stop_propagation();
@@ -7340,10 +7346,12 @@ impl Workspace {
                             .text_color(fg_dim)
                             .hover(|h| h.bg(hover).text_color(fg))
                             .cursor_pointer()
-                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                                 cx.stop_propagation();
                                 t.update(cx, |t, cx| {
                                     t.issues.start_add();
+                                    // The click must hand the keys (and the IME input handler) to the screen.
+                                    window.focus(&t.focus_handle, cx);
                                     cx.notify();
                                 });
                             })
