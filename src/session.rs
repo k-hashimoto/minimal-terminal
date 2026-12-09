@@ -49,6 +49,9 @@ pub struct Session {
     /// Repository (`owner/name`) selected on the GitHub Issue screens (absent = the first candidate).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub github_repo: Option<String>,
+    /// Repositories (`owner/name`) added on the Issue screen, in the order they were added.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub github_repos: Vec<String>,
     pub groups: Vec<Group>,
 }
 
@@ -471,6 +474,8 @@ impl Session {
         self.filetree_expanded.truncate(crate::filetree::MAX_PERSISTED_EXPANDED);
         // Only a well-formed `owner/name` is kept; anything else means "first candidate".
         self.github_repo = self.github_repo.take().and_then(|s| crate::gh_issues::RepoId::parse(&s)).map(|r| r.to_string());
+        let added: Vec<crate::gh_issues::RepoId> = self.github_repos.iter().filter_map(|s| crate::gh_issues::RepoId::parse(s)).collect();
+        self.github_repos = crate::gh_repos::merge_candidates(&added, &[]).into_iter().take(crate::config::GITHUB_REPOS_MAX).map(|r| r.to_string()).collect();
         Ok(())
     }
 }
@@ -642,6 +647,7 @@ mod tests {
             filetree_expanded: vec!["/tmp".into(), "/tmp/a".into()],
             bot_side: Some(SideState { bots_open: false, ..Default::default() }),
             github_repo: Some("octo/hello".into()),
+            github_repos: vec!["octo/hello".into(), "acme/tools.rs".into()],
             groups: vec![
                 Group {
                     name: "Dev".into(),
@@ -953,6 +959,21 @@ mod tests {
         assert_eq!(s.window, Some(WindowState { width: 900.0, height: 600.0, x: None, y: None, mode: WindowMode::Windowed }));
         // an unknown mode is a structure error (older/newer builds start normally)
         assert!(with(r#""window":{"width":900,"height":600,"mode":"tiled"},"#).unwrap_err().contains("structure"));
+    }
+
+    #[test]
+    fn added_github_repos_are_kept_in_order_and_sanitized() {
+        let mut s = sample();
+        let json = serde_json::to_string(&s).unwrap();
+        assert_eq!(parse(json.as_bytes()).unwrap().github_repos, vec!["octo/hello", "acme/tools.rs"]);
+        s.github_repos = vec!["a/one".into(), "bad".into(), "A/ONE".into(), "b/two".into(), "x y/z".into()];
+        s.sanitize().unwrap();
+        assert_eq!(s.github_repos, vec!["a/one", "b/two"]);
+        // none: the key is not written, and an old file without it reads as empty
+        s.github_repos.clear();
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(!json.contains("github_repos"));
+        assert!(parse(json.as_bytes()).unwrap().github_repos.is_empty());
     }
 
     #[test]

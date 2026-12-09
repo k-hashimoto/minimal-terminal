@@ -53,6 +53,15 @@ pub struct IssuesState {
     pub opened: Option<u64>,
     /// The repository drop-down is open.
     pub menu_open: bool,
+    /// Repositories added on the screen (saved with the session), in the order they were added.
+    pub added: Vec<crate::gh_issues::RepoId>,
+    /// `Some` while the "add a repository" input is open: what has been typed.
+    pub adding: Option<String>,
+    /// Why the last add was refused.
+    pub add_error: Option<String>,
+    /// The `github.repos` setting and the `origin`s found behind open directories (the other two sources).
+    configured: Vec<crate::gh_issues::RepoId>,
+    discovered: Vec<crate::gh_issues::RepoId>,
     client: GhClient,
     /// Id of the request whose answer is wanted.
     inflight: Option<u64>,
@@ -69,6 +78,11 @@ impl IssuesState {
             cursor: 0,
             opened: None,
             menu_open: false,
+            added: Vec::new(),
+            adding: None,
+            add_error: None,
+            configured: Vec::new(),
+            discovered: Vec::new(),
             client,
             inflight: None,
         }
@@ -106,9 +120,109 @@ impl IssuesState {
         self.clamp_cursor();
     }
 
+    /// Candidates in order: the setting, what was added here, then what was discovered (no duplicates).
+    fn recompute(&mut self) -> bool {
+        let mut mine = self.configured.clone();
+        mine.extend(self.added.iter().cloned());
+        self.set_candidates(crate::gh_repos::merge_candidates(&mine, &self.discovered))
+    }
+
+    pub fn set_configured(&mut self, repos: Vec<crate::gh_issues::RepoId>) -> bool {
+        self.configured = repos;
+        self.recompute()
+    }
+
+    pub fn set_discovered(&mut self, repos: Vec<crate::gh_issues::RepoId>) -> bool {
+        self.discovered = repos;
+        self.recompute()
+    }
+
+    /// Repositories restored from the session file.
+    pub fn restore_added(&mut self, repos: Vec<crate::gh_issues::RepoId>) {
+        self.added = crate::gh_repos::merge_candidates(&repos, &[]);
+        self.recompute();
+    }
+
+    /// Open the input for a new repository.
+    pub fn start_add(&mut self) {
+        self.adding = Some(String::new());
+        self.add_error = None;
+    }
+
+    pub fn cancel_add(&mut self) {
+        self.adding = None;
+        self.add_error = None;
+    }
+
+    /// Typed text for the add input (control characters dropped).
+    pub fn push_add(&mut self, text: &str) {
+        if let Some(a) = self.adding.as_mut() {
+            a.extend(text.chars().filter(|c| !c.is_control()));
+            self.add_error = None;
+        }
+    }
+
+    pub fn pop_add(&mut self) {
+        if let Some(a) = self.adding.as_mut() {
+            a.pop();
+            self.add_error = None;
+        }
+    }
+
+    /// What was typed -> a repository: `owner/name`, or a GitHub URL (`https://github.com/o/r`, `git@github.com:o/r.git`).
+    pub fn parse_typed(text: &str) -> Option<crate::gh_issues::RepoId> {
+        let t = text.trim();
+        crate::gh_issues::RepoId::parse(t).or_else(|| crate::gh_repos::parse_remote_url(t)).or_else(|| {
+            // `github.com/o/r` without a scheme
+            t.strip_prefix("github.com/").and_then(|r| crate::gh_issues::RepoId::parse(r.trim_end_matches('/').trim_end_matches(".git")))
+        })
+    }
+
+    /// Add the typed repository and select it. On refusal the input stays open with the reason in `add_error`.
+    pub fn commit_add(&mut self) -> Result<crate::gh_issues::RepoId, String> {
+        let typed = self.adding.clone().unwrap_or_default();
+        let Some(repo) = Self::parse_typed(&typed) else {
+            let e = if typed.trim().is_empty() { "リポジトリ名を入力してください (owner/name)" } else { "owner/name か GitHub の URL で入力してください" };
+            self.add_error = Some(e.to_string());
+            return Err(e.to_string());
+        };
+        // A repository that is already a candidate is only selected (under its own spelling).
+        let repo = match self.repos.candidates().iter().find(|c| c.key() == repo.key()) {
+            Some(c) => c.clone(),
+            None => {
+                self.added.push(repo.clone());
+                self.recompute();
+                repo
+            }
+        };
+        self.adding = None;
+        self.add_error = None;
+        self.menu_open = false;
+        self.select_repo(&repo);
+        Ok(repo)
+    }
+
+    /// Forget a repository that was added here. (Ones from the setting or an `origin` cannot be removed here.)
+    /// The selection moves to the first candidate when it was the removed one.
+    pub fn remove_added(&mut self, repo: &crate::gh_issues::RepoId) -> bool {
+        let before = self.added.len();
+        self.added.retain(|a| a.key() != repo.key());
+        if self.added.len() == before {
+            return false;
+        }
+        self.recompute();
+        true
+    }
+
+    /// Whether `repo` can be removed from the drop-down: added here and not also given by the setting / an `origin`.
+    pub fn is_removable(&self, repo: &crate::gh_issues::RepoId) -> bool {
+        self.added.iter().any(|a| a.key() == repo.key())
+            && !self.configured.iter().chain(&self.discovered).any(|c| c.key() == repo.key())
+    }
+
     /// New candidates (settings + discovered `origin`s). Reloads when the selected repository changed.
     /// Returns whether anything visible changed.
-    pub fn set_candidates(&mut self, candidates: Vec<crate::gh_issues::RepoId>) -> bool {
+    fn set_candidates(&mut self, candidates: Vec<crate::gh_issues::RepoId>) -> bool {
         let (before_sel, before_cands) = (self.repos.selected().cloned(), self.repos.candidates().to_vec());
         self.repos.set_candidates(candidates);
         let changed = before_sel != self.repos.selected().cloned();
@@ -385,6 +499,80 @@ mod tests {
         s.push_query("ab\n");
         s.pop_query();
         assert_eq!(s.query, "a");
+    }
+
+    #[test]
+    fn typed_repositories_are_parsed() {
+        for t in ["o/a", " o/a ", "https://github.com/o/a", "https://github.com/o/a.git", "git@github.com:o/a.git", "github.com/o/a/", "github.com/o/a.git"] {
+            assert_eq!(IssuesState::parse_typed(t), Some(r("o/a")), "{t}");
+        }
+        for t in ["", "  ", "o", "o/", "a/b/c", "https://gitlab.com/o/a", "o a/b", "-o/a"] {
+            assert_eq!(IssuesState::parse_typed(t), None, "{t}");
+        }
+    }
+
+    #[test]
+    fn adding_a_repository_selects_and_loads_it() {
+        let (mut s, calls) = state();
+        s.set_configured(vec![r("o/a")]);
+        wait(&mut s);
+        s.start_add();
+        s.push_add("https://github.com/o/b\n");
+        assert_eq!(s.adding.as_deref(), Some("https://github.com/o/b"));
+        assert_eq!(s.commit_add(), Ok(r("o/b")));
+        assert!(s.adding.is_none() && !s.menu_open);
+        assert_eq!(s.repos.candidates(), &[r("o/a"), r("o/b")]);
+        assert_eq!(s.repos.selected_string().as_deref(), Some("o/b"));
+        assert_eq!(s.load, Load::Loading);
+        wait(&mut s);
+        assert_eq!(s.list.iter().map(|i| i.number).collect::<Vec<_>>(), vec![9]);
+        assert!(calls.lock().unwrap().last().unwrap().args.join(" ").contains("-R o/b"));
+        assert_eq!(s.added, vec![r("o/b")]);
+    }
+
+    #[test]
+    fn a_bad_or_known_repository_is_handled_in_the_input() {
+        let (mut s, calls) = state();
+        s.set_configured(vec![r("o/a")]);
+        wait(&mut s);
+        s.start_add();
+        assert!(s.commit_add().is_err(), "empty");
+        assert!(s.add_error.is_some() && s.adding.is_some(), "the input stays open with the reason");
+        s.push_add("not a repo");
+        assert!(s.add_error.is_none(), "typing clears the reason");
+        assert!(s.commit_add().is_err());
+        s.pop_add();
+        // an already known repository is only selected, not added twice
+        s.adding = Some("O/A".into());
+        assert_eq!(s.commit_add(), Ok(r("o/a")));
+        assert!(s.added.is_empty());
+        assert_eq!(calls.lock().unwrap().len(), 1, "no reload: the selection did not change");
+        s.start_add();
+        s.cancel_add();
+        assert!(s.adding.is_none() && s.add_error.is_none());
+    }
+
+    #[test]
+    fn removing_an_added_repository() {
+        let (mut s, _) = state();
+        s.set_configured(vec![r("o/a")]);
+        s.set_discovered(vec![r("o/b")]);
+        s.restore_added(vec![r("o/c"), r("o/b"), r("o/c")]);
+        assert_eq!(s.added, vec![r("o/c"), r("o/b")]);
+        assert_eq!(s.repos.candidates(), &[r("o/a"), r("o/c"), r("o/b")]);
+        assert!(s.is_removable(&r("o/c")));
+        assert!(!s.is_removable(&r("o/a")), "from the setting");
+        assert!(!s.is_removable(&r("o/b")), "also found as an origin");
+        s.select_repo(&r("o/c"));
+        assert!(s.remove_added(&r("o/c")));
+        assert_eq!(s.repos.candidates(), &[r("o/a"), r("o/b")]);
+        assert_eq!(s.repos.selected_string().as_deref(), Some("o/a"), "the selection rounds to the first");
+        assert!(!s.remove_added(&r("o/a")), "not an added one");
+        // removing the last candidate leaves nothing selected
+        let (mut s, _) = state();
+        s.restore_added(vec![r("o/c")]);
+        assert!(s.remove_added(&r("o/c")));
+        assert_eq!((s.repos.selected(), &s.load), (None, &Load::NoRepo));
     }
 
     #[test]

@@ -1638,6 +1638,7 @@ impl Workspace {
             filetree_expanded: self.tree.expanded_paths(),
             bot_side: if self.side_owner == Some(SideOwner::Bots) { Some(live_side) } else { self.bot_side.clone() },
             github_repo: self.issues.repos.selected_string(),
+            github_repos: self.issues.added.iter().map(|r| r.to_string()).collect(),
             groups,
         }
     }
@@ -1782,6 +1783,7 @@ impl Workspace {
         self.tree.set_expanded(s.filetree_expanded.clone());
         self.bot_side = s.bot_side.clone();
         self.issues.repos = crate::gh_repos::RepoSelection::restored(s.github_repo.as_deref());
+        self.issues.restore_added(s.github_repos.iter().filter_map(|r| crate::gh_issues::RepoId::parse(r)).collect());
         self.tree_rows = None;
         if !missing.is_empty() {
             for m in &missing {
@@ -5532,8 +5534,7 @@ impl Workspace {
 
     /// Candidates = `github.repos` + what was discovered; the origin lookup is (re)started.
     fn refresh_issue_repos(&mut self, cx: &App) {
-        let merged = crate::gh_repos::merge_candidates(&config::get().github.repos, &self.issue_discovered);
-        self.issues.set_candidates(merged);
+        self.issues.set_configured(config::get().github.repos.clone());
         let dirs = self.issue_scan_dirs(cx);
         self.origin_scan.request(&dirs);
     }
@@ -5730,6 +5731,22 @@ impl Workspace {
             return self.on_detail_key(ks, window, cx);
         }
         let m = &ks.modifiers;
+        if self.issues.adding.is_some() {
+            // The "add a repository" input holds the keys; the text arrives via the input handler.
+            match ks.key.as_str() {
+                "enter" => match self.issues.commit_add() {
+                    Ok(repo) => self.set_notice(format!("{repo} を追加しました"), cx),
+                    Err(_) => {}
+                },
+                "escape" => self.issues.cancel_add(),
+                "backspace" if m.platform => self.issues.adding = Some(String::new()),
+                "backspace" => self.issues.pop_add(),
+                _ => return,
+            }
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         match ks.key.as_str() {
             "escape" => {
                 if self.issues.menu_open {
@@ -5778,9 +5795,8 @@ impl Workspace {
                     let mut changed = false;
                     if let Some(found) = this.origin_scan.poll() {
                         if found != this.issue_discovered {
-                            this.issue_discovered = found;
-                            let merged = crate::gh_repos::merge_candidates(&config::get().github.repos, &this.issue_discovered);
-                            this.issues.set_candidates(merged);
+                            this.issue_discovered = found.clone();
+                            this.issues.set_discovered(found);
                             changed = true;
                         }
                     }
@@ -6964,7 +6980,6 @@ impl Workspace {
 
         // Repository switch: always names the selected repository, even with a single candidate.
         let selected = st.repos.selected().map(|r| r.to_string());
-        let many = st.repos.candidates().len() > 1;
         let repo_btn = {
             let t = this.clone();
             div()
@@ -6982,18 +6997,19 @@ impl Workspace {
                 .border_color(outline)
                 .text_size(px(ui_tokens::TEXT_MD))
                 .text_color(if selected.is_some() { fg } else { fg_dim })
-                .when(many, |d| d.cursor_pointer().hover(|h| h.bg(hover)))
+                .cursor_pointer()
+                .hover(|h| h.bg(hover))
+                .tooltip(|_, cx| cx.new(|_| crate::editor::PathTip("リポジトリの切り替え・追加".into())).into())
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     cx.stop_propagation();
                     t.update(cx, |t, cx| {
-                        if t.issues.repos.candidates().len() > 1 {
-                            t.issues.menu_open = !t.issues.menu_open;
-                            cx.notify();
-                        }
+                        t.issues.menu_open = !t.issues.menu_open;
+                        t.issues.cancel_add();
+                        cx.notify();
                     });
                 })
                 .child(div().min_w(px(0.)).truncate().child(selected.clone().unwrap_or_else(|| "リポジトリ未設定".into())))
-                .when(many, |d| d.child(div().flex_none().text_size(px(10.)).text_color(fg_dim).child("▾")))
+                .child(div().flex_none().text_size(px(10.)).text_color(fg_dim).child("▾"))
         };
         let seg_btn = |label: &'static str, f: StateFilter| {
             let t = this.clone();
@@ -7114,7 +7130,7 @@ impl Workspace {
         let body = match &st.load {
             Load::NoRepo => message(
                 "対象のリポジトリがありません".into(),
-                "設定の `github.repos` に owner/name を書くか、GitHub のリポジトリでターミナルを開いてください".into(),
+                "左上の「リポジトリ未設定 ▾」から owner/name を追加するか、設定の `github.repos` に書いてください".into(),
                 None,
             ),
             Load::Failed(e) => {
@@ -7210,23 +7226,8 @@ impl Workspace {
             }
         };
 
-        let footer = st.opened.map(|n| {
-            div()
-                .flex_none()
-                .w_full()
-                .h(px(24.))
-                .px(px(12.))
-                .flex()
-                .items_center()
-                .border_t_1()
-                .border_color(edge)
-                .text_size(px(11.))
-                .text_color(fg_dim)
-                .child(format!("選択中: #{n}(詳細・編集画面は次の対応で追加されます)"))
-        });
-
         // The repository drop-down, drawn over the list.
-        let menu = (st.menu_open && many).then(|| {
+        let menu = st.menu_open.then(|| {
             div()
                 .id("issues-repo-menu")
                 .absolute()
@@ -7272,7 +7273,85 @@ impl Workspace {
                         })
                         .child(div().flex_none().w(px(12.)).child(if on { "✓" } else { "" }))
                         .child(div().flex_1().min_w(px(0.)).truncate().child(r.to_string()))
+                        .when(st.is_removable(r), |d| {
+                            let (t, repo) = (this.clone(), r.clone());
+                            d.child(
+                                div()
+                                    .id(ElementId::NamedInteger("issues-repo-remove".into(), i as u64))
+                                    .flex_none()
+                                    .size(px(18.))
+                                    .rounded(px(ui_tokens::radius_sm()))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_color(fg_dim)
+                                    .hover(|h| h.bg(sel_bg).text_color(fg))
+                                    .tooltip(|_, cx| cx.new(|_| crate::editor::PathTip("一覧から外す".into())).into())
+                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        let repo = repo.clone();
+                                        t.update(cx, |t, cx| {
+                                            t.issues.remove_added(&repo);
+                                            cx.notify();
+                                        });
+                                    })
+                                    .child("×"),
+                            )
+                        })
                 }))
+                .child(div().h(px(1.)).my(px(3.)).bg(edge))
+                .child(match &st.adding {
+                    Some(text) => div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .px(px(4.))
+                        .pb(px(4.))
+                        .child(
+                            div()
+                                .w_full()
+                                .min_h(px(26.))
+                                .px(px(8.))
+                                .flex()
+                                .items_center()
+                                .rounded(px(ui_tokens::radius_sm()))
+                                .border_1()
+                                .border_color(accent)
+                                .text_size(px(ui_tokens::TEXT_MD))
+                                .child(if text.is_empty() {
+                                    div().text_color(faint).child("owner/name または GitHub の URL").into_any_element()
+                                } else {
+                                    div().text_color(fg).child(format!("{text}▏")).into_any_element()
+                                }),
+                        )
+                        .child(div().text_size(px(11.)).text_color(if st.add_error.is_some() { hsla(th.ansi[1]) } else { faint }).child(st.add_error.clone().unwrap_or_else(|| "Enter で追加、Esc でやめる".into())))
+                        .into_any_element(),
+                    None => {
+                        let t = this.clone();
+                        div()
+                            .id("issues-repo-add")
+                            .h(px(26.))
+                            .px(px(8.))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .rounded(px(ui_tokens::radius_sm()))
+                            .text_size(px(ui_tokens::TEXT_MD))
+                            .text_color(fg_dim)
+                            .hover(|h| h.bg(hover).text_color(fg))
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                cx.stop_propagation();
+                                t.update(cx, |t, cx| {
+                                    t.issues.start_add();
+                                    cx.notify();
+                                });
+                            })
+                            .child(div().flex_none().w(px(12.)).child("+"))
+                            .child("リポジトリを追加…")
+                            .into_any_element()
+                    }
+                })
         });
 
         div()
@@ -7285,7 +7364,6 @@ impl Workspace {
             .text_color(fg)
             .child(header)
             .child(div().flex_1().min_h(px(0.)).w_full().p(px(6.)).child(body))
-            .children(footer)
             .children(menu)
             .into_any_element()
     }
@@ -8640,6 +8718,8 @@ impl EntityInputHandler for Workspace {
                         Field::Body => {}
                     }
                 }
+            } else if self.issues.adding.is_some() {
+                self.issues.push_add(text);
             } else {
                 self.issues.push_query(text);
             }
