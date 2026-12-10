@@ -173,6 +173,13 @@ pub struct UiSection {
     /// The pulse is static when the OS "Reduce motion" setting is on.
     #[schemars(extend("x-apply" = "immediate"))]
     pub show_bot_activity: Option<bool>,
+    /// List, in an AGENTS section of the group sidebar, every Claude Code / Antigravity (`agy`) session running in
+    /// any tab of any normal group (bot groups are not listed; they have their own BOTS section). A row shows the
+    /// agent icon and `group · tab`; clicking it switches to that group and tab and focuses the pane. Which processes
+    /// count as these agents follows the `claude` / `antigravity` rules of `ui.group_icons`. Needs the group list
+    /// to be visible (the foreground processes are polled about once a second only then). Hidden while there are none.
+    #[schemars(extend("x-apply" = "immediate", "default" = false))]
+    pub show_agent_sessions: Option<bool>,
     /// Mark a group (or BOTS row and its session row) in the sidebar when its Claude Code finishes and waits for
     /// input: the name takes `theme.attention_done` (blue by default, distinct from the amber permission colour),
     /// and a bot row also gets a steady dot of that colour. The mark clears when you look at that pane (its group
@@ -1326,6 +1333,7 @@ startup:
             ("window: { titlebar_style: native }", "window.titlebar_style"),
             ("ui: { show_bots: 1 }", "ui.show_bots"),
             ("ui: { show_bot_activity: 1 }", "ui.show_bot_activity"),
+            ("ui: { show_agent_sessions: 1 }", "ui.show_agent_sessions"),
             ("ui: { show_claude_usage: 1 }", "ui.show_claude_usage"),
             ("ui: { show_clock: 1 }", "ui.show_clock"),
             ("ui: { mascot: 1 }", "ui.mascot"),

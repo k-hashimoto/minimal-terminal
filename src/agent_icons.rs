@@ -105,6 +105,11 @@ impl IconRule {
     pub fn matches(&self, p: &ProcInfo) -> bool {
         self.matchers.iter().any(|m| m.is_match(p))
     }
+
+    /// Whether any of `procs` matches.
+    pub fn matches_any(&self, procs: &[ProcInfo]) -> bool {
+        procs.iter().any(|p| self.matches(p))
+    }
 }
 
 /// Embedded marks: (name, svg). Replace the files in `assets/icons/` to change them.
