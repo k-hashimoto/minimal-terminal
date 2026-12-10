@@ -131,6 +131,15 @@ fn shorten_root(label: &str, max: usize) -> String {
 /// Side of the square agent icon in a group row: the 12px label's line (4/3 * 12).
 const GROUP_ICON_PX: f32 = 16.0;
 
+/// Brand colour (0xRRGGBB) of a built-in agent mark: Claude's orange, Antigravity's blue. Other rules: `None`.
+fn agent_brand_color(name: &str) -> Option<u32> {
+    match name {
+        "claude" => Some(0xD97757),
+        "antigravity" => Some(0x4285F4),
+        _ => None,
+    }
+}
+
 /// The icon slot of a group row (empty when no agent runs there). Single-colour SVGs take
 /// the row's text colour; image files are drawn as they are.
 ///
@@ -1449,7 +1458,7 @@ impl Workspace {
                 let probes = match this.update(cx, |this, cx| {
                     let list_visible = config::get().ui.group_tabs || (this.sidebar && this.sidebar_mode == session::SidebarMode::Groups);
                     let ui = &config::get().ui;
-                    if !list_visible || !(ui.show_group_icons || ui.show_tab_meta) {
+                    if !list_visible || !(ui.show_group_icons || ui.show_tab_meta || ui.show_agent_sessions) {
                         if !this.tab_meta.is_empty() {
                             this.tab_meta.clear();
                         }
@@ -1549,6 +1558,29 @@ impl Workspace {
             }
         }
         crate::agent_icons::pick(&config::get().ui.group_icons, &panes)
+    }
+
+    /// Claude Code / Antigravity sessions in every tab of every normal group: `(pane id, label, agent rule)`.
+    /// A pane counts when a foreground process matches the `claude` / `antigravity` rules of `ui.group_icons`.
+    fn agent_sessions(&self, cx: &App) -> Vec<(EntityId, String, &'static crate::agent_icons::IconRule)> {
+        let rules: Vec<&'static crate::agent_icons::IconRule> =
+            config::get().ui.group_icons.iter().filter(|r| matches!(r.name.as_str(), "claude" | "antigravity")).collect();
+        let mut out = Vec::new();
+        for g in self.groups.iter().filter(|g| g.bot.is_none()) {
+            for t in &g.tabs {
+                let mut leaves = Vec::new();
+                t.root.leaves(&mut leaves);
+                for l in leaves {
+                    let Pane::Term(p) = &l else { continue };
+                    let Some(pr) = &p.read(cx).probe else { continue };
+                    let procs = pr.procs();
+                    let Some(rule) = rules.iter().copied().find(|r| r.matches_any(&procs)) else { continue };
+                    let tab = t.title.clone().filter(|x| !x.is_empty()).unwrap_or_else(|| l.bar_title(cx));
+                    out.push((l.id(), format!("{} · {tab}", g.name), rule));
+                }
+            }
+        }
+        out
     }
 
     /// Estimated pane area, used only to turn ratios into initial panel sizes.
@@ -6633,6 +6665,53 @@ impl Workspace {
             });
             div().flex().flex_col().gap(px(2.)).child(head).children(rows)
         });
+        // AGENTS: Claude Code / agy sessions across all tabs of all normal groups (nothing when none).
+        let agents_el = ((groups_mode || tabs_on) && config::get().ui.show_agent_sessions).then(|| self.agent_sessions(cx)).filter(|v| !v.is_empty()).map(|sessions| {
+            let rows = sessions.into_iter().enumerate().map(|(i, (id, label, rule))| {
+                let t = this.clone();
+                div()
+                    .id(ElementId::Name(format!("agent-session-{i}").into()))
+                    .flex_none()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.))
+                    .h(px(ui_tokens::ROW_H))
+                    .px(px(ui_tokens::ROW_PAD_X))
+                    .rounded(px(ui_tokens::radius_md()))
+                    .text_size(px(ui_tokens::TEXT_MD))
+                    .text_color(fg_dim)
+                    .hover(|h| h.bg(hover).text_color(fg))
+                    .cursor_pointer()
+                    .tooltip({
+                        let full = label.clone();
+                        move |_, cx| cx.new(|_| crate::editor::PathTip(full.clone().into())).into()
+                    })
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        t.update(cx, |t, cx| t.activate_pane(id, window, cx));
+                    })
+                    .child(group_icon_slot(Some(rule), agent_brand_color(&rule.name).map(hsla).unwrap_or(fg_dim)))
+                    .child(div().flex_1().min_w(px(0.)).truncate().child(label))
+            });
+            div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .h(px(ui_tokens::ROW_H))
+                        .mt(px(6.))
+                        .px(px(ui_tokens::ROW_PAD_X))
+                        .flex()
+                        .items_center()
+                        .text_size(px(ui_tokens::TEXT_SM))
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .text_color(fg_dim)
+                        .child("AGENTS"),
+                )
+                .children(rows)
+        });
         // Panes waiting for a permission, oldest first (nothing when none: no room is taken).
         let waiting_rows: Vec<AnyElement> = self
             .waiting_order
@@ -6745,6 +6824,7 @@ impl Workspace {
                     .children(items)
             })
             .children(bots_el)
+            .children(agents_el)
             .children(files_el)
             .when(!waiting_rows.is_empty(), |d| {
                 d.child(

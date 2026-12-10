@@ -2006,6 +2006,15 @@
           "x-apply": "immediate",
           "default": true
         },
+        "show_agent_sessions": {
+          "description": "List, in an AGENTS section of the group sidebar, every Claude Code / Antigravity (`agy`) session running in\nany tab of any normal group (bot groups are not listed; they have their own BOTS section). A row shows the\nagent icon and `group · tab`; clicking it switches to that group and tab and focuses the pane. Which processes\ncount as these agents follows the `claude` / `antigravity` rules of `ui.group_icons`. Needs the group list\nto be visible (the foreground processes are polled about once a second only then). Hidden while there are none.",
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "x-apply": "immediate",
+          "default": false
+        },
         "notify_on_done": {
           "description": "Mark a group (or BOTS row and its session row) in the sidebar when its Claude Code finishes and waits for\ninput: the name takes `theme.attention_done` (blue by default, distinct from the amber permission colour),\nand a bot row also gets a steady dot of that colour. The mark clears when you look at that pane (its group\nbecomes the active one) or type into it, and is never shown for the group you are already looking at; a\npermission prompt wins over it. Bots report the finish through the `Stop` hook that `bot run` passes (sessions\nopened before this version show nothing until reopened and need `ui.show_bot_activity`); normal groups are\ndetected from the screen (a pane that showed Claude Code's `esc to interrupt` line stops showing it), so a\npane that was already idle when the app started is not marked. false: no finish marks.",
           "type": [

@@ -263,6 +263,8 @@ pub struct UiConfig {
     pub show_bots: bool,
     /// Mark the BOTS rows whose claude is working / waiting for a permission (needs the hooks `bot run` passes).
     pub show_bot_activity: bool,
+    /// List the Claude Code / Antigravity (`agy`) sessions running in any tab of any normal group (AGENTS section).
+    pub show_agent_sessions: bool,
     /// Mark a group / bot in the sidebar when its Claude Code finishes and waits for input (`theme.attention_done`).
     pub notify_on_done: bool,
     /// Show git branch, foreground command and attention / done badge on the group rows.
@@ -425,7 +427,7 @@ const DEFAULT_CONFIG_YAML: &str = DARK_THEME_YAML;
 /// Empty starting point that the embedded YAML is applied onto.
 fn blank() -> Config {
     Config {
-        ui: UiConfig { sidebar_width: 0.0, show_group_icons: false, tab_layout: TabLayout::Sidebar, group_tabs: false, show_bots: false, show_bot_activity: false, notify_on_done: false, show_tab_meta: false, corner_radius: UI_CORNER_RADIUS.2, pane_padding: UI_PANE_PADDING.2, sidebar_padding: UI_SIDEBAR_PADDING.2, tab_bar_height: UI_TAB_BAR_HEIGHT.2, show_claude_usage: false, show_clock: false, mascot: false, pane_border: PaneBorder::Normal, group_icons: Vec::new() },
+        ui: UiConfig { sidebar_width: 0.0, show_group_icons: false, tab_layout: TabLayout::Sidebar, group_tabs: false, show_bots: false, show_bot_activity: false, show_agent_sessions: false, notify_on_done: false, show_tab_meta: false, corner_radius: UI_CORNER_RADIUS.2, pane_padding: UI_PANE_PADDING.2, sidebar_padding: UI_SIDEBAR_PADDING.2, tab_bar_height: UI_TAB_BAR_HEIGHT.2, show_claude_usage: false, show_clock: false, mascot: false, pane_border: PaneBorder::Normal, group_icons: Vec::new() },
         session: SessionConfig { restore: true, restore_window: true, resume_claude: true, save_interval_secs: 2 },
         ai: AiConfig { claude_skill_install: crate::claude_skill::InstallMode::Ask },
         filetree: FiletreeConfig { root: None, show_hidden: false, respect_gitignore: true, max_entries: 5000 },
@@ -1068,7 +1070,7 @@ pub(crate) fn expand_tilde(v: &str) -> PathBuf {
 }
 
 fn read_ui(m: &Mapping, out: &mut UiConfig) {
-    check_keys(m, "ui.", &["sidebar_width", "show_group_icons", "tab_layout", "group_tabs", "show_bots", "show_bot_activity", "notify_on_done", "show_tab_meta", "corner_radius", "pane_padding", "sidebar_padding", "tab_bar_height", "show_claude_usage", "show_clock", "mascot", "pane_border", "group_icons"]);
+    check_keys(m, "ui.", &["sidebar_width", "show_group_icons", "tab_layout", "group_tabs", "show_bots", "show_bot_activity", "show_agent_sessions", "notify_on_done", "show_tab_meta", "corner_radius", "pane_padding", "sidebar_padding", "tab_bar_height", "show_claude_usage", "show_clock", "mascot", "pane_border", "group_icons"]);
     if let Some(v) = field::<bool>(m, "ui", "show_group_icons") {
         out.show_group_icons = v;
     }
@@ -1079,6 +1081,9 @@ fn read_ui(m: &Mapping, out: &mut UiConfig) {
     }
     if let Some(v) = field::<bool>(m, "ui", "show_bot_activity") {
         out.show_bot_activity = v;
+    }
+    if let Some(v) = field::<bool>(m, "ui", "show_agent_sessions") {
+        out.show_agent_sessions = v;
     }
     if let Some(v) = field::<bool>(m, "ui", "notify_on_done") {
         out.notify_on_done = v;
