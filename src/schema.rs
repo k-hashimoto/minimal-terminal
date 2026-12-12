@@ -178,7 +178,7 @@ pub struct UiSection {
     /// agent icon and `group · tab`, with a state dot (working / permission prompt / finished; Claude Code only, read from its screen), and with `ui.show_tab_meta` a second line with the agent tag and the state in words; clicking it switches to that group and tab and focuses the pane. The GROUPS and AGENTS headings fold on click and show a count; with this on, a group's second line reads `⎇ branch · N agents` (or `shell`). Which processes
     /// count as these agents follows the `claude` / `antigravity` rules of `ui.group_icons`. Needs the group list
     /// to be visible (the foreground processes are polled about once a second only then). Hidden while there are none.
-    #[schemars(extend("x-apply" = "immediate", "default" = false))]
+    #[schemars(extend("x-apply" = "immediate", "default" = true))]
     pub show_agent_sessions: Option<bool>,
     /// Mark a group (or BOTS row and its session row) in the sidebar when its Claude Code finishes and waits for
     /// input: the name takes `theme.attention_done` (blue by default, distinct from the amber permission colour),
