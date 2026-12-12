@@ -2072,7 +2072,7 @@
           "default": 12
         },
         "tab_bar_height": {
-          "description": "Height in px of the tab bar (shown with two or more tabs).",
+          "description": "Height in px of the tab bar. It sits in the top row beside the sidebar toggle, so it is also that row's height.\nWith `tab_layout: titlebar` the top row holds the groups and the tab bar is a separate row shown with two or more tabs.",
           "type": [
             "number",
             "null"

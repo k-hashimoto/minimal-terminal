@@ -203,7 +203,8 @@ pub struct UiSection {
     /// Inner padding in px of the sidebar (around the group list / file tree).
     #[schemars(extend("minimum" = 0, "maximum" = 24, "x-apply" = "immediate"))]
     pub sidebar_padding: Option<f32>,
-    /// Height in px of the tab bar (shown with two or more tabs).
+    /// Height in px of the tab bar. It sits in the top row beside the sidebar toggle, so it is also that row's height.
+    /// With `tab_layout: titlebar` the top row holds the groups and the tab bar is a separate row shown with two or more tabs.
     #[schemars(extend("minimum" = 30, "maximum" = 56, "x-apply" = "immediate"))]
     pub tab_bar_height: Option<f32>,
     /// Show a one-line summary on each group row (sidebar list and `group_tabs`): the git branch of the group's
