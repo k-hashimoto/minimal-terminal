@@ -22,13 +22,13 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::claude_skill::{disk_hash_skipping, hash_files};
+use crate::skills::claude_skill::{disk_hash_skipping, hash_files};
 
 pub const MARKER: &str = ".minimal-terminal-installed.json";
 /// Directory under `skills/` that other tools generate; we never write there.
 const RESERVED: &[&str] = &["synced"];
-pub const MANIFEST: &str = include_str!("../skills/minimal-terminal-skills.json");
-pub const SCRIPT: &str = include_str!("../skills/builtin-skills.sh");
+pub const MANIFEST: &str = include_str!("../../skills/minimal-terminal-skills.json");
+pub const SCRIPT: &str = include_str!("../../skills/builtin-skills.sh");
 pub const SCRIPT_NAME: &str = "builtin-skills.sh";
 
 include!(concat!(env!("OUT_DIR"), "/builtin_skill_files.rs"));
@@ -64,7 +64,7 @@ fn files_of<'a>(files: &'a [(&'a str, &'a [(&'a str, &'a str)])], name: &str) ->
 }
 
 pub fn embedded_hash(files: &[(&str, &str)]) -> String {
-    crate::claude_skill::embedded_hash(files)
+    crate::skills::claude_skill::embedded_hash(files)
 }
 
 /// What `<name>/.minimal-terminal-installed.json` holds.
@@ -85,8 +85,8 @@ pub struct Env {
 
 impl Env {
     pub fn from_process() -> Option<Env> {
-        let home = crate::config::home()?;
-        Some(Env { skills_dir: crate::claude_skill::claude_dir_from(std::env::var_os("CLAUDE_CONFIG_DIR"), &home).join("skills") })
+        let home = crate::settings::config::home()?;
+        Some(Env { skills_dir: crate::skills::claude_skill::claude_dir_from(std::env::var_os("CLAUDE_CONFIG_DIR"), &home).join("skills") })
     }
 
     pub fn dir(&self, name: &str) -> PathBuf {
@@ -490,7 +490,7 @@ fn unknown(io: &mut dyn Ask, name: Option<&str>, cat: &[Entry]) -> i32 {
 
 /// `~/.config/minimal-terminal/scripts/builtin-skills.sh` (app-managed; rewritten when its content differs).
 pub fn script_path() -> Option<PathBuf> {
-    Some(crate::config::home()?.join(".config/minimal-terminal/scripts").join(SCRIPT_NAME))
+    Some(crate::settings::config::home()?.join(".config/minimal-terminal/scripts").join(SCRIPT_NAME))
 }
 
 pub fn write_script(_env: &Env) -> Result<PathBuf, String> {

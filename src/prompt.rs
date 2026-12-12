@@ -144,7 +144,7 @@ pub fn resolve_input_path(input: &str, base: &Path) -> Option<PathBuf> {
     if t.trim().is_empty() {
         return None;
     }
-    let p = crate::config::expand_tilde(&t);
+    let p = crate::settings::config::expand_tilde(&t);
     Some(if p.is_absolute() { p } else { base.join(p) })
 }
 
@@ -179,11 +179,11 @@ pub fn check_save_target(path: &Path, current: Option<&Path>) -> Result<SaveTarg
 
 /// Directory that relative prompt input is resolved against.
 pub fn default_base() -> PathBuf {
-    crate::config::get()
+    crate::settings::config::get()
         .terminal
         .working_directory
         .clone()
-        .or_else(crate::config::home)
+        .or_else(crate::settings::config::home)
         .unwrap_or_else(|| PathBuf::from("/"))
 }
 
@@ -254,7 +254,7 @@ mod tests {
         assert_eq!(resolve_input_path("\"/my dir/x.txt\"", base), Some(PathBuf::from("/my dir/x.txt")));
         assert_eq!(resolve_input_path("/my\\ dir/x", base), Some(PathBuf::from("/my dir/x")));
         assert_eq!(resolve_input_path("日本語.txt", base), Some(PathBuf::from("/work/日本語.txt")));
-        if let Some(h) = crate::config::home() {
+        if let Some(h) = crate::settings::config::home() {
             assert_eq!(resolve_input_path("~/notes.md", base), Some(h.join("notes.md")));
             assert_eq!(resolve_input_path("~", base), Some(h));
         }
@@ -280,7 +280,7 @@ mod tests {
         assert!(e.contains("directory does not exist") && e.contains("nope"), "{e}");
         assert!(check_save_target(&d, None).unwrap_err().contains("is a directory"));
         // tilde input resolves before the check
-        if let Some(h) = crate::config::home() {
+        if let Some(h) = crate::settings::config::home() {
             let p = resolve_input_path("~/mt-no-such-dir-xyz/f.txt", &d).unwrap();
             assert!(p.starts_with(&h));
             assert!(check_save_target(&p, None).is_err());

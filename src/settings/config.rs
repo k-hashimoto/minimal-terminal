@@ -366,7 +366,7 @@ pub struct SessionConfig {
 #[derive(Clone, Debug, PartialEq)]
 pub struct AiConfig {
     /// `ai.claude_skill.install`: ask | always | never (read at launch only).
-    pub claude_skill_install: crate::claude_skill::InstallMode,
+    pub claude_skill_install: crate::skills::claude_skill::InstallMode,
 }
 
 pub const SESSION_INTERVAL_MAX: usize = 3600;
@@ -412,22 +412,22 @@ pub struct Config {
     /// Nonexistent entries are dropped with a warning.
     pub theme_dirs: Vec<PathBuf>,
     /// Startup layout (`startup:`); `None` = one group, one tab, one pane. Applied at launch only.
-    pub startup: Option<crate::startup::StartupConfig>,
+    pub startup: Option<crate::settings::startup::StartupConfig>,
     /// `startup` is exactly the embedded default layout (the user wrote none of their own).
     /// Such a layout only applies when there is no saved session to restore.
     pub startup_is_default: bool,
     /// Keyboard shortcuts (`keybindings:`), applied by `keymap::apply` (also on reload).
-    pub keybindings: crate::keymap::Keybindings,
+    pub keybindings: crate::settings::keymap::Keybindings,
 }
 
 /// The default (dark) and light themes. Every `themes/*.yaml` is embedded by build.rs (see
 /// `themes::BUILTIN_THEMES`); these two are only named for the built-in defaults and tests.
-pub const DARK_THEME_YAML: &str = include_str!("../themes/dark.yaml");
+pub const DARK_THEME_YAML: &str = include_str!("../../themes/dark.yaml");
 #[cfg(test)]
-pub const LIGHT_THEME_YAML: &str = include_str!("../themes/light.yaml");
+pub const LIGHT_THEME_YAML: &str = include_str!("../../themes/light.yaml");
 
 /// Minimal config.yaml written on first run (`theme: dark.yaml` + comments).
-pub const INITIAL_CONFIG_YAML: &str = include_str!("../config.example.yaml");
+pub const INITIAL_CONFIG_YAML: &str = include_str!("../../config.example.yaml");
 /// Built-in defaults are the complete dark theme. `Config::default()` is derived
 /// from it, so the written themes/dark.yaml and the defaults can never drift apart.
 const DEFAULT_CONFIG_YAML: &str = DARK_THEME_YAML;
@@ -437,7 +437,7 @@ fn blank() -> Config {
     Config {
         ui: UiConfig { sidebar_width: 0.0, show_group_icons: false, tab_layout: TabLayout::Sidebar, group_tabs: false, show_bots: false, show_bot_activity: false, show_agent_sessions: true, notify_on_done: false, show_tab_meta: false, corner_radius: UI_CORNER_RADIUS.2, pane_padding: UI_PANE_PADDING.2, sidebar_padding: UI_SIDEBAR_PADDING.2, tab_bar_height: UI_TAB_BAR_HEIGHT.2, show_claude_usage: false, show_clock: false, mascot: false, pane_border: PaneBorder::Normal, group_icons: Vec::new() },
         session: SessionConfig { restore: true, restore_window: true, resume_claude: true, save_interval_secs: 2 },
-        ai: AiConfig { claude_skill_install: crate::claude_skill::InstallMode::Ask },
+        ai: AiConfig { claude_skill_install: crate::skills::claude_skill::InstallMode::Ask },
         filetree: FiletreeConfig { root: None, show_hidden: false, respect_gitignore: true, max_entries: 5000 },
         github: GithubConfig::default(),
         font: FontConfig { family: String::new(), fallback: Vec::new(), size: 0.0, line_height: 0.0 },
@@ -493,7 +493,7 @@ fn blank() -> Config {
         theme_dirs: Vec::new(),
         startup: None,
         startup_is_default: false,
-        keybindings: crate::keymap::Keybindings::default(),
+        keybindings: crate::settings::keymap::Keybindings::default(),
     }
 }
 
@@ -661,7 +661,7 @@ pub fn write_schema_file() {
 /// Write `<dir>/config.schema.json` unless it already has the current content.
 fn write_schema_into(dir: &std::path::Path) {
     let target = dir.join(SCHEMA_FILE);
-    let text = crate::schema::schema_text();
+    let text = crate::settings::schema::schema_text();
     if std::fs::read_to_string(&target).is_ok_and(|cur| cur == text) {
         return;
     }
@@ -673,7 +673,7 @@ fn write_schema_into(dir: &std::path::Path) {
 /// Refresh `<dir>/themes/builtin/` from the embedded themes (only missing/changed files).
 /// `themes/` itself is the user's and is never written.
 fn write_default_themes(dir: &std::path::Path) {
-    crate::themes::write_builtin(dir);
+    crate::settings::themes::write_builtin(dir);
 }
 
 fn write_if_missing(path: &std::path::Path, content: &str, what: &str) {
@@ -820,7 +820,7 @@ pub(crate) fn parse_layered(
                 Value::String(spec) => {
                     let (layer, src) = load_theme_layer(spec, dir, &cfg.theme_dirs);
                     merged = layer;
-                    crate::keymap::nulls_to_disabled(&mut merged);
+                    crate::settings::keymap::nulls_to_disabled(&mut merged);
                     cfg.theme_source = src;
                 }
                 _ => warn("invalid `theme`: must be a theme file name/path or a mapping; using default"),
@@ -833,7 +833,7 @@ pub(crate) fn parse_layered(
         absolutize_paths(&mut overlay, d);
     }
     // A null in `keybindings` means "disabled" and must beat the lower layer.
-    crate::keymap::nulls_to_disabled(&mut overlay);
+    crate::settings::keymap::nulls_to_disabled(&mut overlay);
     let layers = Layers { theme: merged.clone(), config: overlay.clone() };
     merge_maps(&mut merged, overlay);
 
@@ -873,12 +873,12 @@ pub(crate) fn parse_layered(
     // A layout identical to the embedded one (e.g. the generated themes/dark.yaml) still
     // counts as the default; anything else is the user's explicit choice.
     if merged.contains_key("startup") {
-        let new = crate::startup::read_startup(merged.get("startup"));
+        let new = crate::settings::startup::read_startup(merged.get("startup"));
         cfg.startup_is_default = cfg.startup_is_default && new.is_some() && new == cfg.startup;
         cfg.startup = new;
     }
-    let explicit = crate::keymap::read(merged.get("keybindings"), &mut cfg.keybindings);
-    crate::keymap::resolve_conflicts(&mut cfg.keybindings, &explicit);
+    let explicit = crate::settings::keymap::read(merged.get("keybindings"), &mut cfg.keybindings);
+    crate::settings::keymap::resolve_conflicts(&mut cfg.keybindings, &explicit);
     match merged.get("theme") {
         None | Some(Value::Null) => {}
         Some(Value::Mapping(m)) => read_theme(m, "theme", &mut cfg.theme),
@@ -1168,7 +1168,7 @@ fn read_ai(m: &Mapping, out: &mut AiConfig) {
     if let Some(sub) = section(m, "claude_skill") {
         check_keys(&sub, "ai.claude_skill.", &["install"]);
         if let Some(v) = field::<String>(&sub, "ai.claude_skill", "install") {
-            match crate::claude_skill::InstallMode::parse(&v) {
+            match crate::skills::claude_skill::InstallMode::parse(&v) {
                 Some(mode) => out.claude_skill_install = mode,
                 None => warn(format!("invalid `ai.claude_skill.install`: `{v}` (expected ask|always|never); using default")),
             }
@@ -1495,7 +1495,7 @@ fn load_theme_layer(spec: &str, dir: Option<&std::path::Path>, theme_dirs: &[Pat
         warn("invalid `theme`: empty; using default");
         return (Mapping::new(), None);
     }
-    let cands: Vec<PathBuf> = dir.map(|d| crate::themes::candidates(spec, d, theme_dirs).into_iter().map(|(_, p)| p).collect()).unwrap_or_default();
+    let cands: Vec<PathBuf> = dir.map(|d| crate::settings::themes::candidates(spec, d, theme_dirs).into_iter().map(|(_, p)| p).collect()).unwrap_or_default();
     for p in &cands {
         match std::fs::read_to_string(p) {
             Ok(text) => {
@@ -1515,7 +1515,7 @@ fn load_theme_layer(spec: &str, dir: Option<&std::path::Path>, theme_dirs: &[Pat
     }
     // Not found on disk: watch the first candidate so creating it triggers a reload.
     let watch = cands.first().cloned();
-    let layer = match crate::themes::embedded(spec) {
+    let layer = match crate::settings::themes::embedded(spec) {
         Some(y) => theme_file_layer(y, "<embedded theme>", None).unwrap_or_default(),
         None => {
             if dir.is_some() {
@@ -1817,10 +1817,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         write_schema_into(&dir);
         let f = dir.join(SCHEMA_FILE);
-        assert_eq!(std::fs::read_to_string(&f).unwrap(), crate::schema::schema_text());
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), crate::settings::schema::schema_text());
         std::fs::write(&f, "stale").unwrap(); // an app update overwrites an outdated copy
         write_schema_into(&dir);
-        assert_eq!(std::fs::read_to_string(&f).unwrap(), crate::schema::schema_text());
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), crate::settings::schema::schema_text());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1901,7 +1901,7 @@ mod tests {
 
     #[test]
     fn keybindings_defaults_overrides_disable_and_fallback() {
-        use crate::keymap::{resolve_conflicts, ACTIONS};
+        use crate::settings::keymap::{resolve_conflicts, ACTIONS};
         let d = Config::default().keybindings;
         for a in ACTIONS {
             assert!(d.map.contains_key(a.name), "default for {} missing", a.name);
@@ -1965,7 +1965,7 @@ mod tests {
         assert!(c.theme_source.is_none());
         assert_eq!((c.theme.foreground, c.theme.background), (0xd4d4d4, 0x1e1e1e));
         // dark/light files are complete: every section and key is present
-        for (file, y) in crate::themes::BUILTIN_THEMES {
+        for (file, y) in crate::settings::themes::BUILTIN_THEMES {
             let name = *file;
             let v: Value = serde_yaml_ng::from_str(y).unwrap();
             let m = v.as_mapping().unwrap();
@@ -2001,7 +2001,7 @@ mod tests {
             }
         }
         // every embedded theme is selectable by name and carries its own colors/mode
-        for (file, _) in crate::themes::BUILTIN_THEMES {
+        for (file, _) in crate::settings::themes::BUILTIN_THEMES {
             let n = file.trim_end_matches(".yaml");
             let c = parse(&format!("theme: {n}\n"), "t");
             assert_eq!((c.font.size, c.window.columns, c.terminal.scrollback), (11.0, 129, 10_000), "{n}");
@@ -2134,7 +2134,7 @@ mod tests {
 
     #[test]
     fn theme_path_resolution() {
-        use crate::themes::{candidates, Kind};
+        use crate::settings::themes::{candidates, Kind};
         let d = std::path::Path::new("/cfg");
         let paths = |spec: &str| candidates(spec, d, &[]).into_iter().map(|c| c.1).collect::<Vec<_>>();
         // bare names: themes/ then themes/builtin/
@@ -2412,7 +2412,7 @@ mod tests {
         // The roomy density (12 / 6 / 12 / 42) is the default of dark, solarized-dark, solarized-light and
         // modern-roomy; cyberpunk has its own density (3 / 6 / 10 / 38); the other nine themes keep the
         // previous one (7 / 1 / 8 / 38).
-        for name in crate::themes::embedded_names() {
+        for name in crate::settings::themes::embedded_names() {
             let u = parse(&format!("theme: {name}\n"), "t").ui;
             let got = (u.corner_radius, u.pane_padding, u.sidebar_padding, u.tab_bar_height);
             let roomy = ["dark", "solarized-dark", "solarized-light", "modern-roomy"].contains(&name.as_str());
@@ -2434,7 +2434,7 @@ mod tests {
         let (t, w) = capture_warnings(|| parse("theme:\n  surface_tint: \"#112233\"\n  accent: nope\n", "t").theme);
         assert_eq!((t.surface_tint, t.accent), (Some(0x112233), None), "a bad colour is ignored");
         assert!(w.iter().any(|m| m.contains("accent")), "{w:?}");
-        for name in crate::themes::embedded_names() {
+        for name in crate::settings::themes::embedded_names() {
             let t = parse(&format!("theme: {name}\n"), "t").theme;
             if name == "cyberpunk" {
                 assert_eq!((t.surface_tint, t.accent), (Some(0x6d74f5), Some(0x00f0ff)));
@@ -2466,7 +2466,7 @@ mod tests {
             };
             (ch(16) << 16) | (ch(8) << 8) | ch(0)
         };
-        for name in crate::themes::embedded_names() {
+        for name in crate::settings::themes::embedded_names() {
             let t = parse(&format!("theme: {name}\n"), "t").theme;
             if name == "cyberpunk" {
                 assert_eq!((t.sidebar_text, t.sidebar_text_dim), (Some(0xe0ffff), Some(0x5ee6f2)));
@@ -2497,7 +2497,7 @@ mod tests {
         let c = parse("theme: modern-roomy\nui:\n  tab_layout: titlebar\n  show_tab_meta: false\neditor:\n  wrap: false\n", "t");
         assert_eq!((c.ui.tab_layout, c.ui.show_tab_meta, c.editor.wrap), (TabLayout::Titlebar, false, false));
         // Every other built-in theme keeps the old defaults (cyberpunk also shows the tab meta line, for its HUD rows).
-        for name in crate::themes::embedded_names().into_iter().filter(|n| n != "modern-roomy") {
+        for name in crate::settings::themes::embedded_names().into_iter().filter(|n| n != "modern-roomy") {
             let c = parse(&format!("theme: {name}\n"), "t");
             assert_eq!((c.ui.tab_layout, c.ui.show_tab_meta, c.editor.wrap), (TabLayout::Sidebar, name == "cyberpunk", false), "{name}");
         }
@@ -2515,7 +2515,7 @@ mod tests {
             assert!(w.iter().any(|m| m.contains("titlebar_style")), "{bad}: {w:?}");
         }
         // Every built-in theme but `modern-roomy` and `cyberpunk` keeps the default look, and config.yaml can still switch it.
-        for name in crate::themes::embedded_names() {
+        for name in crate::settings::themes::embedded_names() {
             let want = if name == "modern-roomy" || name == "cyberpunk" { TitlebarStyle::Hidden } else { TitlebarStyle::Transparent };
             assert_eq!(parse(&format!("theme: {name}\n"), "t").window.titlebar_style, want, "{name}");
             assert_eq!(parse(&format!("theme: {name}\nwindow:\n  titlebar_style: hidden\n"), "t").window.titlebar_style, TitlebarStyle::Hidden, "{name}");
@@ -2553,7 +2553,7 @@ mod tests {
     /// theme, each of which writes `group_tabs: false`.
     #[test]
     fn config_yaml_group_tabs_beats_every_builtin_theme() {
-        for name in crate::themes::embedded_names() {
+        for name in crate::settings::themes::embedded_names() {
             let c = parse(&format!("theme: {name}\nui:\n  group_tabs: true\n  mascot: true\n"), "t");
             assert_eq!(c.ui.tab_layout, TabLayout::Titlebar, "{name}");
             assert!(c.ui.group_tabs && c.ui.mascot, "{name}");
@@ -2641,7 +2641,7 @@ mod tests {
 
     #[test]
     fn default_startup_has_standard_and_settings_groups() {
-        use crate::startup::Layout;
+        use crate::settings::startup::Layout;
         let c = Config::default();
         let s = c.startup.as_ref().unwrap();
         assert_eq!(s.groups.len(), 2);
@@ -2654,7 +2654,7 @@ mod tests {
         }
         match &s.groups[1].tabs[0].layout {
             Layout::Split { dir, children, .. } => {
-                assert_eq!(*dir, crate::startup::SplitDir::Right);
+                assert_eq!(*dir, crate::settings::startup::SplitDir::Right);
                 let (Layout::Pane(l), Layout::Pane(r)) = (&children[0], &children[1]) else { panic!() };
                 let d = home().unwrap().join(".config/minimal-terminal");
                 if d.is_dir() {

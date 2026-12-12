@@ -82,7 +82,7 @@ pub fn candidates(spec: &str, dir: &Path, theme_dirs: &[PathBuf]) -> Vec<(Kind, 
         let base = if spec.starts_with("./") || spec.starts_with("../") {
             dir.join(spec)
         } else {
-            crate::config::expand_tilde(spec)
+            crate::settings::config::expand_tilde(spec)
         };
         return with_extensions(base).into_iter().map(|p| (Kind::Path, p)).collect();
     }
@@ -131,7 +131,7 @@ pub(crate) fn write_builtin_set(dir: &Path, set: &[(&str, &str)]) -> Vec<PathBuf
         }
         match std::fs::create_dir_all(&target_dir).and_then(|_| std::fs::write(&path, &text)) {
             Ok(()) => written.push(path),
-            Err(e) => crate::config::warn(format!("cannot write builtin theme {}: {e}; using the embedded copy", path.display())),
+            Err(e) => crate::settings::config::warn(format!("cannot write builtin theme {}: {e}; using the embedded copy", path.display())),
         }
     }
     written
@@ -212,8 +212,8 @@ mod tests {
     fn repository_themes_are_embedded() {
         let names = embedded_names();
         assert!(names.contains(&"dark".to_string()) && names.contains(&"light".to_string()));
-        assert_eq!(embedded("dark.yaml"), Some(crate::config::DARK_THEME_YAML));
-        assert_eq!(embedded("light"), Some(crate::config::LIGHT_THEME_YAML));
+        assert_eq!(embedded("dark.yaml"), Some(crate::settings::config::DARK_THEME_YAML));
+        assert_eq!(embedded("light"), Some(crate::settings::config::LIGHT_THEME_YAML));
         assert_eq!(embedded("./dark"), None);
         assert_eq!(embedded("nope"), None);
     }
@@ -266,14 +266,14 @@ mod tests {
 
     #[test]
     fn builtin_text_has_note_and_adjusted_schema_line() {
-        let t = builtin_file_text(crate::config::DARK_THEME_YAML);
+        let t = builtin_file_text(crate::settings::config::DARK_THEME_YAML);
         let mut lines = t.lines();
         assert_eq!(lines.next(), Some("# yaml-language-server: $schema=../../config.schema.json"));
         assert!(lines.next().unwrap().contains("managed"));
         assert!(t.contains("themes/ にコピーしてください"));
         // still the same settings
         let a: serde_yaml_ng::Value = serde_yaml_ng::from_str(&t).unwrap();
-        let b: serde_yaml_ng::Value = serde_yaml_ng::from_str(crate::config::DARK_THEME_YAML).unwrap();
+        let b: serde_yaml_ng::Value = serde_yaml_ng::from_str(crate::settings::config::DARK_THEME_YAML).unwrap();
         assert_eq!(a, b);
         assert!(builtin_file_text("a: 1\n").ends_with("a: 1\n"));
     }
@@ -318,7 +318,7 @@ mod tests {
         // `themes/builtin` is a file => cannot create files in it
         std::fs::remove_dir_all(d.join("themes/builtin")).unwrap();
         std::fs::write(d.join("themes/builtin"), "").unwrap();
-        let (w, warnings) = crate::config::capture_warnings(|| write_builtin(&d));
+        let (w, warnings) = crate::settings::config::capture_warnings(|| write_builtin(&d));
         assert!(w.is_empty());
         assert!(!warnings.is_empty());
     }

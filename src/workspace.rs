@@ -17,7 +17,7 @@ use std::{ops::Range, path::PathBuf, rc::Rc};
 
 use crate::bot::botedit::{self, EditForm, EditState, Pending};
 use crate::bot::botpanel::{self, ClonePhase, NbField, NewBotForm, NewBotPlan};
-use crate::config::{self, PaneBorder};
+use crate::settings::config::{self, PaneBorder};
 use crate::editing::editor::{self, EditorPane};
 use crate::filetree::{self, Nav, Row, RowKind};
 use crate::ipc::{self, Incoming};
@@ -26,8 +26,8 @@ use crate::openplan::{self, Dest, Waiters};
 use crate::editing::largefile;
 use crate::prompt::{self, LineInput, SaveTarget};
 use crate::session;
-use crate::ui_tokens;
-use crate::startup::{Layout, SplitDir};
+use crate::settings::ui_tokens;
+use crate::settings::startup::{Layout, SplitDir};
 use crate::terminal::{bg_alpha, hsla, PaneEvent, TerminalPane};
 
 /// Height of the tab bar (shown only with 2+ tabs); the window height excludes it.
@@ -457,7 +457,7 @@ actions!(
 );
 
 pub fn apply_theme_mode(cx: &mut App) {
-    use crate::config::ThemeModeSetting;
+    use crate::settings::config::ThemeModeSetting;
     use gpui_kit::component::theme::{Theme, ThemeMode};
     match config::get().theme.mode {
         ThemeModeSetting::Dark => Theme::change(ThemeMode::Dark, None, cx),
@@ -503,7 +503,7 @@ pub fn apply_window_background(window: &mut Window, cx: &mut App) {
 
 /// Install the key bindings and menus (see `keymap`); called again after a config reload.
 pub fn bind_keys(cx: &mut App) {
-    crate::keymap::apply(cx);
+    crate::settings::keymap::apply(cx);
 }
 
 /// Thickness of a minimized pane's bar along a split of this axis: stacked panes (`Vertical`) fold into a
@@ -1460,7 +1460,7 @@ impl Workspace {
                 apply_theme_mode(cx);
                 apply_window_background(window, cx);
                 // Drops the old bindings and installs the new ones (+ menu hints).
-                crate::keymap::apply(cx);
+                crate::settings::keymap::apply(cx);
                 self.apply_filetree_config();
                 self.refresh_bots();
                 let mut panes = Vec::new();
@@ -1494,7 +1494,7 @@ impl Workspace {
             return self.set_notice("Cannot show shortcuts: no home directory".into(), cx);
         };
         let path = dir.join("shortcuts.md");
-        let text = crate::keymap::cheat_sheet(&config::get().keybindings);
+        let text = crate::settings::keymap::cheat_sheet(&config::get().keybindings);
         let res = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, text));
         match res {
             Ok(()) => self.tree_open(path, window, cx),
@@ -1518,7 +1518,7 @@ impl Workspace {
     /// skills/install.sh). The script is the pane's process, not typed into a shell, so it does not
     /// show up in the shell history; the tab closes when the script ends.
     fn run_skill_installer(&mut self, skill: &'static str, manual: bool, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::claude_skill as cs;
+        use crate::skills::claude_skill as cs;
         let Some(env) = cs::Env::for_skill(skill) else { return };
         let script = match cs::write_script(&env) {
             Ok(p) => p,
@@ -1543,8 +1543,8 @@ impl Workspace {
     /// Menu "Manage Built-in Skills…": the checkbox list (skills/builtin-skills.sh) in a new terminal tab. It only
     /// calls `minimal-terminal skills ...`, which does the copying (builtin_skills.rs).
     fn manage_builtin_skills(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(env) = crate::builtin_skills::Env::from_process() else { return };
-        let script = match crate::builtin_skills::write_script(&env) {
+        let Some(env) = crate::skills::builtin_skills::Env::from_process() else { return };
+        let script = match crate::skills::builtin_skills::write_script(&env) {
             Ok(p) => p,
             Err(e) => return self.set_notice(format!("Cannot start the skills manager: {e}"), cx),
         };
@@ -1557,7 +1557,7 @@ impl Workspace {
     /// At launch: install / update the Claude Code skill as `ai.claude_skill.install` and the recorded
     /// state say (`claude_skill::decide`). Only `ask` shows anything (the installer tab).
     fn claude_skill_at_launch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::claude_skill as cs;
+        use crate::skills::claude_skill as cs;
         let mode = config::get().ai.claude_skill_install;
         if mode == cs::InstallMode::Never {
             return;
@@ -2084,7 +2084,7 @@ impl Workspace {
     }
 
     /// Instantiate the `startup:` layout (called once, at launch).
-    fn build_startup(&mut self, s: &crate::startup::StartupConfig, window: &mut Window, cx: &mut Context<Self>) {
+    fn build_startup(&mut self, s: &crate::settings::startup::StartupConfig, window: &mut Window, cx: &mut Context<Self>) {
         let area = Self::estimated_area(window);
         self.groups.clear();
         for (gi, g) in s.groups.iter().enumerate() {
@@ -8877,7 +8877,7 @@ impl Render for Workspace {
                 .on_action(cx.listener(|this, _: &PrevGroup, w, cx| this.cycle_group(-1, w, cx)))
                 .on_action(cx.listener(|this, _: &NewTab, w, cx| this.new_tab(w, cx)))
                 .on_action(cx.listener(|this, _: &OpenConfig, w, cx| this.open_config(w, cx)))
-                .on_action(cx.listener(|this, _: &InstallClaudeSkill, w, cx| this.run_skill_installer(crate::claude_skill::SKILL_NAME, true, w, cx)))
+                .on_action(cx.listener(|this, _: &InstallClaudeSkill, w, cx| this.run_skill_installer(crate::skills::claude_skill::SKILL_NAME, true, w, cx)))
                 .on_action(cx.listener(|this, _: &ManageBuiltinSkills, w, cx| this.manage_builtin_skills(w, cx)))
                 .on_action(cx.listener(|this, _: &ReloadConfig, w, cx| this.reload_config(w, cx)))
                 .on_action(cx.listener(|this, _: &ClosePane, w, cx| {

@@ -491,7 +491,7 @@ impl Session {
         self.sidebar_width = self
             .sidebar_width
             .filter(|w| w.is_finite())
-            .map(|w| w.clamp(crate::config::SIDEBAR_WIDTH_MIN, crate::config::SIDEBAR_WIDTH_MAX));
+            .map(|w| w.clamp(crate::settings::config::SIDEBAR_WIDTH_MIN, crate::settings::config::SIDEBAR_WIDTH_MAX));
         if let Some(side) = &mut self.bot_side {
             side.sanitize();
         }
@@ -500,7 +500,7 @@ impl Session {
         // Only a well-formed `owner/name` is kept; anything else means "first candidate".
         self.github_repo = self.github_repo.take().and_then(|s| crate::github::gh_issues::RepoId::parse(&s)).map(|r| r.to_string());
         let added: Vec<crate::github::gh_issues::RepoId> = self.github_repos.iter().filter_map(|s| crate::github::gh_issues::RepoId::parse(s)).collect();
-        self.github_repos = crate::github::gh_repos::merge_candidates(&added, &[]).into_iter().take(crate::config::GITHUB_REPOS_MAX).map(|r| r.to_string()).collect();
+        self.github_repos = crate::github::gh_repos::merge_candidates(&added, &[]).into_iter().take(crate::settings::config::GITHUB_REPOS_MAX).map(|r| r.to_string()).collect();
         Ok(())
     }
 }
@@ -512,7 +512,7 @@ impl Session {
 /// `~/.config/minimal-terminal/state` -- always the default location, whatever
 /// `--config` / `MINIMAL_TERMINAL_CONFIG` say.
 pub fn state_dir() -> Option<PathBuf> {
-    crate::config::home().map(|h| h.join(".config/minimal-terminal/state"))
+    crate::settings::config::home().map(|h| h.join(".config/minimal-terminal/state"))
 }
 
 pub fn session_path() -> Option<PathBuf> {
@@ -523,10 +523,10 @@ pub fn session_path() -> Option<PathBuf> {
 /// The embedded default layout does not count: it only fills in when nothing is saved.
 /// While off, the file is neither read nor written.
 pub fn enabled() -> bool {
-    enabled_for(&crate::config::get())
+    enabled_for(&crate::settings::config::get())
 }
 
-fn enabled_for(c: &crate::config::Config) -> bool {
+fn enabled_for(c: &crate::settings::config::Config) -> bool {
     c.session.restore && (c.startup.is_none() || c.startup_is_default)
 }
 
@@ -540,13 +540,13 @@ pub fn effective_cwd(saved: Option<&Path>, default: Option<&Path>) -> Option<Pat
 /// pane's directory when it is known and still exists; otherwise None (= `terminal.working_directory`).
 /// A Claude Code session running in the active pane (its launch directory, when that still exists)
 /// wins over the mode, `fixed` included.
-pub fn new_tab_cwd(mode: crate::config::NewTabCwd, pane_cwd: Option<PathBuf>, claude_cwd: Option<PathBuf>) -> Option<PathBuf> {
+pub fn new_tab_cwd(mode: crate::settings::config::NewTabCwd, pane_cwd: Option<PathBuf>, claude_cwd: Option<PathBuf>) -> Option<PathBuf> {
     if let Some(c) = claude_cwd.filter(|p| p.is_dir()) {
         return Some(c);
     }
     match mode {
-        crate::config::NewTabCwd::Inherit => pane_cwd.filter(|p| p.is_dir()),
-        crate::config::NewTabCwd::Fixed => None,
+        crate::settings::config::NewTabCwd::Inherit => pane_cwd.filter(|p| p.is_dir()),
+        crate::settings::config::NewTabCwd::Fixed => None,
     }
 }
 
@@ -558,7 +558,7 @@ pub static WINDOW_RESTORED: std::sync::atomic::AtomicBool = std::sync::atomic::A
 /// no `startup:` layout (it wins over everything saved), and a usable session file.
 /// Read errors are not reported here (the workspace warns when it reads the file).
 pub fn saved_window() -> Option<WindowState> {
-    let c = crate::config::get();
+    let c = crate::settings::config::get();
     if !enabled() || !c.session.restore_window {
         return None;
     }
@@ -618,7 +618,7 @@ pub fn parse(bytes: &[u8]) -> Result<Session, String> {
 mod tests {
     #[test]
     fn default_startup_does_not_disable_restore_but_explicit_does() {
-        use crate::config::Config;
+        use crate::settings::config::Config;
         let mut c = Config::default();
         assert!(c.startup.is_some() && c.startup_is_default);
         assert!(enabled_for(&c)); // embedded default layout: restore stays on
@@ -642,7 +642,7 @@ mod tests {
 
     #[test]
     fn new_tab_cwd_inherits_only_an_existing_pane_dir() {
-        use crate::config::NewTabCwd::{Fixed, Inherit};
+        use crate::settings::config::NewTabCwd::{Fixed, Inherit};
         let tmp = Some(PathBuf::from("/tmp"));
         assert_eq!(new_tab_cwd(Inherit, tmp.clone(), None), tmp);
         assert_eq!(new_tab_cwd(Fixed, tmp.clone(), None), None);
@@ -1033,8 +1033,8 @@ mod tests {
 
     #[test]
     fn sidebar_width_is_clamped_and_open_state_roundtrips() {
-        assert_eq!(with(r#""sidebar_width":5,"#).unwrap().sidebar_width, Some(crate::config::SIDEBAR_WIDTH_MIN));
-        assert_eq!(with(r#""sidebar_width":99999,"#).unwrap().sidebar_width, Some(crate::config::SIDEBAR_WIDTH_MAX));
+        assert_eq!(with(r#""sidebar_width":5,"#).unwrap().sidebar_width, Some(crate::settings::config::SIDEBAR_WIDTH_MIN));
+        assert_eq!(with(r#""sidebar_width":99999,"#).unwrap().sidebar_width, Some(crate::settings::config::SIDEBAR_WIDTH_MAX));
         assert_eq!(with(r#""sidebar_width":250,"sidebar_open":false,"#).unwrap().sidebar_width, Some(250.0));
         assert_eq!(with(r#""sidebar_open":false,"#).unwrap().sidebar_open, Some(false));
         assert!(with(r#""sidebar_open":"yes","#).unwrap_err().contains("structure"));

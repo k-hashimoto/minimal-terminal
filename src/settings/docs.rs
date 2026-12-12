@@ -10,17 +10,17 @@ const NOTICE: &str = "> このファイルは minimal-terminal の起動時に�
 
 /// (file name, embedded body)
 const DOCS: &[(&str, &str)] = &[
-    ("README.md", include_str!("../docs/user/README.md")),
-    ("config-reference.md", include_str!("../docs/user/config-reference.md")),
-    ("theme.md", include_str!("../docs/user/theme.md")),
-    ("startup.md", include_str!("../docs/user/startup.md")),
-    ("keybindings.md", include_str!("../docs/user/keybindings.md")),
-    ("editor.md", include_str!("../docs/user/editor.md")),
-    ("claude-skill.md", include_str!("../docs/user/claude-skill.md")),
-    ("builtin-skills.md", include_str!("../docs/user/builtin-skills.md")),
-    ("filetree.md", include_str!("../docs/user/filetree.md")),
-    ("bots.md", include_str!("../docs/user/bots.md")),
-    ("claude-usage.md", include_str!("../docs/user/claude-usage.md")),
+    ("README.md", include_str!("../../docs/user/README.md")),
+    ("config-reference.md", include_str!("../../docs/user/config-reference.md")),
+    ("theme.md", include_str!("../../docs/user/theme.md")),
+    ("startup.md", include_str!("../../docs/user/startup.md")),
+    ("keybindings.md", include_str!("../../docs/user/keybindings.md")),
+    ("editor.md", include_str!("../../docs/user/editor.md")),
+    ("claude-skill.md", include_str!("../../docs/user/claude-skill.md")),
+    ("builtin-skills.md", include_str!("../../docs/user/builtin-skills.md")),
+    ("filetree.md", include_str!("../../docs/user/filetree.md")),
+    ("bots.md", include_str!("../../docs/user/bots.md")),
+    ("claude-usage.md", include_str!("../../docs/user/claude-usage.md")),
 ];
 
 fn render(body: &str) -> String {
@@ -29,7 +29,7 @@ fn render(body: &str) -> String {
 
 /// Always the default directory (independent of `--config` / `MINIMAL_TERMINAL_CONFIG`).
 fn default_docs_dir() -> Option<PathBuf> {
-    crate::config::home().map(|h| h.join(".config/minimal-terminal/docs"))
+    crate::settings::config::home().map(|h| h.join(".config/minimal-terminal/docs"))
 }
 
 /// Write the docs on a background thread; never blocks window creation.

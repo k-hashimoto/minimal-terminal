@@ -27,7 +27,7 @@ use schemars::{json_schema, JsonSchema, Schema, SchemaGenerator};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
-use crate::keymap;
+use crate::settings::keymap;
 
 /// The whole settings file. Every key is optional: whatever is left out keeps the
 /// value from the theme file or the built-in default (`themes/dark.yaml`).
@@ -833,7 +833,7 @@ pub fn generate() -> Value {
                 .into(),
         ),
     );
-    let defaults: Value = serde_yaml_ng::from_str(crate::config::DARK_THEME_YAML).expect("dark.yaml is valid");
+    let defaults: Value = serde_yaml_ng::from_str(crate::settings::config::DARK_THEME_YAML).expect("dark.yaml is valid");
     inject_defaults(&mut v, &defaults);
     v
 }
@@ -1170,7 +1170,7 @@ mod tests {
     fn generated_reference(kind: &str) -> String {
         let (title, intro, table) = match kind {
             "config-keys" => ("config.yaml items", "Every setting of config.yaml (and theme files): type, allowed values, built-in default, when a change applies.", markdown_table()),
-            _ => ("Keybindings", "Every action with its scope and default keys (override in `keybindings:`).", crate::keymap::markdown_table()),
+            _ => ("Keybindings", "Every action with its scope and default keys (override in `keybindings:`).", crate::settings::keymap::markdown_table()),
         };
         format!(
             "<!-- GENERATED FILE: do not edit. Regenerate with `UPDATE_GENERATED=1 cargo test generated_files_are_current` (docs/contributing.md). -->\n# {title} (generated)\n\n{intro}\n\n{table}"
@@ -1223,9 +1223,9 @@ mod tests {
     fn embedded_yaml_passes_the_schema_and_the_structs() {
         let v = validator();
         for (name, text) in [
-            ("themes/dark.yaml", crate::config::DARK_THEME_YAML),
-            ("themes/light.yaml", crate::config::LIGHT_THEME_YAML),
-            ("config.example.yaml", crate::config::INITIAL_CONFIG_YAML),
+            ("themes/dark.yaml", crate::settings::config::DARK_THEME_YAML),
+            ("themes/light.yaml", crate::settings::config::LIGHT_THEME_YAML),
+            ("config.example.yaml", crate::settings::config::INITIAL_CONFIG_YAML),
         ] {
             let json = yaml_to_json(text);
             let errs: Vec<String> = v.iter_errors(&json).map(|e| format!("{} at {}", e, e.instance_path)).collect();
@@ -1389,7 +1389,7 @@ startup:
 
     #[test]
     fn every_key_is_documented_and_defaults_match_the_loader() {
-        let defaults = crate::config::Config::default();
+        let defaults = crate::settings::config::Config::default();
         let eff = crate::cli::effective_json(&defaults, None);
         for k in keys() {
             assert!(!k.description.trim().is_empty(), "`{}` has no doc comment", k.path);
@@ -1420,13 +1420,13 @@ startup:
         let s = generate();
         let props = s["properties"]["keybindings"]["anyOf"][0]["properties"].as_object().or_else(|| s["properties"]["keybindings"]["properties"].as_object()).expect("keybindings properties");
         assert_eq!(props.len(), keymap::ACTIONS.len());
-        let defaults = crate::config::Config::default();
+        let defaults = crate::settings::config::Config::default();
         for d in keymap::ACTIONS {
             let p = props.get(d.name).unwrap_or_else(|| panic!("schema lacks action {}", d.name));
             // default keys in dark.yaml == the loader's default key table
             let want: Vec<String> = match p.get("default") {
-                Some(Value::String(s)) => vec![crate::keymap::normalize_key(s).unwrap()],
-                Some(Value::Array(a)) => a.iter().map(|k| crate::keymap::normalize_key(k.as_str().unwrap()).unwrap()).collect(),
+                Some(Value::String(s)) => vec![crate::settings::keymap::normalize_key(s).unwrap()],
+                Some(Value::Array(a)) => a.iter().map(|k| crate::settings::keymap::normalize_key(k.as_str().unwrap()).unwrap()).collect(),
                 _ => vec![],
             };
             assert_eq!(defaults.keybindings.keys(d.name), want.as_slice(), "default keys of {}", d.name);

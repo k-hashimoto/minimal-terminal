@@ -34,7 +34,7 @@ pub const RADIUS_LG: f32 = 10.0;
 /// The radii in effect: `ui.corner_radius` is the medium one (default 7); the small and large ones keep their
 /// ratio (5 : 7 : 10). 0 gives square corners everywhere.
 pub fn radius_md() -> f32 {
-    crate::config::get().ui.corner_radius
+    crate::settings::config::get().ui.corner_radius
 }
 pub fn radius_sm() -> f32 {
     radius_md() * RADIUS_SM / RADIUS_MD

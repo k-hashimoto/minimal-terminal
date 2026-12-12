@@ -7,11 +7,11 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
 
-use crate::config::{self, Config, Layers};
-use crate::keymap;
-use crate::schema::{self, KeyInfo};
+use crate::settings::config::{self, Config, Layers};
+use crate::settings::keymap;
+use crate::settings::schema::{self, KeyInfo};
 use crate::editing::syntax::CATS;
-use crate::themes;
+use crate::settings::themes;
 
 const USAGE: &str = "\
 usage: minimal-terminal config <command> [options]
@@ -92,7 +92,7 @@ pub fn run(args: &[String]) -> i32 {
 
 /// `config skill ...`: explicit operations on the Claude Code skill (no confirmation; the user typed it).
 fn skill_cmd(sub: Option<&str>, skill: Option<&str>, force: bool, never: bool, json: bool) -> i32 {
-    use crate::claude_skill as cs;
+    use crate::skills::claude_skill as cs;
     let name = skill.unwrap_or(cs::SKILL_NAME);
     let Some(name) = cs::SKILLS.iter().copied().find(|s| *s == name) else {
         eprintln!("minimal-terminal config skill: unknown skill `{name}` (one of: {})", cs::SKILLS.join(", "));
@@ -832,7 +832,7 @@ mod tests {
     #[test]
     fn embedded_files_validate_clean() {
         let mut files = vec![("config.example.yaml", config::INITIAL_CONFIG_YAML)];
-        files.extend(crate::themes::BUILTIN_THEMES.iter().copied());
+        files.extend(crate::settings::themes::BUILTIN_THEMES.iter().copied());
         assert!(files.len() >= 10, "all built-in themes are embedded");
         for (name, text) in files {
             let (issues, cfg) = validate_text(text, name, Path::new("/nonexistent-dir"));

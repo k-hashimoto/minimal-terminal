@@ -13,7 +13,7 @@ use alacritty_terminal::{
     tty,
     vte::ansi::{Color, NamedColor},
 };
-use crate::config;
+use crate::settings::config;
 
 /// Gap between typed text and its Enter in `send_line`, so the receiving TUI sees the Enter as a keypress.
 const SUBMIT_DELAY: std::time::Duration = std::time::Duration::from_millis(400);

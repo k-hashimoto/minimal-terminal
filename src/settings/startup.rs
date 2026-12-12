@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use serde_yaml_ng::{Mapping, Value};
 
-use crate::config::{check_keys, expand_path_vars, warn};
+use crate::settings::config::{check_keys, expand_path_vars, warn};
 
 pub const MAX_GROUPS: usize = 20;
 pub const MAX_TABS_PER_GROUP: usize = 20;
@@ -508,7 +508,7 @@ mod tests {
     fn editor_expands_tilde() {
         let s = parse("startup: {groups: [{tabs: [{editor: ~/a.txt}]}]}").unwrap();
         let Layout::Pane(p) = &s.groups[0].tabs[0].layout else { panic!() };
-        match crate::config::home() {
+        match crate::settings::config::home() {
             Some(h) => assert_eq!(p.editor, Some(h.join("a.txt"))),
             None => assert!(p.editor.is_some()),
         }

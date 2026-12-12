@@ -3,7 +3,7 @@
 
 use gpui_kit::{img, div, prelude::*, px, AnyElement, FontStyle, FontWeight, HighlightStyle, Hsla, Pixels, Point, SharedString, StrikethroughStyle, StyledText, TextLayout, UnderlineStyle};
 
-use crate::config::Config;
+use crate::settings::config::Config;
 use crate::editing::markdown_preview::{highlight_code, is_mermaid, mermaid_key, Align, Block, Item, Span};
 use std::cell::RefCell;
 use std::ops::Range;

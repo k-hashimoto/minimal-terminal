@@ -1,29 +1,22 @@
 mod agent_icons;
-mod builtin_skills;
-mod ui_tokens;
-mod claude_skill;
 mod cli;
-mod config;
-mod docs;
 mod filetree;
 mod gitstatus;
 mod ipc;
-mod keymap;
 mod mascot;
 // Shared with the `mt-edit` binary; its client half is unused here.
 #[allow(dead_code)]
 mod ipc_proto;
 mod openplan;
 mod prompt;
-mod schema;
 mod session;
 mod tab_meta;
-mod startup;
 mod terminal;
-mod themes;
 mod github;
 mod bot;
 mod editing;
+mod settings;
+mod skills;
 mod workspace;
 
 use std::borrow::Cow;
@@ -57,7 +50,7 @@ fn main() {
     }
     // `minimal-terminal skills ...`: built-in Claude Code skills to install on request (src/builtin_skills.rs); never opens a window.
     if args.first().map(String::as_str) == Some("skills") {
-        std::process::exit(builtin_skills::run(&args[1..]));
+        std::process::exit(skills::builtin_skills::run(&args[1..]));
     }
     // `minimal-terminal bot ...`: experimental bots (docs/bot-spec.md); never opens a window.
     if args.first().map(String::as_str) == Some("bot") {
@@ -71,16 +64,16 @@ fn main() {
     if args.first().map(String::as_str) == Some("usage") {
         std::process::exit(bot::usage::run(&args[1..]));
     }
-    config::init();
-    let cfg = config::get();
+    settings::config::init();
+    let cfg = settings::config::get();
     // Socket for `mt-edit`; must exist before the first terminal pane starts.
     ipc::start();
     // Write the user docs in the background; never delays the window.
-    docs::spawn_write();
+    settings::docs::spawn_write();
     // First-run sample bots (mt-pdm / mt-dev); once only (docs/bot-spec.md).
     bot::bot::spawn_seed_samples();
     // config.schema.json next to config.yaml (editor completion / AI tooling); background too.
-    let _ = std::thread::Builder::new().name("write-schema".into()).spawn(config::write_schema_file);
+    let _ = std::thread::Builder::new().name("write-schema".into()).spawn(settings::config::write_schema_file);
     gpui_kit::application().with_assets(agent_icons::IconAssets).run(|cx: &mut App| {
         gpui_kit::init(cx);
         workspace::apply_theme_mode(cx);

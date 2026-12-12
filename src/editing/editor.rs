@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 
 use crate::editing::buffer::{self, char_at_col, col_of, segments_keyed, wrap_chunks, Buffer};
-use crate::config;
+use crate::settings::config;
 use crate::editing::diskwatch::{self, Action, Change, DiskRecord};
 use crate::editing::largefile;
 use crate::editing::search::{Field, SearchModel};
@@ -165,8 +165,8 @@ impl Render for PathTip {
             .py(px(4.))
             .rounded(px(5.))
             .border_1()
-            .border_color(hsla(crate::config::mix_rgb(th.background, th.foreground, 0.25)))
-            .bg(hsla(crate::config::mix_rgb(th.background, th.foreground, 0.08)))
+            .border_color(hsla(crate::settings::config::mix_rgb(th.background, th.foreground, 0.25)))
+            .bg(hsla(crate::settings::config::mix_rgb(th.background, th.foreground, 0.08)))
             .text_color(hsla(th.foreground))
             .text_size(px(11.))
             .child(self.0.clone())
@@ -283,7 +283,7 @@ impl Render for FileTabDragView {
             .rounded(px(5.0))
             .text_size(px(11.0))
             .text_color(hsla(th.foreground))
-            .bg(hsla(crate::config::mix_rgb(th.background, th.foreground, 0.25)))
+            .bg(hsla(crate::settings::config::mix_rgb(th.background, th.foreground, 0.25)))
             .child(self.0.clone())
     }
 }
@@ -515,7 +515,7 @@ impl EditorPane {
             .when(split, |d| {
                 d.bg(crate::terminal::bg_alpha(th.background))
                     .border_l_1()
-                    .border_color(hsla(crate::config::mix_rgb(th.background, th.foreground, 0.2)))
+                    .border_color(hsla(crate::settings::config::mix_rgb(th.background, th.foreground, 0.2)))
             })
             .overflow_y_scroll()
             .track_scroll(&self.preview_scroll)
@@ -1748,7 +1748,7 @@ impl EditorPane {
                     .gap(px(5.0))
                     .rounded(px(5.0))
                     .whitespace_nowrap()
-                    .bg(hsla(crate::config::mix_rgb(th.background, th.foreground, if active { 0.2 } else { 0.06 })))
+                    .bg(hsla(crate::settings::config::mix_rgb(th.background, th.foreground, if active { 0.2 } else { 0.06 })))
                     .when(!active, |d| d.opacity(0.75))
                     .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {
@@ -2508,7 +2508,7 @@ impl Render for EditorPane {
                 .rounded(px(5.0))
                 .text_size(px(11.0))
                 .text_color(fg)
-                .bg(hsla(crate::config::mix_rgb(th_bg, th_fg, if on { 0.2 } else { 0.1 })))
+                .bg(hsla(crate::settings::config::mix_rgb(th_bg, th_fg, if on { 0.2 } else { 0.1 })))
                 .when(!on, |d| d.opacity(0.85))
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
@@ -2533,7 +2533,7 @@ impl Render for EditorPane {
                 .rounded(px(5.0))
                 .text_size(px(11.0))
                 .text_color(fg)
-                .bg(hsla(crate::config::mix_rgb(th_bg, th_fg, if on { 0.2 } else { 0.1 })))
+                .bg(hsla(crate::settings::config::mix_rgb(th_bg, th_fg, if on { 0.2 } else { 0.1 })))
                 .when(!on, |d| d.opacity(0.85))
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {

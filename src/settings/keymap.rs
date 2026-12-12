@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, HashSet};
 use gpui_kit::{Action, App, KeyBinding, KeyBindingContextPredicate, KeyBindingMetaIndex, Menu, MenuItem};
 use serde_yaml_ng::Value;
 
-use crate::config::{self, warn};
+use crate::settings::config::{self, warn};
 use crate::{editing::editor, terminal, workspace as w};
 
 /// Where a binding is active.
@@ -635,7 +635,7 @@ mod tests {
 /// The shortcut table of docs/generated/keybindings.md (generated; see the `generated_files_are_current` test):
 /// every action with its scope, menu label and default keys, from `ACTIONS` and the built-in defaults.
 pub fn markdown_table() -> String {
-    let defaults = crate::config::Config::default();
+    let defaults = crate::settings::config::Config::default();
     let mut out = String::from("| Action | Scope | Label | Default keys |\n|---|---|---|---|\n");
     for d in ACTIONS {
         let keys = defaults.keybindings.keys(d.name);

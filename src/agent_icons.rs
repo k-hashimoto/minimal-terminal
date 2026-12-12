@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use regex::Regex;
 use serde_yaml_ng::{Mapping, Value};
 
-use crate::config::{expand_tilde, warn};
+use crate::settings::config::{expand_tilde, warn};
 
 /// One process of a foreground group: real executable path and `argv`.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -651,7 +651,7 @@ mod tests {
 
     #[test]
     fn parses_custom_and_builtin_shorthand_rules() {
-        let (r, warns) = crate::config::capture_warnings(|| {
+        let (r, warns) = crate::settings::config::capture_warnings(|| {
             parse_rules(&yaml(
                 r#"
 - name: claude
@@ -670,7 +670,7 @@ mod tests {
 
     #[test]
     fn invalid_items_are_warned_and_skipped_individually() {
-        let (r, warns) = crate::config::capture_warnings(|| {
+        let (r, warns) = crate::settings::config::capture_warnings(|| {
             parse_rules(&yaml(
                 r#"
 - name: ok
@@ -693,10 +693,10 @@ mod tests {
         assert_eq!(r.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["ok", "typo"]);
         assert!(warns.len() >= 10, "{warns:?}");
         assert!(warns.iter().any(|w| w.contains("ui.group_icons[1]")));
-        let (r, w) = crate::config::capture_warnings(|| parse_rules(&yaml("not-a-list")));
+        let (r, w) = crate::settings::config::capture_warnings(|| parse_rules(&yaml("not-a-list")));
         assert_eq!(r.len(), 2, "falls back to the defaults");
         assert_eq!(w.len(), 1);
-        let (r, w) = crate::config::capture_warnings(|| parse_rules(&yaml("[]")));
+        let (r, w) = crate::settings::config::capture_warnings(|| parse_rules(&yaml("[]")));
         assert!(r.is_empty() && w.is_empty(), "[] disables every rule");
     }
 
@@ -707,7 +707,7 @@ mod tests {
         std::fs::write(dir.join("a.svg"), "<svg/>").unwrap();
         let mut ui: Mapping = serde_yaml_ng::from_str("group_icons: [{name: a, match: x, icon: a.svg}, {name: b, match: x, icon: claude}]").unwrap();
         absolutize(&mut ui, &dir);
-        let (r, w) = crate::config::capture_warnings(|| parse_rules(ui.get("group_icons").unwrap()));
+        let (r, w) = crate::settings::config::capture_warnings(|| parse_rules(ui.get("group_icons").unwrap()));
         assert!(w.is_empty(), "{w:?}");
         assert_eq!(r[0].icon, Icon::File(dir.join("a.svg")));
         assert_eq!(r[1].icon, Icon::Builtin("claude".into()));
@@ -728,7 +728,7 @@ mod tests {
 
     #[test]
     fn default_config_lists_the_builtin_rules() {
-        let c = crate::config::Config::default();
+        let c = crate::settings::config::Config::default();
         assert!(c.ui.show_group_icons);
         let names: Vec<&str> = c.ui.group_icons.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(names, ["claude", "antigravity"]);

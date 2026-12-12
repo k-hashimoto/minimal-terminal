@@ -39,7 +39,7 @@ include!(concat!(env!("OUT_DIR"), "/claude_skill_files.rs"));
 
 /// The interactive installer (POSIX sh), written to `scripts/claude-skill-install.sh` and run in a
 /// terminal tab. It holds no logic of its own: it calls `$MINIMAL_TERMINAL_BIN config skill ...`.
-pub const INSTALL_SCRIPT: &str = include_str!("../skills/install.sh");
+pub const INSTALL_SCRIPT: &str = include_str!("../../skills/install.sh");
 pub const INSTALL_SCRIPT_NAME: &str = "claude-skill-install.sh";
 
 // --- settings ------------------------------------------------------------------
@@ -126,7 +126,7 @@ impl Env {
 
     /// `name` is one of `SKILLS`. `minimal-terminal-config` keeps its original state file.
     pub fn for_skill(name: &'static str) -> Option<Env> {
-        let home = crate::config::home()?;
+        let home = crate::settings::config::home()?;
         let file = if name == SKILL_NAME { "claude-skill.json".to_string() } else { format!("claude-skill-{name}.json") };
         Some(Env {
             claude_dir: claude_dir_from(std::env::var_os("CLAUDE_CONFIG_DIR"), &home),
