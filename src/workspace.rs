@@ -15,8 +15,6 @@ use gpui_kit::{
 use gpui_kit::base::ElementExt as _;
 use std::{ops::Range, path::PathBuf, rc::Rc};
 
-use crate::bot::botedit::{self, EditForm, EditState, Pending};
-use crate::bot::botpanel::{self, ClonePhase, NbField, NewBotForm, NewBotPlan};
 use crate::settings::config::{self, PaneBorder};
 use crate::editing::editor::{self, EditorPane};
 use crate::ui::filetree::{self, Nav, Row, RowKind};
@@ -148,12 +146,12 @@ struct AgentSession {
     group: String,
     tab: String,
     rule: &'static crate::ui::agent_icons::IconRule,
-    activity: Option<crate::bot::bot::Activity>,
+    activity: Option<crate::ui::activity::Activity>,
 }
 
 /// The state shown for a pane: a permission prompt wins over an unseen finish, which wins over working.
-fn agent_activity(waiting: bool, done: bool, working: bool) -> Option<crate::bot::bot::Activity> {
-    use crate::bot::bot::Activity;
+fn agent_activity(waiting: bool, done: bool, working: bool) -> Option<crate::ui::activity::Activity> {
+    use crate::ui::activity::Activity;
     if waiting {
         Some(Activity::Waiting)
     } else if done {
@@ -166,8 +164,8 @@ fn agent_activity(waiting: bool, done: bool, working: bool) -> Option<crate::bot
 }
 
 /// Words of the second line of an AGENTS row.
-fn activity_text(a: Option<crate::bot::bot::Activity>) -> &'static str {
-    use crate::bot::bot::Activity;
+fn activity_text(a: Option<crate::ui::activity::Activity>) -> &'static str {
+    use crate::ui::activity::Activity;
     match a {
         Some(Activity::Working) => "working",
         Some(Activity::Waiting) => "permission required",
@@ -265,12 +263,11 @@ fn group_icon_slot(rule: Option<&crate::ui::agent_icons::IconRule>, color: Hsla)
     }
 }
 
-/// Icon slot of a bot row: the bot home's `icon.*` or a built-in `icons/bots/*.svg` (SVGs take the text colour, rasters are drawn as they are).
-/// Activity marker at the right of a bot / session row. The slot is always the same size so the row does not
+/// Activity marker at the right of an AGENTS / group row. The slot is always the same size so the row does not
 /// shift: working = pulsing green dot (steady under Reduce Motion), waiting for a permission = steady amber,
 /// finished and waiting for input = steady `theme.attention_done` dot, idle = empty.
-fn activity_dot(a: Option<crate::bot::bot::Activity>, id: impl Into<ElementId>, reduce_motion: bool, done_rgb: u32) -> AnyElement {
-    use crate::bot::bot::Activity;
+fn activity_dot(a: Option<crate::ui::activity::Activity>, id: impl Into<ElementId>, reduce_motion: bool, done_rgb: u32) -> AnyElement {
+    use crate::ui::activity::Activity;
     let slot = div().flex_none().size(px(8.)).flex().items_center().justify_center();
     let dot = |rgb: u32| div().size(px(6.)).rounded(px(3.)).bg(gpui_kit::rgb(rgb)).shadow(glow(gpui_kit::rgb(rgb).into(), 0.7, 6.));
     let (warn, ok) = (config::get().theme.attention, working_color());
@@ -286,15 +283,6 @@ fn activity_dot(a: Option<crate::bot::bot::Activity>, id: impl Into<ElementId>, 
                 |d, v| d.opacity(v),
             ))
             .into_any_element(),
-    }
-}
-
-fn bot_icon_slot(path: &str, color: Hsla) -> gpui_kit::Div {
-    let slot = div().flex_none().size(px(GROUP_ICON_PX));
-    if path.to_ascii_lowercase().ends_with(".svg") {
-        slot.child(gpui_kit::svg().size_full().text_color(color).path(path.to_string()))
-    } else {
-        slot.child(gpui_kit::img(std::path::PathBuf::from(path)).size_full())
     }
 }
 
@@ -803,32 +791,6 @@ fn sync_order<T: Copy + Eq + std::hash::Hash + Ord>(order: &mut Vec<T>, now: &st
     *order != before
 }
 
-/// Payload of a bot row being dragged in the BOTS list (`index` = its place in `Workspace::bots`).
-#[derive(Clone)]
-struct BotDrag {
-    name: String,
-    index: usize,
-}
-
-/// What follows the pointer while a bot row is dragged.
-struct BotDragView(String);
-
-impl Render for BotDragView {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let th = &config::get().theme;
-        div()
-            .px(px(8.))
-            .py(px(4.))
-            .rounded(px(ui_tokens::radius_md()))
-            .border_1()
-            .border_color(hsla(mix(th.background, th.foreground, 0.25)))
-            .bg(hsla(mix(th.background, th.foreground, 0.12)))
-            .text_color(hsla(th.foreground))
-            .text_size(px(12.))
-            .child(self.0.clone())
-    }
-}
-
 /// Payload of a pane being dragged by its handle (the pane's `EntityId`).
 #[derive(Clone)]
 struct PaneDrag {
@@ -930,21 +892,16 @@ struct Group {
     name: String,
     tabs: Vec<TabState>,
     active_tab: usize,
-    /// `Some(name)`: this group holds the panes of bot `name` (started from the sidebar). It is not
-    /// listed under GROUPS, skipped by group cycling, and not saved in the session.
-    bot: Option<String>,
     /// Identity that survives renames, reordering and deletions of other groups (keys `side`).
     uid: u64,
     /// Sidebar fold state this group had when it was last left (`None` = never left: defaults).
     side: Option<session::SideState>,
 }
 
-/// Whose sidebar fold state the live fields (`bots_open`, `tree_open`, ...) currently hold.
+/// Whose sidebar fold state the live fields (`tree_open`, ...) currently hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SideOwner {
     Group(u64),
-    /// The title bar's Bot button: every bot group shares one state.
-    Bots,
 }
 
 /// The fold state to load when entering a tab: its saved one, else the defaults, except on the very first frame
@@ -996,8 +953,6 @@ enum PromptKind {
     Open(OpenTarget),
     /// Save destination of an untitled buffer; `then` resumes a pending close.
     SaveAs { pane: EntityId, then: Option<Closing> },
-    /// Name of the copy of bot `src` (BOTS row "⧉").
-    CopyBot { src: String },
     /// Typed name of the tab whose active pane is `pane` (double click on the tab).
     RenameTab { pane: EntityId },
 }
@@ -1038,14 +993,6 @@ enum LargeAction {
 const CANCELLED_PREFIX: &str = "not opened: cancelled";
 
 const PROMPT_WIDTH: f32 = 560.0;
-/// Label column of the right panel's form rows.
-const PROMPT_LABEL_W: f32 = 64.0;
-/// Right panel width: initial, and the limits of dragging it.
-const PANEL_W_DEFAULT: f32 = 360.0;
-const PANEL_W_MIN: f32 = 260.0;
-const PANEL_W_MAX: f32 = 720.0;
-/// The panes keep at least this much width while the panel is open.
-const PANEL_PANES_MIN: f32 = 240.0;
 
 /// Approximate advance of one prompt text column (for the IME candidate window).
 const PROMPT_COL_PX: f32 = 7.0;
@@ -1107,18 +1054,6 @@ pub struct Workspace {
     /// Sidebar width set by dragging; wins over `ui.sidebar_width` (also across reloads).
     sidebar_width: Option<f32>,
     resizing_sidebar: bool,
-    /// The right panel in its creation mode (#172): the bot-creation form. Not restored after a restart.
-    bot_panel: Option<NewBotForm>,
-    /// The right panel in its edit mode (#173): one bot's agent, model, profiles and links. Shares the panel with
-    /// `bot_panel` (only one of them is open).
-    bot_edit: Option<EditForm>,
-    /// Profile files and bots offered by whichever mode is open, read when the panel opens.
-    panel_catalog: botedit::Catalog,
-    /// Profiles whose allows / denies are unfolded.
-    panel_expanded: std::collections::HashSet<String>,
-    /// Right panel width set by dragging its left edge.
-    panel_width: f32,
-    resizing_panel: bool,
     focus_handle: FocusHandle,
     prompt: Option<PromptState>,
     confirm: Option<ConfirmState>,
@@ -1152,14 +1087,8 @@ pub struct Workspace {
     session_err_logged: bool,
     /// What the sidebar lists (groups or the file tree).
     sidebar_mode: session::SidebarMode,
-    /// Bots listed in the sidebar (name, workdir): re-read at launch, config reload and when opening the section.
-    /// (name, workdir, icon file)
-    bots: Vec<(String, String, Option<String>)>,
-    bots_open: bool,
     /// Whose fold state the live fields hold (see `sync_side`); `None` until the first frame.
     side_owner: Option<SideOwner>,
-    /// Fold state of the Bot button (saved with the session).
-    bot_side: Option<session::SideState>,
     /// The Issue list screen (#206): state, and whether it replaces the tab area.
     issues: crate::github::issues_screen::IssuesState,
     issues_open: bool,
@@ -1170,41 +1099,10 @@ pub struct Workspace {
     /// The Issue detail / edit screen (#207) bound to the issue it was opened with, and its body editor (edit mode).
     detail: Option<crate::github::issue_detail::DetailState>,
     detail_body: Option<Entity<EditorPane>>,
-    /// The sidebar's FILE TREE section is unfolded (memory only, like `bots_open`).
+    /// The sidebar's FILE TREE section is unfolded (memory only).
     tree_open: bool,
-    /// Teams defined in `teams/*.yaml` (re-read with the bots); folded teams are in `teams_folded` (memory only, like `bots_open`).
-    teams: Vec<crate::bot::team::TeamConfig>,
-    teams_folded: std::collections::HashSet<String>,
-    /// `team::stamp` at the last `refresh_bots`.
-    teams_stamp: Vec<(String, Option<std::time::SystemTime>)>,
-    /// The normal group that was active last (index; validated on use). Where the bot-settings tab goes from a bot group.
-    last_normal_group: Option<usize>,
     /// Frame of the `ui.mascot` cat (`mascot::REST` except for a moment during a blink / tail flick).
     mascot_frame: usize,
-    /// The bot whose group was active last (by name: group indexes shift). Where the group-tab bar's Bot tab goes.
-    last_bot: Option<String>,
-    /// `bot::stamp` at the last `refresh_bots`; the config poller compares it to pick up bots created/removed outside the app.
-    bots_stamp: Vec<(String, Option<std::time::SystemTime>, Option<std::time::SystemTime>, Option<std::time::SystemTime>)>,
-    /// `unit::manifest_stamp` at the last look; a change regenerates the effective grants (`refresh_effective_grants`).
-    grants_stamp: Vec<(PathBuf, Option<std::time::SystemTime>)>,
-    /// The first doctor error reported to the owner for the current state of the manifests (not repeated).
-    grants_problem: Option<String>,
-    /// The panes sidebar launches started per bot, so a click can switch to one while any lives.
-    bot_panes: crate::bot::bot::PaneTracker<EntityId>,
-    /// The tab opened by BOTS ⚙ (cleared once it is closed); ⚙ activates it instead of opening another.
-    bot_config_pane: Option<EntityId>,
-    /// Bots whose session list is expanded in the sidebar (not persisted; default collapsed).
-    bot_sessions_open: std::collections::HashSet<String>,
-    /// Bots whose list shows every past session ("もっと見る" pressed) instead of the newest few.
-    bot_sessions_all: std::collections::HashSet<String>,
-    /// Sessions read when a bot's list was expanded (bot_sessions::list; capped, refreshed on each expand).
-    bot_sessions: std::collections::HashMap<String, Vec<crate::bot::bot_sessions::Session>>,
-    /// The bot whose row is asking "delete?" (second click confirms).
-    bot_delete_ask: Option<String>,
-    /// Team whose delete confirmation is showing in its BOTS header.
-    team_delete_ask: Option<String>,
-    /// Activity of the open sessions of each bot, from the hook state files (bot::read_state); refreshed by the poller.
-    bot_activity: std::collections::HashMap<(String, String), crate::bot::bot::Activity>,
     /// Terminal panes (of normal groups) whose screen shows a Claude Code permission prompt; refreshed by the poller.
     attention_panes: std::collections::HashSet<EntityId>,
     /// Terminal panes of normal groups whose claude finished a turn and was not looked at since (`ui.notify_on_done`).
@@ -1218,12 +1116,10 @@ pub struct Workspace {
     tab_meta: std::collections::HashMap<u64, crate::ui::tab_meta::TabMeta>,
     /// Working -> stopped transitions of those panes, from the screen.
     done_detector: crate::ui::agent_icons::DoneDetector<EntityId>,
-    /// Panes of bot sessions whose permission prompt is waiting (hook state, confirmed on screen).
-    bot_waiting_panes: std::collections::HashSet<EntityId>,
     /// Every pane waiting for a permission (normal + bot), oldest first: the sidebar's bottom list (issue #51).
     waiting_order: Vec<EntityId>,
     /// Last read `claude-usage.json` (raw, expiry applied when shown) and the mtime it came from.
-    usage: Option<(crate::bot::usage::Usage, Option<std::time::SystemTime>)>,
+    usage: Option<(crate::ui::usage::Usage, Option<std::time::SystemTime>)>,
     /// What the status bar shows (`usage.visible(now)`): (label, percent) items and whether any is high.
     usage_shown: (Vec<(&'static str, u32)>, bool),
     /// Status bar clock text (`HH:MM`, empty when off); recomputed on the poll tick.
@@ -1252,7 +1148,6 @@ impl Workspace {
                 name: "Group 1".into(),
                 tabs: Vec::new(),
                 active_tab: 0,
-                bot: None,
                 uid: next_group_uid(),
                 side: None,
             }],
@@ -1263,12 +1158,6 @@ impl Workspace {
             rename_marked: None,
             sidebar_width: None,
             resizing_sidebar: false,
-            bot_panel: None,
-            bot_edit: None,
-            panel_catalog: Default::default(),
-            panel_expanded: Default::default(),
-            panel_width: PANEL_W_DEFAULT,
-            resizing_panel: false,
             focus_handle: cx.focus_handle(),
             prompt: None,
             confirm: None,
@@ -1288,10 +1177,7 @@ impl Workspace {
             session_last: None,
             session_err_logged: false,
             sidebar_mode: session::SidebarMode::Groups,
-            bots: Vec::new(),
-            bots_open: true,
             side_owner: None,
-            bot_side: None,
             issues: crate::github::issues_screen::IssuesState::new(crate::github::gh_issues::GhClient::with_real_gh()),
             issues_open: false,
             issues_scroll: UniformListScrollHandle::default(),
@@ -1300,23 +1186,7 @@ impl Workspace {
             detail: None,
             detail_body: None,
             tree_open: true,
-            teams: Vec::new(),
-            teams_folded: Default::default(),
-            teams_stamp: Vec::new(),
-            last_normal_group: None,
             mascot_frame: crate::ui::mascot::REST,
-            last_bot: None,
-            bots_stamp: Vec::new(),
-            grants_stamp: Vec::new(),
-            grants_problem: None,
-            bot_panes: Default::default(),
-            bot_config_pane: None,
-            bot_sessions_open: Default::default(),
-            bot_sessions_all: Default::default(),
-            bot_sessions: Default::default(),
-            bot_delete_ask: None,
-            team_delete_ask: None,
-            bot_activity: Default::default(),
             attention_panes: Default::default(),
             done_panes: Default::default(),
             working_panes: Default::default(),
@@ -1324,7 +1194,6 @@ impl Workspace {
             agents_open: true,
             tab_meta: Default::default(),
             done_detector: Default::default(),
-            bot_waiting_panes: Default::default(),
             waiting_order: Vec::new(),
             usage: None,
             usage_shown: Default::default(),
@@ -1355,7 +1224,6 @@ impl Workspace {
         }
         let root = this.compute_root(cx);
         this.tree.set_root(root);
-        this.refresh_bots();
         this.watch_tree(window, cx);
         this.watch_mascot(window, cx);
         this.watch_config(window, cx);
@@ -1364,7 +1232,6 @@ impl Workspace {
         this.watch_files(window, cx);
         this.watch_session(window, cx);
         this.watch_ipc(window, cx);
-        this.watch_delivery(cx);
         // Shortly after the window is up (the restored/startup layout exists by then).
         cx.spawn_in(window, async move |this, cx| {
             smol::Timer::after(std::time::Duration::from_millis(1200)).await;
@@ -1377,63 +1244,6 @@ impl Workspace {
             me.update(cx, |ws, cx| ws.allow_window_close(window, cx)).unwrap_or(true)
         });
         this
-    }
-
-    /// Outbox delivery (#139): a background thread delivers messages to the mailboxes; for each one whose receiver has
-    /// an open session the line pointing at the file is typed into that pane. A receiver without a session keeps the
-    /// message in `pending/` (its SessionStart hook runs `bot unread`).
-    fn watch_delivery(&mut self, cx: &mut Context<Self>) {
-        let Some(root) = crate::bot::unit::default_root() else { return };
-        let (tx, rx) = smol::channel::unbounded();
-        crate::bot::delivery::spawn_watcher(root, std::env::var_os("HOME").map(PathBuf::from), tx);
-        cx.spawn(async move |this, cx| {
-            while let Ok(n) = rx.recv().await {
-                if this.update(cx, |this, cx| this.on_delivery(n, cx)).is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
-    }
-
-    fn on_delivery(&mut self, n: crate::bot::delivery::Notice, cx: &mut Context<Self>) {
-        if n.to == crate::bot::unit::OWNER {
-            self.on_owner_message(n, cx);
-            return;
-        }
-        self.note_focused_session();
-        let live: Vec<EntityId> = self.all_panes().iter().map(|p| p.id()).collect();
-        let alive = |id| live.contains(&id);
-        let Some((_, id)) = self.bot_panes.peek_latest(&n.to, alive) else { return };
-        let term = self.all_panes().into_iter().find_map(|p| match p {
-            Pane::Term(t) if t.entity_id() == id => Some(t),
-            _ => None,
-        });
-        let Some(t) = term else { return };
-        match crate::bot::delivery::mark_delivered(&n.pending) {
-            Ok(path) => t.read(cx).send_line(&crate::bot::delivery::mention_line(&n.from, &path)),
-            Err(e) => eprintln!("minimal-terminal: cannot hand over {}: {e}", n.pending.display()),
-        }
-    }
-
-    /// A bot wrote to the owner (#142). If it answers a terminal pane that asked it (and the pane is still open), the
-    /// line pointing at the answer is typed into that pane; otherwise the message waits in `mailbox/owner/pending/`
-    /// and a notice says so (`bot inbox` hands it over from a pane).
-    fn on_owner_message(&mut self, n: crate::bot::delivery::Notice, cx: &mut Context<Self>) {
-        let term = n.reply_pane.and_then(|pane| {
-            self.all_panes().into_iter().find_map(|p| match p {
-                Pane::Term(t) if t.entity_id().as_u64() == pane => Some(t),
-                _ => None,
-            })
-        });
-        if let Some(t) = term {
-            match crate::bot::delivery::mark_delivered(&n.pending) {
-                Ok(path) => t.read(cx).send_line(&crate::bot::delivery::reply_line(&n.from, &path)),
-                Err(e) => eprintln!("minimal-terminal: cannot hand over {}: {e}", n.pending.display()),
-            }
-            return;
-        }
-        self.set_notice(format!("bot {} wrote to you: run `minimal-terminal bot inbox` in a pane", n.from), cx);
     }
 
     fn set_notice(&mut self, text: String, cx: &mut Context<Self>) {
@@ -1462,7 +1272,6 @@ impl Workspace {
                 // Drops the old bindings and installs the new ones (+ menu hints).
                 crate::settings::keymap::apply(cx);
                 self.apply_filetree_config();
-                self.refresh_bots();
                 let mut panes = Vec::new();
                 for t in self.groups.iter().flat_map(|g| &g.tabs) {
                     t.root.leaves(&mut panes);
@@ -1586,7 +1395,7 @@ impl Workspace {
             let mut pending = None;
             loop {
                 smol::Timer::after(std::time::Duration::from_millis(500)).await;
-                if this.update(cx, |this, cx| this.poll_bots(cx)).is_err() {
+                if this.update(cx, |this, cx| this.poll_state(cx)).is_err() {
                     break;
                 }
                 let m = config::config_mtime();
@@ -1631,7 +1440,7 @@ impl Workspace {
                     // One terminal per group stands for it: the active tab's active pane, else any terminal there.
                     let mut reps = Vec::new();
                     if ui.show_tab_meta {
-                        for g in this.groups.iter().filter(|g| g.bot.is_none()) {
+                        for g in this.groups.iter() {
                             let Some(t) = g.tabs.get(g.active_tab) else { continue };
                             let mut leaves = vec![t.active.clone()];
                             t.root.leaves(&mut leaves);
@@ -1730,7 +1539,7 @@ impl Workspace {
         let rules: Vec<&'static crate::ui::agent_icons::IconRule> =
             config::get().ui.group_icons.iter().filter(|r| matches!(r.name.as_str(), "claude" | "antigravity")).collect();
         let mut out = Vec::new();
-        for g in self.groups.iter().filter(|g| g.bot.is_none()) {
+        for g in self.groups.iter() {
             for t in &g.tabs {
                 let mut leaves = Vec::new();
                 t.root.leaves(&mut leaves);
@@ -1803,13 +1612,12 @@ impl Workspace {
     // ---- session save / restore ----------------------------------------------------
 
     fn snapshot(&self, window: &Window, cx: &App) -> session::Session {
-        // Bot groups are not saved (their panes are rebuilt by `bot run`); `active_group` counts only saved ones.
-        let active_group = self.groups[..self.cur].iter().filter(|g| g.bot.is_none()).count();
+        let active_group = self.cur;
         let live_side = self.live_side();
         let groups = self
             .groups
             .iter()
-            .filter(|g| g.bot.is_none())
+            
             .map(|g| session::Group {
                 name: g.name.clone(),
                 active_tab: g.active_tab,
@@ -1838,7 +1646,6 @@ impl Workspace {
             sidebar_width: self.sidebar_width,
             window: config::get().session.restore_window.then(|| Self::window_state(window)),
             filetree_expanded: self.tree.expanded_paths(),
-            bot_side: if self.side_owner == Some(SideOwner::Bots) { Some(live_side) } else { self.bot_side.clone() },
             github_repo: self.issues.repos.selected_string(),
             github_repos: self.issues.added.iter().map(|r| r.to_string()).collect(),
             groups,
@@ -1869,8 +1676,8 @@ impl Workspace {
         match n {
             Node::Leaf(Pane::Term(t)) => {
                 let term = t.read(cx);
-                // A Claude Code session running in this pane (not a bot's: `bot run` rebuilds those) is resumed at restore.
-                let claude = (config::get().session.resume_claude && !self.bot_panes.contains(t.entity_id()))
+                // A Claude Code session running in this pane is resumed at restore.
+                let claude = config::get().session.resume_claude
                     .then(|| term.probe.as_ref().zip(config::home()))
                     .flatten()
                     .and_then(|(p, home)| crate::ui::agent_icons::claude_session(&p.scan(), &home));
@@ -1975,7 +1782,7 @@ impl Workspace {
                 let active = panes.get(t.active_pane).or(panes.first()).cloned().expect("a tab has a pane");
                 tabs.push(TabState { title: t.title.clone(), name_mode: t.name_mode, root, active });
             }
-            self.groups.push(Group { name: g.name.clone(), tabs, active_tab: g.active_tab, bot: None, uid: next_group_uid(), side: g.side.clone() });
+            self.groups.push(Group { name: g.name.clone(), tabs, active_tab: g.active_tab, uid: next_group_uid(), side: g.side.clone() });
         }
         self.group_seq = self.groups.len();
         self.cur = s.active_group.min(self.groups.len() - 1);
@@ -1983,7 +1790,6 @@ impl Workspace {
         self.sidebar = s.sidebar_open.unwrap_or(false);
         self.sidebar_width = s.sidebar_width;
         self.tree.set_expanded(s.filetree_expanded.clone());
-        self.bot_side = s.bot_side.clone();
         self.issues.repos = crate::github::gh_repos::RepoSelection::restored(s.github_repo.as_deref());
         self.issues.restore_added(s.github_repos.iter().filter_map(|r| crate::github::gh_issues::RepoId::parse(r)).collect());
         self.tree_rows = None;
@@ -2099,7 +1905,6 @@ impl Workspace {
                 name: g.name.clone().unwrap_or_else(|| format!("Group {}", gi + 1)),
                 tabs,
                 active_tab: g.active_tab,
-                bot: None,
                 uid: next_group_uid(),
                 side: None,
             });
@@ -2400,14 +2205,13 @@ impl Workspace {
 
     /// Move the pane `src` into another tab / a new tab / another group. The same `Pane` (entity) is re-placed,
     /// so its shell / buffer is kept. In its new tab it splits the tab's active pane (side by side), so the
-    /// other panes keep their size; the old tab keeps its proportions (`unlink_pane`). Bot groups are neither
-    /// a source nor a target.
+    /// other panes keep their size; the old tab keeps its proportions (`unlink_pane`).
     fn move_pane_to(&mut self, src: EntityId, to: MoveTo, window: &mut Window, cx: &mut Context<Self>) {
         let find = |this: &Self, id: EntityId| {
             this.groups.iter().enumerate().find_map(|(gi, g)| g.tabs.iter().position(|t| t.root.contains(id)).map(|ti| (gi, ti)))
         };
         let Some((sg, st)) = find(self, src) else { return };
-        if self.minimized.contains(&src) || self.groups[sg].bot.is_some() {
+        if self.minimized.contains(&src) {
             return;
         }
         let mut leaves = Vec::new();
@@ -2430,9 +2234,6 @@ impl Workspace {
                 _ => return,
             },
         };
-        if self.groups[dg].bot.is_some() {
-            return;
-        }
         let (dest_uid, src_uid) = (self.groups[dg].uid, self.groups[sg].uid);
         if self.unlink_pane(src, window, cx) != Unlink::Done {
             return;
@@ -2501,7 +2302,7 @@ impl Workspace {
     /// Take the leaf `id` out of its tab's tree (the other panes keep their proportions, see `Node::remove`)
     /// and tidy up: an emptied tab goes, and so does a group left without tabs. The `Pane` itself is not
     /// shut down (the caller closes it or re-places it).
-    fn unlink_pane(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) -> Unlink {
+    fn unlink_pane(&mut self, id: EntityId, _window: &mut Window, cx: &mut Context<Self>) -> Unlink {
         let folded = self.minimized.clone();
         self.minimized.remove(&id);
         self.maximized.remove(&id);
@@ -2536,7 +2337,6 @@ impl Workspace {
                     if self.groups.is_empty() {
                         return Unlink::NoGroups;
                     }
-                    self.ensure_normal_group(window, cx);
                 } else if g.active_tab >= g.tabs.len() || ti < g.active_tab {
                     g.active_tab = g.active_tab.saturating_sub(1);
                 }
@@ -2604,14 +2404,6 @@ impl Workspace {
         });
     }
 
-    /// Only bot groups left (the last normal group went away): add an empty-shell group so GROUPS is never empty.
-    fn ensure_normal_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.groups.iter().any(|g| g.bot.is_none()) {
-            return;
-        }
-        self.new_group(window, cx);
-    }
-
     /// Remove group `gi` from the list and keep `cur` / rename state consistent.
     fn remove_group_entry(&mut self, gi: usize, _cx: &mut Context<Self>) {
         self.groups.remove(gi);
@@ -2644,7 +2436,6 @@ impl Workspace {
                 cx.quit();
                 return;
             }
-            self.ensure_normal_group(window, cx);
         } else if g.active_tab >= g.tabs.len() || ti < g.active_tab {
             g.active_tab = g.active_tab.saturating_sub(1);
         }
@@ -2885,497 +2676,15 @@ impl Workspace {
                 }
                 g.active_tab = ti;
                 self.cur = gi;
-                self.note_bot_group(gi);
                 return;
             }
         }
-    }
-
-    /// Right panel "作成" (Enter): plan from the form, then create. A bad input stays in the panel as an error.
-    /// A team is made by `team create`, a standalone bot by `bot create` (not started; ROLE.md opens), and a
-    /// bot with a clone (#161) is made first and cloned in the background: it stays whatever the clone does.
-    fn commit_new_bot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(form) = self.bot_panel.as_mut() else { return };
-        if form.busy() {
-            return;
-        }
-        let planned = botpanel::plan_new_bot(form);
-        let error = match planned {
-            Err(e) => Some(e),
-            Ok(plan) => self.run_new_bot_plan(plan, window, cx).err(),
-        };
-        if let Some(form) = self.bot_panel.as_mut() {
-            form.error = error;
-        }
-        cx.notify();
-    }
-
-    fn run_new_bot_plan(&mut self, plan: NewBotPlan, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
-        match plan {
-            NewBotPlan::Team { name, profiles, links } => {
-                let opts = crate::bot::team::TeamOpts { profiles: Some(profiles), links, ..Default::default() };
-                let cfg = crate::bot::bot::default_root()
-                    .and_then(|r| crate::bot::team::teams_root(&r).map(|t| (r, t)))
-                    .ok_or_else(|| "$HOME is not set".to_string())
-                    .and_then(|(r, t)| crate::bot::team::create_from_input(&r, &t, &name, &crate::bot::bot::default_workdirs_root(), &opts))?;
-                self.bot_panel = None;
-                self.refresh_bots();
-                self.focus_active(window, cx);
-                self.set_notice(format!("Team {} created: {} / {}", cfg.name, cfg.lead, cfg.worker), cx);
-            }
-            NewBotPlan::Bot { name, opts, existing, clone } => {
-                let root = crate::bot::bot::default_root().ok_or_else(|| "$HOME is not set".to_string())?;
-                let (home, workdir) =
-                    crate::bot::bot::create_standalone(&root, &name, existing.as_deref(), &crate::bot::bot::default_workdirs_root(), &opts)?;
-                self.refresh_bots();
-                match clone {
-                    Some(c) => self.start_clone(home, c.clone_opts(&workdir), window, cx),
-                    None => {
-                        self.bot_panel = None;
-                        self.open_new_bot(&home, window, cx);
-                        self.set_notice(format!("Bot {name} created (write its role in ROLE.md)"), cx);
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// Open the right panel in its creation mode (BOTS "＋"). An open panel just gets the focus back. Another mode
-    /// with unsaved changes asks first.
-    fn open_bot_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_rename();
-        self.drop_confirm();
-        self.drop_large();
-        self.rename_marked = None;
-        if let Some(e) = self.bot_edit.as_mut().filter(|e| e.is_dirty()) {
-            e.pending = Some(Pending::Create);
-        } else if self.bot_panel.is_none() {
-            self.bot_edit = None;
-            self.load_panel_catalog();
-            self.bot_panel = Some(NewBotForm::with_catalog(&self.panel_catalog));
-        }
-        // Keystrokes (and IME) go to the workspace while the panel has the keyboard.
-        window.focus(&self.focus_handle, cx);
-        cx.notify();
-    }
-
-    fn load_panel_catalog(&mut self) {
-        self.panel_catalog = crate::bot::unit::default_root().map(|r| botedit::load_catalog(&r)).unwrap_or_default();
-    }
-
-    /// Run the check on the edit form as it is now (live errors, effective permissions, what saving changes).
-    fn refresh_edit_preview(&mut self) {
-        let Some(root) = crate::bot::unit::default_root() else { return };
-        let home = std::env::var_os("HOME").map(PathBuf::from);
-        if let Some(EditForm { name, state: EditState::Form(b), .. }) = self.bot_edit.as_mut() {
-            b.refresh_preview(&root, home.as_deref(), name);
-        }
-    }
-
-    /// "＋ 行を追加" / "✕" of the grants editor.
-    fn edit_grants(&mut self, add: bool, row: usize, cx: &mut Context<Self>) {
-        if let Some(EditState::Form(b)) = self.bot_edit.as_mut().map(|e| &mut e.state) {
-            if add {
-                b.add_grant();
-            } else {
-                b.remove_grant(row);
-            }
-        }
-        self.refresh_edit_preview();
-        cx.notify();
-    }
-
-    /// A bot row's ⚙: the right panel in its edit mode for that bot. Another bot with unsaved changes asks first.
-    fn open_bot_edit(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_rename();
-        self.drop_confirm();
-        self.drop_large();
-        self.rename_marked = None;
-        if self.bot_panel.as_ref().is_some_and(|f| f.busy()) {
-            return self.set_notice("clone 中は編集に切り替えられません(Esc でキャンセルできます)".into(), cx);
-        }
-        if let Some(e) = self.bot_edit.as_mut().filter(|e| e.name != name && e.is_dirty()) {
-            e.pending = Some(Pending::Edit(name.to_string()));
-        } else if self.bot_edit.as_ref().is_none_or(|e| e.name != name) {
-            self.bot_panel = None;
-            self.load_panel_catalog();
-            self.bot_edit = crate::bot::unit::default_root().map(|r| EditForm::load(&r, name, &self.panel_catalog));
-            self.refresh_edit_preview();
-        }
-        window.focus(&self.focus_handle, cx);
-        cx.notify();
-    }
-
-    /// × / Esc. Refused while a clone runs: Esc there cancels the clone first (#161). An edit with unsaved changes asks.
-    fn close_bot_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.bot_panel.as_ref().is_some_and(|f| matches!(f.phase, ClonePhase::Running { .. })) {
-            return;
-        }
-        if let Some(e) = self.bot_edit.as_mut().filter(|e| e.is_dirty()) {
-            e.pending = Some(Pending::Close);
-            return cx.notify();
-        }
-        self.bot_panel = None;
-        self.bot_edit = None;
-        self.rename_marked = None;
-        self.resizing_panel = false;
-        self.focus_active(window, cx);
-        cx.notify();
-    }
-
-    /// The answer to "未保存の変更があります": `discard` goes on with what was asked, otherwise stay.
-    fn resolve_pending(&mut self, discard: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(e) = self.bot_edit.as_mut() else { return };
-        let Some(p) = e.pending.take() else { return };
-        if discard {
-            self.bot_edit = None;
-            match p {
-                Pending::Close => self.close_bot_panel(window, cx),
-                Pending::Edit(n) => self.open_bot_edit(&n, window, cx),
-                Pending::Create => self.open_bot_panel(window, cx),
-            }
-        }
-        cx.notify();
-    }
-
-    /// "保存": the check and the write are `unit_ops::save_manifest` (the same `unit::check` as every operation).
-    fn save_bot_edit(&mut self, cx: &mut Context<Self>) {
-        let Some(edit) = self.bot_edit.as_mut() else { return };
-        let name = edit.name.clone();
-        let EditState::Form(body) = &mut edit.state else { return };
-        let new = body.to_manifest();
-        let home = std::env::var_os("HOME").map(PathBuf::from);
-        if body.preview.as_ref().is_some_and(|p| p.blocked()) {
-            body.error = Some("検査エラーがあるため保存できません(エラーの出ている行・項目を直してください)".into());
-            return cx.notify();
-        }
-        let Some(root) = crate::bot::unit::default_root() else {
-            body.error = Some("$HOME is not set".into());
-            return cx.notify();
-        };
-        match crate::bot::unit_ops::save_manifest(&root, home.as_deref(), &name, &new) {
-            Err(e) => body.error = Some(e),
-            Ok(saved) => {
-                let fresh = EditForm::load(&root, &name, &self.panel_catalog);
-                if let Some(e) = self.bot_edit.as_mut() {
-                    let pending = e.pending.take();
-                    *e = fresh;
-                    e.pending = pending;
-                }
-                self.refresh_edit_preview();
-                // The refresh of the effective grants has nothing left to report: this save already did.
-                self.grants_stamp = crate::bot::unit::manifest_stamp(&root);
-                self.grants_problem = None;
-                self.refresh_bots();
-                let live: Vec<EntityId> = self.all_panes().iter().map(|p| p.id()).collect();
-                let open = |b: &str| self.bot_panes.any_live(b, |id| live.contains(&id));
-                let msg = crate::bot::profiles::restart_notice(&saved.changes, &open).unwrap_or_else(|| {
-                    if saved.regenerated { format!("{name} の設定を保存しました") } else { format!("{name} の設定を保存しました(権限の一覧は更新されていません: {})", saved.warnings.join("; ")) }
-                });
-                self.set_notice(msg, cx);
-            }
-        }
-        cx.notify();
-    }
-
-    /// The panel's `bot.yaml` changed outside (called from the poll tick).
-    fn poll_bot_edit(&mut self, cx: &mut Context<Self>) {
-        let Some(root) = crate::bot::unit::default_root() else { return };
-        let catalog = &self.panel_catalog;
-        if self.bot_edit.as_mut().is_some_and(|e| e.follow_disk(&root, catalog)) {
-            self.refresh_edit_preview();
-            cx.notify();
-        }
-    }
-
-    /// Banner "読み直す": drop the unsaved changes and read the file again.
-    fn reload_bot_edit(&mut self, cx: &mut Context<Self>) {
-        let Some(root) = crate::bot::unit::default_root() else { return };
-        self.load_panel_catalog();
-        if let Some(e) = self.bot_edit.as_mut() {
-            let pending = e.pending.take();
-            *e = EditForm::load(&root, &e.name, &self.panel_catalog);
-            e.pending = pending;
-        }
-        self.refresh_edit_preview();
-        cx.notify();
-    }
-
-    /// Banner "自分の変更を残す": keep the form; the next save overwrites the outside change.
-    fn keep_bot_edit(&mut self, cx: &mut Context<Self>) {
-        let Some(root) = crate::bot::unit::default_root() else { return };
-        if let Some(e) = self.bot_edit.as_mut() {
-            let stamp = std::fs::metadata(root.join("bots").join(&e.name).join("bot.yaml")).ok().and_then(|m| m.modified().ok());
-            if let EditState::Form(b) = &mut e.state {
-                b.stamp = stamp;
-                b.external = false;
-            }
-        }
-        cx.notify();
-    }
-
-    /// The link to ROLE.md of the bot being edited.
-    fn open_edit_role(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(name) = self.bot_edit.as_ref().map(|e| e.name.clone()) else { return };
-        let Some(root) = crate::bot::bot::default_root() else { return };
-        let role = root.join(&name).join("ROLE.md");
-        match editor::load(Some(&role)) {
-            Ok(buf) => self.open_loaded(buf, Some(role), OpenTarget::Tab, window, cx),
-            Err(e) => self.set_notice(format!("ROLE.md を開けません: {e}"), cx),
-        }
-    }
-
-    /// A click on a drop-down row of the creation form: open / close its list.
-    fn panel_open(&mut self, field: NbField, cx: &mut Context<Self>) {
-        if let Some(f) = self.bot_panel.as_mut().filter(|f| !f.busy()) {
-            f.toggle_open(field);
-        } else if let Some(EditState::Form(b)) = self.bot_edit.as_mut().map(|e| &mut e.state) {
-            b.toggle_open(field);
-        }
-        cx.notify();
-    }
-
-    /// A click on an option of a drop-down of the creation form.
-    fn panel_select(&mut self, field: NbField, i: usize, cx: &mut Context<Self>) {
-        if let Some(f) = self.bot_panel.as_mut().filter(|f| !f.busy()) {
-            f.focus = field;
-            f.select(field, i);
-        } else if let Some(EditState::Form(b)) = self.bot_edit.as_mut().map(|e| &mut e.state) {
-            b.focus = field;
-            b.select(field, i);
-            self.refresh_edit_preview();
-        }
-        cx.notify();
-    }
-
-    /// A click on a row of the panel (either mode): focus it, and flip it when `toggle` (a check box).
-    fn panel_click(&mut self, field: NbField, toggle: bool, cx: &mut Context<Self>) {
-        if let Some(f) = self.bot_panel.as_mut().filter(|f| !f.busy()) {
-            f.focus = field;
-            if toggle {
-                f.toggle(field);
-            }
-        } else if let Some(EditState::Form(b)) = self.bot_edit.as_mut().map(|e| &mut e.state) {
-            b.focus = field;
-            if toggle {
-                b.toggle(field);
-            }
-            self.refresh_edit_preview();
-        }
-        cx.notify();
-    }
-
-    fn toggle_profile_detail(&mut self, name: &str, cx: &mut Context<Self>) {
-        if !self.panel_expanded.remove(name) {
-            self.panel_expanded.insert(name.to_string());
-        }
-        cx.notify();
-    }
-
-    /// Cancel the running clone (the partial destination is removed; the bot is not made).
-    fn cancel_clone(&mut self, cx: &mut Context<Self>) {
-        if let Some(ClonePhase::Running { cancel, .. }) = self.bot_panel.as_ref().map(|f| &f.phase) {
-            cancel.store(true, std::sync::atomic::Ordering::SeqCst);
-        }
-        cx.notify();
-    }
-
-    /// Run the clone of a created bot in a thread and follow it from the UI (progress, result).
-    fn start_clone(&mut self, home: PathBuf, opts: crate::bot::repo_clone::CloneOpts, window: &mut Window, cx: &mut Context<Self>) {
-        use std::sync::{atomic::AtomicBool, Arc, Mutex};
-        let cancel = Arc::new(AtomicBool::new(false));
-        let shared: Arc<Mutex<(String, Option<Result<(), crate::bot::repo_clone::CloneError>>)>> = Arc::new(Mutex::new((String::new(), None)));
-        if let Some(f) = self.bot_panel.as_mut() {
-            f.error = None;
-            f.phase = ClonePhase::Running { progress: String::new(), cancel: cancel.clone() };
-        }
-        {
-            let (c, sh, h, o) = (cancel, shared.clone(), home.clone(), opts.clone());
-            std::thread::spawn(move || {
-                let r = crate::bot::repo_clone::clone_into_bot(&h, &o, &c, |l| {
-                    if let Ok(mut g) = sh.lock() {
-                        g.0 = l.to_string();
-                    }
-                });
-                if let Ok(mut g) = sh.lock() {
-                    g.1 = Some(r);
-                }
-            });
-        }
-        cx.spawn_in(window, async move |this, cx| loop {
-            smol::Timer::after(std::time::Duration::from_millis(120)).await;
-            let (line, done) = match shared.lock() {
-                Ok(mut g) => (g.0.clone(), g.1.take()),
-                Err(_) => break,
-            };
-            match this.update_in(cx, |this, window, cx| this.clone_tick(line, done, &home, &opts, window, cx)) {
-                Ok(false) => {}
-                _ => break,
-            }
-        })
-        .detach();
-        cx.notify();
-    }
-
-    /// One UI step of a running clone; true when it is over.
-    fn clone_tick(
-        &mut self,
-        line: String,
-        done: Option<Result<(), crate::bot::repo_clone::CloneError>>,
-        home: &std::path::Path,
-        opts: &crate::bot::repo_clone::CloneOpts,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        use crate::bot::repo_clone::CloneError;
-        let Some(f) = self.bot_panel.as_mut() else { return true };
-        let ClonePhase::Running { progress, .. } = &mut f.phase else { return true };
-        *progress = line;
-        let Some(result) = done else {
-            cx.notify();
-            return false;
-        };
-        match result {
-            Ok(()) => {
-                self.bot_panel = None;
-                self.finish_new_bot(home, window, cx);
-                let name = home.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                self.set_notice(format!("Bot {name} created; cloned {} (repo: recorded in bot.yaml)", opts.url.trim()), cx);
-            }
-            Err(e) => {
-                let error = match e {
-                    CloneError::Cancelled => "キャンセルしました(途中の clone 先は削除しました)".to_string(),
-                    CloneError::Failed(m) => m,
-                };
-                f.phase = ClonePhase::Failed { error, home: home.to_path_buf(), opts: opts.clone() };
-            }
-        }
-        cx.notify();
-        true
-    }
-
-    /// "再試行" after a failed or cancelled clone.
-    fn retry_clone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(f) = self.bot_panel.as_mut() else { return };
-        if !matches!(f.phase, ClonePhase::Failed { .. }) {
-            return;
-        }
-        let ClonePhase::Failed { home, opts, .. } = std::mem::replace(&mut f.phase, ClonePhase::Edit) else { return };
-        self.start_clone(home, opts, window, cx);
-    }
-
-    /// "clone なしで続行": the bot stays as it is (no `repo:`).
-    fn skip_clone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.bot_panel.as_ref().is_some_and(|f| matches!(f.phase, ClonePhase::Failed { .. })) {
-            return;
-        }
-        let Some(f) = self.bot_panel.take() else { return };
-        if let ClonePhase::Failed { home, .. } = f.phase {
-            self.finish_new_bot(&home, window, cx);
-            let name = home.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            self.set_notice(format!("Bot {name} created without a clone"), cx);
-        }
-        cx.notify();
-    }
-
-    /// Same as after a plain creation: bots list, ROLE.md / bot.yaml, tree.
-    fn finish_new_bot(&mut self, home: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
-        self.refresh_bots();
-        self.open_new_bot(home, window, cx);
-    }
-
-    /// A bot was just created at `home` (#134): ROLE.md is opened and focused, bot.yaml opens in the next tab
-    /// without taking the focus, and `home` is shown expanded in the file tree. A file that is missing is
-    /// skipped; a home outside the tree's root only gets a notice. A file already open is reused, so a second
-    /// call opens no duplicate tabs.
-    fn open_new_bot(&mut self, home: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
-        let (role, yaml) = (home.join("ROLE.md"), home.join("bot.yaml"));
-        for f in [&role, &yaml] {
-            if !f.is_file() || self.editor_with(&canon_key(f), cx).is_some() {
-                continue;
-            }
-            if let Ok(buf) = editor::load(Some(f)) {
-                self.open_loaded(buf, Some(f.clone()), OpenTarget::Tab, window, cx);
-            }
-        }
-        // Whatever was opened last, ROLE.md ends up focused.
-        match self.editor_with(&canon_key(&role), cx) {
-            Some(e) => {
-                self.reveal_pane(e.entity_id());
-                self.focus_active(window, cx);
-            }
-            None => self.focus_active(window, cx),
-        }
-        if self.tree.reveal_dir(home) || self.tree.reveal_dir(&canon_key(home)) {
-            self.sidebar = true;
-            self.sidebar_mode = session::SidebarMode::Files;
-            self.tree_rows = None;
-            self.scroll_tree_to_selected(ScrollStrategy::Center);
-        } else {
-            self.set_notice(format!("ツリーのルート外のため展開しません: {}", home.display()), cx);
-        }
-        cx.notify();
-    }
-
-    /// BOTS row "⧉": copy bot `src` to the typed name (new workdir, no links, owner notes kept).
-    fn commit_copy_bot(&mut self, mut p: PromptState, window: &mut Window, cx: &mut Context<Self>) {
-        let PromptKind::CopyBot { src } = &p.kind else { return };
-        let (src, input) = (src.clone(), p.input.text());
-        let name = input.trim();
-        let made = if name.is_empty() {
-            Err("Enter a bot name".to_string())
-        } else {
-            crate::bot::bot::default_root()
-                .ok_or_else(|| "$HOME is not set".to_string())
-                .and_then(|r| crate::bot::bot::copy_bot(&r, &src, name, &crate::bot::bot::CopyOpts::default()))
-        };
-        match made {
-            Ok(done) => {
-                self.refresh_bots();
-                let role = done.home.join("ROLE.md");
-                match editor::load(Some(&role)) {
-                    Ok(buf) => self.open_loaded(buf, Some(role), OpenTarget::Tab, window, cx),
-                    Err(_) => self.focus_active(window, cx),
-                }
-                let mut msg = format!("Bot {src} copied to {name}");
-                if !done.warnings.is_empty() {
-                    let at: Vec<&str> = done.warnings.iter().filter_map(|w| w.split(": ").next()).collect();
-                    msg.push_str(&format!(" (still mentions {src} at {}: edit them)", at.join(", ")));
-                }
-                self.set_notice(msg, cx);
-            }
-            Err(e) => {
-                p.error = Some(e);
-                self.prompt = Some(p);
-            }
-        }
-        cx.notify();
-    }
-
-    /// Delete a team: its bot homes and the team file (workdirs untouched). Open panes are left running, as in `delete_bot`.
-    fn delete_team(&mut self, name: &str, cx: &mut Context<Self>) {
-        self.team_delete_ask = None;
-        let members: Vec<String> = self.teams.iter().filter(|t| t.name == name).flat_map(|t| [t.lead.clone(), t.worker.clone()]).collect();
-        let msg = match crate::bot::bot::default_root().and_then(|r| crate::bot::team::teams_root(&r).map(|t| (r, t))) {
-            Some((r, t)) => crate::bot::team::delete_notice(&r, &t, name, crate::bot::bot::trash_dir().as_deref()),
-            None => "$HOME is not set".to_string(),
-        };
-        for b in &members {
-            self.bot_sessions_open.remove(b);
-            self.bot_sessions.remove(b);
-            self.bot_panes.forget(b);
-        }
-        self.teams_folded.remove(name);
-        self.refresh_bots();
-        self.set_notice(msg, cx);
     }
 
     fn commit_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(mut p) = self.prompt.take() else { return };
         self.rename_marked = None;
         match p.kind {
-            PromptKind::CopyBot { .. } => return self.commit_copy_bot(p, window, cx),
             PromptKind::RenameTab { pane } => {
                 let name: String = p.input.text().trim().chars().take(40).collect();
                 if let Some(t) = self.group_mut().tabs.iter_mut().find(|t| t.active.id() == pane) {
@@ -3390,7 +2699,7 @@ impl Workspace {
         }
         let path = prompt::resolve_input_path(&p.input.text(), &prompt::default_base());
         match &p.kind {
-            PromptKind::CopyBot { .. } | PromptKind::RenameTab { .. } => {}
+            PromptKind::RenameTab { .. } => {}
             PromptKind::Open(target) => {
                 let target = *target;
                 if let Some((path, size)) = path.as_ref().and_then(|f| Some((f.clone(), self.large_size(f)?))) {
@@ -3703,138 +3012,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Tab with the right panel open: next field. False when there is no panel to take it.
-    fn panel_tab(&mut self) -> bool {
-        if let Some(f) = self.bot_panel.as_mut() {
-            if !f.busy() {
-                f.step_focus(false);
-            }
-            return true;
-        }
-        match self.bot_edit.as_mut().map(|e| &mut e.state) {
-            Some(EditState::Form(b)) => {
-                b.step_focus(false);
-                true
-            }
-            Some(_) => true,
-            None => false,
-        }
-    }
-
-    /// Keys while the right panel in edit mode has the keyboard: ↑↓ / Tab move, Space flips a check box, Enter saves,
-    /// Esc closes (asking first when there are unsaved changes).
-    fn on_edit_key(&mut self, ks: &gpui_kit::Keystroke, window: &mut Window, cx: &mut Context<Self>) {
-        let m = &ks.modifiers;
-        let Some(edit) = self.bot_edit.as_mut() else { return };
-        if edit.pending.is_some() {
-            match ks.key.as_str() {
-                "enter" => self.resolve_pending(true, window, cx),
-                "escape" => self.resolve_pending(false, window, cx),
-                _ => {}
-            }
-            cx.stop_propagation();
-            return cx.notify();
-        }
-        let EditState::Form(b) = &mut edit.state else {
-            if ks.key == "escape" {
-                self.close_bot_panel(window, cx);
-                cx.stop_propagation();
-            }
-            return;
-        };
-        match ks.key.as_str() {
-            "enter" => {
-                self.save_bot_edit(cx);
-                return cx.stop_propagation();
-            }
-            "escape" => {
-                self.close_bot_panel(window, cx);
-                return cx.stop_propagation();
-            }
-            "down" => b.step_focus(false),
-            "up" => b.step_focus(true),
-            "space" if b.active_input().is_none() => {
-                let fld = b.focus;
-                b.toggle(fld);
-            }
-            "backspace" if m.platform => b.active_input().map_or((), |i| i.delete_to_start()),
-            "backspace" => b.active_input().map_or((), |i| i.backspace()),
-            "delete" => b.active_input().map_or((), |i| i.delete()),
-            "left" if m.platform => b.active_input().map_or((), |i| i.home()),
-            "left" => b.active_input().map_or((), |i| i.left()),
-            "right" if m.platform => b.active_input().map_or((), |i| i.end()),
-            "right" => b.active_input().map_or((), |i| i.right()),
-            "home" => b.active_input().map_or((), |i| i.home()),
-            "end" => b.active_input().map_or((), |i| i.end()),
-            "v" if m.platform => {
-                if let Some(t) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                    if let Some(i) = b.active_input() {
-                        i.insert(t.lines().next().unwrap_or(""));
-                    }
-                }
-            }
-            _ => return,
-        }
-        b.error = None;
-        self.refresh_edit_preview();
-        cx.stop_propagation();
-        cx.notify();
-    }
-
-    /// Keys while the right panel (creation mode) has the keyboard. While a clone runs or after it failed
-    /// (#161) only Esc / Enter act: Esc cancels a running clone, and continues without the clone after a failure.
-    fn on_panel_key(&mut self, ks: &gpui_kit::Keystroke, window: &mut Window, cx: &mut Context<Self>) {
-        let m = &ks.modifiers;
-        let Some(f) = self.bot_panel.as_mut() else { return };
-        if f.busy() {
-            match (ks.key.as_str(), &f.phase) {
-                ("escape", ClonePhase::Running { .. }) => self.cancel_clone(cx),
-                ("escape", ClonePhase::Failed { .. }) => self.skip_clone(window, cx),
-                ("enter", ClonePhase::Failed { .. }) => self.retry_clone(window, cx),
-                _ => {}
-            }
-            cx.stop_propagation();
-            return cx.notify();
-        }
-        match ks.key.as_str() {
-            "enter" => {
-                self.commit_new_bot(window, cx);
-                return cx.stop_propagation();
-            }
-            "down" => f.step_focus(false),
-            "up" => f.step_focus(true),
-            "space" if f.active_input().is_none() => {
-                let fld = f.focus;
-                f.toggle(fld);
-            }
-            "escape" => {
-                self.close_bot_panel(window, cx);
-                return cx.stop_propagation();
-            }
-            "backspace" if m.platform => f.active_input().map_or((), |i| i.delete_to_start()),
-            "backspace" => f.active_input().map_or((), |i| i.backspace()),
-            "delete" => f.active_input().map_or((), |i| i.delete()),
-            "left" if m.platform => f.active_input().map_or((), |i| i.home()),
-            "left" => f.active_input().map_or((), |i| i.left()),
-            "right" if m.platform => f.active_input().map_or((), |i| i.end()),
-            "right" => f.active_input().map_or((), |i| i.right()),
-            "home" => f.active_input().map_or((), |i| i.home()),
-            "end" => f.active_input().map_or((), |i| i.end()),
-            "v" if m.platform => {
-                if let Some(t) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                    if let Some(i) = f.active_input() {
-                        i.insert(t.lines().next().unwrap_or(""));
-                    }
-                }
-            }
-            // Printable text arrives via the input handler (IME aware).
-            _ => return,
-        }
-        f.error = None;
-        cx.stop_propagation();
-        cx.notify();
-    }
-
     fn on_prompt_key(&mut self, ks: &gpui_kit::Keystroke, window: &mut Window, cx: &mut Context<Self>) {
         let m = &ks.modifiers;
         let Some(p) = self.prompt.as_mut() else { return };
@@ -3871,282 +3048,12 @@ impl Workspace {
         cx.stop_propagation();
     }
 
-    /// Width of the right panel now: as dragged, but the panes keep `PANEL_PANES_MIN`.
-    fn panel_px(&self, window_w: f32) -> f32 {
-        let left = if self.sidebar { self.sidebar_px() } else { 0.0 };
-        self.panel_width.min(window_w - left - PANEL_PANES_MIN).max(PANEL_W_MIN)
-    }
-
-    /// The right panel (#172, #173): the creation form or the edit form of one bot. It sits beside the panes
-    /// (they shrink).
-    fn render_bot_panel(&self, window_w: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.bot_panel.is_none() && self.bot_edit.is_none() {
-            return None;
-        }
-        let th = &config::get().theme;
-        let towards = surface_towards(th);
-        let this = cx.entity();
-        let focus = match (&self.bot_panel, self.bot_edit.as_ref().map(|e| &e.state)) {
-            (Some(f), _) => f.focus,
-            (None, Some(EditState::Form(b))) => b.focus,
-            _ => NbField::Name,
-        };
-        let ui = PanelUi {
-            this: this.clone(),
-            fg: hsla(th.foreground),
-            fg_dim: hsla(mix(th.foreground, th.background, ui_tokens::TEXT_DIM)),
-            edge: hsla(mix(th.background, towards, ui_tokens::BORDER)),
-            input_bg: hsla(mix(th.background, towards, ui_tokens::SURFACE_1)),
-            btn_bg: hsla(mix(th.background, towards, ui_tokens::SURFACE_3)),
-            btn_hover: hsla(mix(th.background, towards, ui_tokens::SURFACE_4)),
-            accent: hsla(accent_color()),
-            marked: self.rename_marked.as_ref().map(|(m, _)| m.clone()),
-            focus,
-        };
-        let (title, body, hint, error, closable) = match (&self.bot_panel, &self.bot_edit) {
-            (Some(f), _) => {
-                let (body, hint) = self.create_body(&ui, f);
-                ("Bot を作成".to_string(), body, hint, f.error.clone(), !matches!(f.phase, ClonePhase::Running { .. }))
-            }
-            (None, Some(e)) => {
-                let (body, hint, error) = self.edit_body(&ui, e);
-                (format!("{} の設定", e.name), body, hint, error, true)
-            }
-            _ => return None,
-        };
-
-        let (grab, close, focus_h) = (this.clone(), this.clone(), this.clone());
-        let close_btn = div()
-            .id("bot-panel-close")
-            .size(px(20.))
-            .rounded(px(ui_tokens::radius_md()))
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_size(px(13.))
-            .text_color(if closable { ui.fg } else { ui.fg_dim })
-            .hover(|h| h.bg(ui.btn_hover))
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                cx.stop_propagation();
-                close.update(cx, |this, cx| this.close_bot_panel(window, cx));
-            })
-            .child("×");
-        let pw = self.panel_px(window_w);
-        Some(
-            div()
-                .id("bot-panel")
-                .relative()
-                .flex_none()
-                .w(px(pw))
-                .h_full()
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .p(px(12.))
-                .overflow_hidden()
-                .bg(hsla(mix(th.background, towards, ui_tokens::SURFACE_2)))
-                .border_l_1()
-                .border_color(ui.edge)
-                .text_color(ui.fg)
-                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                    focus_h.update(cx, |this, cx| {
-                        window.focus(&this.focus_handle, cx);
-                        cx.notify();
-                    });
-                })
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .flex_none()
-                        .h(px(24.))
-                        .child(div().text_size(px(12.)).font_weight(gpui_kit::FontWeight::SEMIBOLD).child(title))
-                        .child(close_btn),
-                )
-                .child(
-                    // The rows scroll when they do not fit (many profiles and bots).
-                    div()
-                        .id("bot-panel-body")
-                        .flex_1()
-                        .min_h(px(0.))
-                        .overflow_y_scroll()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.))
-                        .children(body),
-                )
-                .children(error.map(|e| div().flex_none().text_size(px(11.)).text_color(hsla(ui_tokens::STATE_DANGER)).child(e)))
-                .child(div().flex_none().text_size(px(11.)).text_color(ui.fg_dim).child(hint))
-                .child(
-                    // Drag handle on the left edge.
-                    div()
-                        .id("bot-panel-resize")
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .h_full()
-                        .w(px(SIDEBAR_GRAB))
-                        .cursor_col_resize()
-                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                            cx.stop_propagation();
-                            grab.update(cx, |this, cx| {
-                                this.resizing_panel = true;
-                                cx.notify();
-                            });
-                        }),
-                )
-                .into_any_element(),
-        )
-    }
-
-    /// Rows of the creation mode and its hint.
-    fn create_body(&self, ui: &PanelUi, f: &NewBotForm) -> (Vec<AnyElement>, &'static str) {
-        match &f.phase {
-            ClonePhase::Edit => {
-                let mut rows = vec![
-                    ui.text_row(if f.team { "チーム名" } else { "Bot名" }, &f.name, NbField::Name, if f.team { "team name" } else { "bot name" }),
-                    ui.check_row("チームとして作る(<Bot名>-lead と <Bot名>-w1)".into(), if f.team { "☑" } else { "☐" }, NbField::Team),
-                ];
-                if !f.team {
-                    let agents: Vec<(&str, &str)> = botpanel::AGENTS.iter().map(|a| (a.name(), a.name())).collect();
-                    let agent_ix = botpanel::AGENTS.iter().position(|a| *a == f.agent).unwrap_or(0);
-                    rows.extend(ui.select_rows("プロバイダ", &agents, agent_ix, NbField::Agent, f.open == Some(NbField::Agent)));
-                    let models = botpanel::model_options(f.agent);
-                    let model_ix = models.iter().position(|(v, _)| *v == f.model).unwrap_or(0);
-                    rows.extend(ui.select_rows("モデル", models, model_ix, NbField::Model, f.open == Some(NbField::Model)));
-                    if f.agent == crate::bot::bot::Agent::Agy {
-                        rows.push(ui.note(botedit::AGY_NOTE));
-                    }
-                }
-                rows.extend(ui.perms(&f.profiles, &f.links, &self.panel_catalog, &self.panel_expanded, !f.team && f.agent == crate::bot::bot::Agent::Agy));
-                if !f.team {
-                    rows.push(ui.check_row("workdir に既存のディレクトリを使う(オフ: 専用ディレクトリを自動作成)".into(), if f.use_existing { "☑" } else { "☐" }, NbField::UseExisting));
-                    if f.use_existing {
-                        rows.push(ui.text_row("workdir", &f.workdir, NbField::Workdir, "/path/to/dir"));
-                    }
-                    rows.push(ui.check_row("リポジトリを clone する".into(), if f.clone_on { "☑" } else { "☐" }, NbField::CloneOn));
-                    if f.clone_on {
-                        rows.push(ui.text_row("URL", &f.url, NbField::Url, "https://github.com/owner/repo.git"));
-                        rows.push(ui.text_row("ブランチ", &f.branch, NbField::Branch, "(repo の既定ブランチ)"));
-                        rows.push(ui.text_row("clone 先", &f.dest, NbField::Dest, "<workdir>/<repo名>"));
-                        rows.push(ui.check_row("浅い clone (--depth 1)".into(), if f.shallow { "☑" } else { "☐" }, NbField::Shallow));
-                    }
-                }
-                rows.push(ui.buttons(vec![ui.button("nb-create", "作成 (Enter)", true, |t, w, cx| t.commit_new_bot(w, cx))]));
-                (rows, "Enter: 作成  ·  ↑↓/Tab: 項目  ·  Space: 切替  ·  Esc: 閉じる")
-            }
-            ClonePhase::Running { progress, .. } => (
-                vec![
-                    div().text_size(px(12.)).child(format!("Bot {} を作成しました。clone 中: {}", f.name.text().trim(), f.url.text().trim())).into_any_element(),
-                    div().text_size(px(11.)).text_color(ui.fg_dim).child(if progress.is_empty() { "…".to_string() } else { progress.clone() }).into_any_element(),
-                    ui.buttons(vec![ui.button("nb-cancel", "キャンセル (Esc)", false, |t, _, cx| t.cancel_clone(cx))]),
-                ],
-                "clone 中は閉じられません。Esc: キャンセル(途中の clone 先は削除)",
-            ),
-            ClonePhase::Failed { error, home, .. } => {
-                let name = home.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                (
-                    vec![
-                        div().text_size(px(12.)).child(format!("Bot {name} は作成済みですが、clone は完了しませんでした")).into_any_element(),
-                        div().text_size(px(11.)).text_color(hsla(ui_tokens::STATE_DANGER)).child(error.clone()).into_any_element(),
-                        ui.buttons(vec![
-                            ui.button("nb-skip", "clone なしで続行 (Esc)", false, |t, w, cx| t.skip_clone(w, cx)),
-                            ui.button("nb-retry", "再試行 (Enter)", true, |t, w, cx| t.retry_clone(w, cx)),
-                        ]),
-                    ],
-                    "Enter: 再試行  ·  Esc: clone なしで続行",
-                )
-            }
-        }
-    }
-
-    /// Rows, hint and error of the edit mode.
-    fn edit_body(&self, ui: &PanelUi, e: &EditForm) -> (Vec<AnyElement>, &'static str, Option<String>) {
-        let name = e.name.clone();
-        let yaml_link = ui.link("edit-open-yaml", "bot.yaml をエディタで開く", {
-            let n = name.clone();
-            move |t, w, cx| t.open_bot_yaml(&n, w, cx)
-        });
-        if let Some(p) = &e.pending {
-            let what = match p {
-                Pending::Close => "閉じる".to_string(),
-                Pending::Edit(n) => format!("{n} の設定に切り替える"),
-                Pending::Create => "作成に切り替える".to_string(),
-            };
-            return (
-                vec![
-                    div().text_size(px(12.)).child(format!("未保存の変更があります。破棄して{what}?")).into_any_element(),
-                    ui.buttons(vec![
-                        ui.button("edit-stay", "戻る (Esc)", false, |t, w, cx| t.resolve_pending(false, w, cx)),
-                        ui.button("edit-discard", "破棄して続ける (Enter)", true, |t, w, cx| t.resolve_pending(true, w, cx)),
-                    ]),
-                ],
-                "Enter: 破棄して続ける  ·  Esc: 戻る",
-                None,
-            );
-        }
-        match &e.state {
-            EditState::Broken { error } => (
-                vec![
-                    div().text_size(px(12.)).child("bot.yaml を読めません。直すと自動で読み直します").into_any_element(),
-                    div().text_size(px(11.)).text_color(hsla(ui_tokens::STATE_DANGER)).child(error.clone()).into_any_element(),
-                    yaml_link,
-                ],
-                "Esc: 閉じる",
-                None,
-            ),
-            EditState::Form(b) => {
-                let mut rows: Vec<AnyElement> = Vec::new();
-                if b.external {
-                    rows.push(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.))
-                            .p(px(6.))
-                            .rounded(px(ui_tokens::radius_md()))
-                            .border_1()
-                            .border_color(hsla(ui_tokens::STATE_WARN))
-                            .child(div().text_size(px(11.)).text_color(hsla(ui_tokens::STATE_WARN)).child("bot.yaml が外から変更されました(未保存の変更があります)"))
-                            .child(ui.buttons(vec![
-                                ui.button("edit-keep", "自分の変更を残す", false, |t, _, cx| t.keep_bot_edit(cx)),
-                                ui.button("edit-reload", "読み直す", true, |t, _, cx| t.reload_bot_edit(cx)),
-                            ]))
-                            .into_any_element(),
-                    );
-                }
-                rows.push(div().text_size(px(12.)).child(format!("Bot名: {}", e.name)).into_any_element());
-                let agents: Vec<(&str, &str)> = botpanel::AGENTS.iter().map(|a| (a.name(), a.name())).collect();
-                let agent_ix = botpanel::AGENTS.iter().position(|a| *a == b.agent).unwrap_or(0);
-                rows.extend(ui.select_rows("プロバイダ", &agents, agent_ix, NbField::Agent, b.open == Some(NbField::Agent)));
-                let models = b.model_choices();
-                let models: Vec<(&str, &str)> = models.iter().map(|(v, l)| (v.as_str(), l.as_str())).collect();
-                let model_ix = models.iter().position(|(v, _)| *v == b.model).unwrap_or(0);
-                rows.extend(ui.select_rows("モデル", &models, model_ix, NbField::Model, b.open == Some(NbField::Model)));
-                rows.push(div().text_size(px(11.)).text_color(ui.fg_dim).child(format!("workdir: {}", b.workdir)).into_any_element());
-                rows.push(ui.link("edit-open-role", "ROLE.md を開く", |t, w, cx| t.open_edit_role(w, cx)));
-                rows.extend(ui.perms(&b.profiles, &b.links, &self.panel_catalog, &self.panel_expanded, b.agent == crate::bot::bot::Agent::Agy));
-                rows.extend(ui.grants_section(&b.grants, b.preview.as_ref()));
-                rows.extend(ui.preview_section(b.preview.as_ref()));
-                rows.push(yaml_link);
-                rows.push(div().text_size(px(10.)).text_color(ui.fg_dim).child("保存すると bot.yaml を書き直します(コメントは残りません。repo・fs・grants など他の項目はそのままです)").into_any_element());
-                rows.push(ui.buttons(vec![
-                    ui.button("edit-save", "保存 (Enter)", true, |t, _, cx| t.save_bot_edit(cx)),
-                ]));
-                (rows, "Enter: 保存  ·  ↑↓/Tab: 項目  ·  Space: 切替  ·  Esc: 閉じる", b.error.clone())
-            }
-        }
-    }
-
     /// Dimmed backdrop + the open/save prompt or the unsaved-changes dialog.
     fn render_modal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.modal_active() {
             return None;
         }
         let th = &config::get().theme;
-        let dark = luminance(th.background) < 0.5;
         let towards = surface_towards(th);
         let fg = hsla(th.foreground);
         let fg_dim = hsla(mix(th.foreground, th.background, ui_tokens::TEXT_DIM));
@@ -4174,10 +3081,6 @@ impl Workspace {
                 PromptKind::Open(_) => (
                     "Open file".to_string(),
                     "Enter: 開く (存在しないパスは新規ファイル / 空なら無題)  ·  Esc: 中止".to_string(),
-                ),
-                PromptKind::CopyBot { src } => (
-                    format!("Copy bot {src} (new workdir, no links; ROLE.md opens after copying)"),
-                    "Enter: コピー  ·  Esc: 中止".to_string(),
                 ),
                 PromptKind::RenameTab { .. } => (
                     "Tab name (empty: 新しいタブ)".to_string(),
@@ -4374,11 +3277,6 @@ impl Workspace {
             self.open_term(&req, reply, window, cx);
             return;
         }
-        if let Some(home) = &req.new_bot_home {
-            self.open_new_bot(std::path::Path::new(home), window, cx);
-            let _ = reply.try_send(Reply::ack());
-            return;
-        }
         let files = req.files.iter().map(|f| (PathBuf::from(&f.path), f.line)).collect();
         // The calling pane (it may be gone: then the active one).
         let anchor = req
@@ -4394,22 +3292,8 @@ impl Workspace {
         self.open_files(files, anchor, req.wait, forced, req.here, reply, window, cx);
     }
 
-    /// Called from the config poll tick: re-read the list when the bots dir changed (e.g. `bot create`
-    /// in a terminal pane). Needed because with 0 bots the section is hidden and cannot be reopened.
-    fn poll_bots(&mut self, cx: &mut Context<Self>) {
-        let stamp = match crate::bot::bot::default_root() {
-            Some(r) if config::get().ui.show_bots => crate::bot::bot::stamp(&r),
-            _ => Vec::new(),
-        };
-        if stamp != self.bots_stamp || Self::current_teams_stamp() != self.teams_stamp {
-            self.refresh_bots();
-            cx.notify();
-        }
-        self.refresh_effective_grants(cx);
-        self.poll_bot_edit(cx);
-        if self.refresh_bot_activity(cx) {
-            cx.notify();
-        }
+    /// Called from the config poll tick: agent screens, usage, clock.
+    fn poll_state(&mut self, cx: &mut Context<Self>) {
         if self.refresh_attention(cx) {
             cx.notify();
         }
@@ -4438,13 +3322,13 @@ impl Workspace {
     /// the clock). True when the shown value changed.
     fn refresh_usage(&mut self) -> bool {
         let shown = if config::get().ui.show_claude_usage {
-            if let Some(path) = crate::bot::usage::file() {
+            if let Some(path) = crate::ui::usage::file() {
                 let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
                 if self.usage.as_ref().map(|(_, t)| *t) != Some(mtime) {
-                    self.usage = crate::bot::usage::read(&path).map(|u| (u, mtime));
+                    self.usage = crate::ui::usage::read(&path).map(|u| (u, mtime));
                 }
             }
-            self.usage.as_ref().map(|(u, _)| u.visible(crate::bot::bot::unix_secs()))
+            self.usage.as_ref().map(|(u, _)| u.visible(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)))
         } else {
             None
         };
@@ -4456,9 +3340,8 @@ impl Workspace {
         true
     }
 
-    /// Find the terminal panes of normal groups where Claude Code waits for a permission (its prompt is on the
-    /// screen). Bot groups are not scanned: their `bot run` hooks report the same through `bot_activity`. Only panes
-    /// whose foreground process is claude are read (the probe result is cached), so an idle shell costs nothing.
+    /// Find the terminal panes where Claude Code waits for a permission (its prompt is on the
+    /// screen). Only panes whose foreground process is claude are read (the probe result is cached), so an idle shell costs nothing.
     /// True when the set changed.
     fn refresh_attention(&mut self, cx: &App) -> bool {
         let mut now = std::collections::HashSet::new();
@@ -4468,7 +3351,7 @@ impl Workspace {
         let mut done = self.done_panes.clone();
         let mut working = std::collections::HashSet::new();
         if let Some(rule) = crate::ui::agent_icons::builtin_rule("claude") {
-            for g in self.groups.iter().filter(|g| g.bot.is_none()) {
+            for g in self.groups.iter() {
                 for t in &g.tabs {
                     let mut leaves = Vec::new();
                     t.root.leaves(&mut leaves);
@@ -4553,14 +3436,14 @@ impl Workspace {
 
     /// `ui.show_tab_meta`: the badge dot of group `g` (permission prompt wins over an unseen finish) and its
     /// summary line (branch / foreground command). Both None-like when the setting is off.
-    fn group_meta(&self, g: &Group) -> (Option<crate::bot::bot::Activity>, Option<String>) {
+    fn group_meta(&self, g: &Group) -> (Option<crate::ui::activity::Activity>, Option<String>) {
         if !config::get().ui.show_tab_meta {
             return (None, None);
         }
         let badge = if self.group_needs_attention(g) {
-            Some(crate::bot::bot::Activity::Waiting)
+            Some(crate::ui::activity::Activity::Waiting)
         } else if self.group_is_done(g) {
-            Some(crate::bot::bot::Activity::Done)
+            Some(crate::ui::activity::Activity::Done)
         } else {
             None
         };
@@ -4576,99 +3459,27 @@ impl Workspace {
         })
     }
 
-    /// Re-read the activity state files of the bots' open sessions (a handful of tiny files, only for panes this
-    /// app launched, so a closed pane's leftover `working` is never looked at). True when something changed.
-    fn refresh_bot_activity(&mut self, cx: &App) -> bool {
-        let mut now_map = std::collections::HashMap::new();
-        let mut waiting_ids = std::collections::HashSet::new();
-        if config::get().ui.show_bots && config::get().ui.show_bot_activity {
-            if let Some(root) = crate::bot::bot::default_root() {
-                let panes = self.all_panes();
-                let live: std::collections::HashSet<EntityId> = panes.iter().map(|p| p.id()).chain(self.covered.values().map(Pane::id)).collect();
-                let now = crate::bot::bot::unix_secs();
-                let visible = self.visible_pane_ids();
-                for (name, _, _) in &self.bots {
-                    for (session, id) in self.bot_panes.open(name, |id| live.contains(&id)) {
-                        let mut a = crate::bot::bot::read_state(&root.join(name), &session, now);
-                        let raw = a;
-                        if a == Some(crate::bot::bot::Activity::Waiting) {
-                            // A No / Esc at the prompt leaves `waiting` behind: require the prompt on screen.
-                            let tail: Vec<String> = panes
-                                .iter()
-                                .find_map(|p| match p {
-                                    Pane::Term(t) if p.id() == id => Some(t.read(cx).screen_tail(40)),
-                                    _ => None,
-                                })
-                                .unwrap_or_default();
-                            let on_screen = crate::ui::agent_icons::claude_asks_permission(&tail[tail.len().saturating_sub(14)..]);
-                            a = crate::bot::bot::confirm_waiting(a, on_screen);
-                            if debug_waiting() {
-                                let last: Vec<&str> = tail.iter().rev().filter(|x| !x.trim().is_empty()).take(8).map(String::as_str).collect();
-                                eprintln!("[waiting] bot {name} session {session}: pane found = {}, prompt on screen = {on_screen}, last lines (newest first): {last:?}", !tail.is_empty());
-                            }
-                        }
-                        if a == Some(crate::bot::bot::Activity::Done) {
-                            if !config::get().ui.notify_on_done {
-                                a = None;
-                            } else if visible.contains(&id) {
-                                // Looked at (the pane is on screen, typing included): the mark is spent.
-                                let _ = crate::bot::bot::write_state(&root.join(name), &session, "idle", now);
-                                a = None;
-                            }
-                        }
-                        if debug_waiting() && (raw.is_some() || debug_tick()) {
-                            eprintln!("[waiting] bot {name} session {session}: hook state {raw:?}, after on-screen check {a:?}");
-                        }
-                        if let Some(a) = a {
-                            if a == crate::bot::bot::Activity::Waiting {
-                                waiting_ids.insert(id);
-                            }
-                            now_map.insert((name.clone(), session), a);
-                        }
-                    }
-                }
-            }
-        }
-        self.bot_waiting_panes = waiting_ids;
-        if now_map == self.bot_activity {
-            return false;
-        }
-        self.bot_activity = now_map;
-        true
-    }
-
     /// Keep `waiting_order` = the panes waiting now, in the order they started waiting (new ones last).
     /// True when the list changed.
     fn sync_waiting_order(&mut self) -> bool {
-        let now: std::collections::HashSet<EntityId> = self.attention_panes.union(&self.bot_waiting_panes).copied().collect();
-        let changed = sync_order(&mut self.waiting_order, &now);
+        let changed = sync_order(&mut self.waiting_order, &self.attention_panes);
         if changed && debug_waiting() {
             eprintln!(
-                "[waiting] list changed: {} pane(s) (normal screen-detected {}, bot hook-detected {}): {:?}",
+                "[waiting] list changed: {} pane(s): {:?}",
                 self.waiting_order.len(),
-                self.attention_panes.len(),
-                self.bot_waiting_panes.len(),
                 self.waiting_order
             );
         }
         changed
     }
 
-    /// Label of a waiting pane for the sidebar list: `bot · session` for a bot pane, else `group · tab`.
+    /// Label of a waiting pane for the sidebar list: `group · tab`.
     fn waiting_label(&self, id: EntityId, cx: &App) -> String {
         for g in &self.groups {
             for t in &g.tabs {
                 let mut leaves = Vec::new();
                 t.root.leaves(&mut leaves);
                 let Some(pane) = leaves.into_iter().find(|l| l.id() == id) else { continue };
-                if let Some(bot) = &g.bot {
-                    let live: Vec<EntityId> = self.all_panes().iter().map(|p| p.id()).collect();
-                    let session = self.bot_panes.open(bot, |i| live.contains(&i)).into_iter().find(|(_, i)| *i == id).map(|(n, _)| n);
-                    return match session {
-                        Some(n) => format!("{bot} · {n}"),
-                        None => bot.clone(),
-                    };
-                }
                 let tab = t.title.clone().filter(|x| !x.is_empty()).unwrap_or_else(|| pane.bar_title(cx));
                 return format!("{} · {tab}", g.name);
             }
@@ -4676,163 +3487,25 @@ impl Workspace {
         "Claude Code".into()
     }
 
-    fn current_teams_stamp() -> Vec<(String, Option<std::time::SystemTime>)> {
-        match crate::bot::bot::default_root().and_then(|r| crate::bot::team::teams_root(&r)) {
-            Some(t) if config::get().ui.show_bots => crate::bot::team::stamp(&t),
-            _ => Vec::new(),
-        }
-    }
-
-    /// When a manifest or a profile changed (also by the owner's editor), run `bot doctor`'s check, regenerate
-    /// `.run/effective-grants.yaml` and tell the owner which open sessions keep their old sandbox and rules until
-    /// restarted (design chapter 8). A new bot or a change of `links` needs no restart. The first look only records
-    /// the state.
-    fn refresh_effective_grants(&mut self, cx: &mut Context<Self>) {
-        if !config::get().ui.show_bots {
-            return;
-        }
-        let Some(root) = crate::bot::unit::default_root() else { return };
-        let stamp = crate::bot::unit::manifest_stamp(&root);
-        if stamp == self.grants_stamp {
-            return;
-        }
-        let first = self.grants_stamp.is_empty();
-        self.grants_stamp = stamp;
-        let home = std::env::var_os("HOME").map(PathBuf::from);
-        match crate::bot::unit::regenerate_reporting(&root, home.as_deref()) {
-            Ok((report, true, old)) => {
-                self.grants_problem = None;
-                if first {
-                    return;
-                }
-                let changes = crate::bot::profiles::diff_effective(old.as_deref(), &report.effective);
-                let live: Vec<EntityId> = self.all_panes().iter().map(|p| p.id()).collect();
-                let open = |b: &str| self.bot_panes.any_live(b, |id| live.contains(&id));
-                if let Some(n) = crate::bot::profiles::restart_notice(&changes, &open) {
-                    self.set_notice(n, cx);
-                }
-            }
-            Ok((report, false, _)) => {
-                // Errors: the previous list stays. Say so once per distinct problem.
-                let first_error = report.diags.iter().find(|d| d.level == crate::bot::unit::Level::Error).map(|d| d.to_string());
-                if first_error != self.grants_problem {
-                    if let Some(e) = &first_error {
-                        self.set_notice(format!("bot doctor: {e} (権限の一覧は更新されていません)"), cx);
-                    }
-                    self.grants_problem = first_error;
-                }
-            }
-            Err(e) => eprintln!("minimal-terminal: effective grants: {e}"),
-        }
-    }
-
-    /// Re-read the bot list for the sidebar (cheap: a few small files).
-    fn refresh_bots(&mut self) {
-        self.teams_stamp = Self::current_teams_stamp();
-        self.teams = match crate::bot::bot::default_root().and_then(|r| crate::bot::team::teams_root(&r)) {
-            Some(t) if config::get().ui.show_bots => {
-                let (teams, warns) = crate::bot::team::list_checked(&t);
-                for w in warns {
-                    eprintln!("minimal-terminal: warning: {w}");
-                }
-                teams
-            }
-            _ => Vec::new(),
-        };
-        self.bots_stamp = match crate::bot::bot::default_root() {
-            Some(r) if config::get().ui.show_bots => crate::bot::bot::stamp(&r),
-            _ => Vec::new(),
-        };
-        self.bots = if config::get().ui.show_bots {
-            crate::bot::bot::default_root()
-                .map(|r| {
-                    crate::bot::bot::list(&r)
-                        .into_iter()
-                        .map(|(c, _)| {
-                            let icon = crate::bot::bot::icon_for(&r.join(&c.name), &c.name);
-                            (c.name, c.workdir, icon)
-                        })
-                        .collect()
-                })
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        if let Some(p) = crate::bot::bot::order_path() {
-            crate::bot::bot::sort_by_saved_order(&mut self.bots, |b| b.0.as_str(), &crate::bot::bot::load_order_from(&p));
-        }
-        let names: Vec<String> = self.bots.iter().map(|b| b.0.clone()).collect();
-        for w in crate::bot::team::group(&names, &self.teams).2 {
-            eprintln!("minimal-terminal: warning: {w}");
-        }
-    }
-
-    /// Drag & drop in the BOTS list: move `from` to the place of `to` and remember the order.
-    fn move_bot(&mut self, from: &str, to: &str, cx: &mut Context<Self>) {
-        let names: Vec<String> = self.bots.iter().map(|b| b.0.clone()).collect();
-        let Some(order) = crate::bot::bot::reorder(&names, from, to) else { return };
-        if let Some(p) = crate::bot::bot::order_path() {
-            if let Err(e) = crate::bot::bot::save_order_to(&p, &order) {
-                eprintln!("minimal-terminal: warning: {}: {e}", p.display());
-            }
-        }
-        crate::bot::bot::sort_by_saved_order(&mut self.bots, |b| b.0.as_str(), &order);
-        cx.notify();
-    }
-
-    /// Sidebar click on a bot row: activate its most recently used open session, else start a new one.
-    fn run_bot(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let live: Vec<EntityId> = self.all_panes().iter().map(|p| p.id()).collect();
-        match self.bot_panes.latest(name, |id| live.contains(&id)) {
-            Some(id) => self.activate_pane(id, window, cx),
-            None => self.launch_bot(name, crate::bot::bot::Resume::New, window, cx),
-        }
-    }
-
-    /// The pane shown in the current tab was focused last: when it runs a bot session, that session is the
-    /// bot's most recent one (where `bot send` delivers by default).
-    fn note_focused_session(&mut self) {
-        let g = self.group();
-        if let Some(t) = g.tabs.get(g.active_tab) {
-            let id = t.active.id();
-            self.bot_panes.touch(id);
-        }
-    }
-
     /// The sidebar's fold state as it is now.
     fn live_side(&self) -> session::SideState {
-        let sorted = |s: &std::collections::HashSet<String>| {
-            let mut v: Vec<String> = s.iter().cloned().collect();
-            v.sort();
-            v
-        };
         let mut tree_expanded = self.tree.expanded_paths();
         tree_expanded.sort();
         session::SideState {
-            bots_open: self.bots_open,
             tree_open: self.tree_open,
-            teams_folded: sorted(&self.teams_folded),
-            bot_sessions_open: sorted(&self.bot_sessions_open),
             tree_expanded,
         }
     }
 
     fn apply_side(&mut self, s: &session::SideState) {
-        self.bots_open = s.bots_open;
         self.tree_open = s.tree_open;
-        self.teams_folded = s.teams_folded.iter().cloned().collect();
-        self.bot_sessions_open = s.bot_sessions_open.iter().cloned().collect();
-        for name in s.bot_sessions_open.clone() {
-            self.load_bot_sessions(&name);
-        }
         self.tree.set_expanded(s.tree_expanded.clone());
         self.tree_rows = None;
     }
 
-    /// Whose fold state the sidebar should show: the Bot button's for a bot group, else the current group's.
+    /// Whose fold state the sidebar should show: the current group's.
     fn side_key(&self) -> SideOwner {
-        let g = self.group();
-        if g.bot.is_some() { SideOwner::Bots } else { SideOwner::Group(g.uid) }
+        SideOwner::Group(self.group().uid)
     }
 
     /// When the current tab changed, store the live fold state in the tab left and load the one entered (a tab
@@ -4847,7 +3520,6 @@ impl Workspace {
         let prev = self.side_owner.replace(key);
         let live = self.live_side();
         match prev {
-            Some(SideOwner::Bots) => self.bot_side = Some(live),
             Some(SideOwner::Group(uid)) => {
                 if let Some(g) = self.groups.iter_mut().find(|g| g.uid == uid) {
                     g.side = Some(live);
@@ -4856,7 +3528,6 @@ impl Workspace {
             None => {}
         }
         let incoming = match key {
-            SideOwner::Bots => self.bot_side.clone(),
             SideOwner::Group(uid) => self.groups.iter().find(|g| g.uid == uid).and_then(|g| g.side.clone()),
         };
         if let Some(s) = side_to_apply(prev.is_some(), incoming) {
@@ -4866,143 +3537,6 @@ impl Workspace {
 
     fn activate_pane(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
         self.reveal_pane(id);
-        self.focus_active(window, cx);
-        cx.notify();
-    }
-
-    /// Always a new tab with a fresh session, even when the bot already has open panes.
-    fn new_bot_session(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.launch_bot(name, crate::bot::bot::Resume::New, window, cx)
-    }
-
-    /// Expand/collapse a bot's session list; expanding reads it (newest few only).
-    fn toggle_bot_sessions(&mut self, name: &str, cx: &mut Context<Self>) {
-        if !self.bot_sessions_open.remove(name) {
-            self.bot_sessions_open.insert(name.to_string());
-            self.load_bot_sessions(name);
-        }
-        cx.notify();
-    }
-
-    fn load_bot_sessions(&mut self, name: &str) {
-        let list = (|| {
-            let root = crate::bot::bot::default_root()?;
-            let cfg = crate::bot::bot::load(&root, name).ok()?;
-            let projects = crate::bot::bot_sessions::projects_dir()?;
-            Some(crate::bot::bot_sessions::list(&projects, std::path::Path::new(&cfg.workdir), name, crate::bot::bot_sessions::LIST_MAX))
-        })();
-        self.bot_sessions.insert(name.to_string(), list.unwrap_or_default());
-    }
-
-    /// Delete a bot home (to the Trash when possible). Its open pane, if any, is left running.
-    fn delete_bot(&mut self, name: &str, cx: &mut Context<Self>) {
-        self.bot_delete_ask = None;
-        let Some(root) = crate::bot::bot::default_root() else { return };
-        let msg = match crate::bot::bot::delete(&root, name, crate::bot::bot::trash_dir().as_deref()) {
-            Ok(crate::bot::bot::Deleted::Trashed(_)) => format!("Bot {name} moved to the Trash (workdir untouched)"),
-            Ok(crate::bot::bot::Deleted::Removed) => format!("Bot {name} deleted (workdir untouched)"),
-            Err(e) => e,
-        };
-        self.bot_sessions_open.remove(name);
-        self.bot_sessions.remove(name);
-        self.bot_panes.forget(name);
-        self.refresh_bots();
-        self.set_notice(msg, cx);
-    }
-
-    /// BOTS "settings": a new tab in a normal group at the bots root listing every bot's files, and the
-    /// sidebar switches to Files rooted there (the root is set explicitly so a fixed `filetree.root` cannot hide it).
-    fn open_bot_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(root) = crate::bot::bot::default_root() else { return };
-        if let Err(e) = std::fs::create_dir_all(&root) {
-            return self.set_notice(format!("cannot create {}: {e}", root.display()), cx);
-        }
-        let live: Vec<EntityId> = self.all_panes().iter().map(|p| p.id()).collect();
-        if let Some(id) = crate::bot::bot::live_tracked(&mut self.bot_config_pane, |id| live.contains(&id)) {
-            // Already open: activate it (switching group if needed); no cd/ls is re-run.
-            self.commit_rename();
-            self.reveal_pane(id);
-        } else {
-            let is_bot: Vec<bool> = self.groups.iter().map(|g| g.bot.is_some()).collect();
-            let Some(gi) = crate::bot::bot::pick_normal_group(&is_bot, self.cur, self.last_normal_group) else { return };
-            self.commit_rename();
-            self.cur = gi;
-            self.last_normal_group = Some(gi);
-            let command = crate::bot::bot::config_view_command(&root);
-            let term = self.new_pane(window, cx, Some(root.clone()), Some(command));
-            self.bot_config_pane = Some(term.entity_id());
-            self.new_tab_with(Pane::Term(term), window, cx);
-        }
-        self.sidebar = true;
-        self.sidebar_mode = session::SidebarMode::Files;
-        if self.tree.root() != root.as_path() {
-            self.tree.retarget_root(root);
-        }
-        self.tree_rows = None;
-        // Keep the focus in the new terminal (Files is for looking and clicking here).
-        self.focus_active(window, cx);
-        cx.notify();
-    }
-
-    /// A session from the bot's list: when it is open (same session name), just activate its tab (a session is never
-    /// duplicated); otherwise resume it in a new tab.
-    fn open_bot_session(&mut self, bot: &str, session: &crate::bot::bot_sessions::Session, window: &mut Window, cx: &mut Context<Self>) {
-        let live: Vec<EntityId> = self.all_panes().iter().map(|p| p.id()).collect();
-        if let Some(id) = self.bot_panes.activate(bot, &session.name, |id| live.contains(&id)) {
-            return self.activate_pane(id, window, cx);
-        }
-        self.launch_bot(bot, crate::bot::bot::Resume::Id(&session.id), window, cx)
-    }
-
-    fn launch_bot(&mut self, name: &str, how: crate::bot::bot::Resume<'_>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(root) = crate::bot::bot::default_root() else { return };
-        let cfg = match crate::bot::bot::load(&root, name) {
-            Ok(c) => c,
-            Err(e) => return self.set_notice(e, cx),
-        };
-        let cwd = PathBuf::from(&cfg.workdir);
-        if let Err(e) = crate::bot::bot::ensure_workdir(&cwd) {
-            return self.set_notice(format!("Bot {name}: {e}"), cx);
-        }
-        let warnings = match crate::bot::bot::agent_preflight(&cfg) {
-            Ok(w) => w,
-            Err(e) => return self.set_notice(e, cx),
-        };
-        let Ok(exe) = std::env::current_exe() else { return self.set_notice("cannot locate the minimal-terminal executable".into(), cx) };
-        let live: Vec<EntityId> = self.all_panes().iter().map(|p| p.id()).collect();
-        let open = self.bot_panes.open_names(name, |id| live.contains(&id));
-        let session = crate::bot::bot::pick_session_name(&cfg, &root.join(name), how, &open);
-        let command = match crate::bot::bot::run_command(&cfg, &root.join(name), &exe, how, &session) {
-            Ok(c) => c,
-            Err(e) => return self.set_notice(format!("Bot {name}: {e}"), cx),
-        };
-        let pane = self.new_pane(window, cx, Some(cwd), Some(command));
-        if let Some(w) = warnings.first() {
-            self.set_notice(w.clone(), cx);
-        }
-        self.bot_panes.add(name, &session, pane.entity_id());
-        if self.bot_sessions_open.contains(name) {
-            self.load_bot_sessions(name);
-        }
-        self.commit_rename();
-        let pane = Pane::Term(pane);
-        let tab = TabState { title: None, name_mode: None, root: Node::Leaf(pane.clone()), active: pane };
-        // One group per bot (created on first use, at the end); its sessions are that group's tabs.
-        let gi = match self.groups.iter().position(|g| g.bot.as_deref() == Some(name)) {
-            Some(gi) => gi,
-            None => {
-                self.groups.push(Group { name: name.to_string(), tabs: Vec::new(), active_tab: 0, bot: Some(name.to_string()), uid: next_group_uid(), side: None });
-                self.groups.len() - 1
-            }
-        };
-        if self.groups.get(self.cur).is_some_and(|g| g.bot.is_none()) {
-            self.last_normal_group = Some(self.cur);
-        }
-        let g = &mut self.groups[gi];
-        g.tabs.push(tab);
-        g.active_tab = g.tabs.len() - 1;
-        self.cur = gi;
-        self.note_bot_group(gi);
         self.focus_active(window, cx);
         cx.notify();
     }
@@ -5278,14 +3812,7 @@ impl Workspace {
         })
     }
 
-    /// Workdir of the bot whose group is active (from the list re-read from bot.yaml), if any.
-    fn active_bot_workdir(&self) -> Option<PathBuf> {
-        let name = self.groups.get(self.cur)?.bot.as_deref()?;
-        self.bots.iter().find(|b| b.0 == name).map(|b| PathBuf::from(&b.1))
-    }
-
     /// Tree root per `filetree.root`: fixed path, else pane cwd, `terminal.working_directory`, HOME;
-    /// an active bot group's workdir wins over all of them.
     fn compute_root(&self, cx: &App) -> PathBuf {
         let cfg = config::get();
         let decided = filetree::resolve_root(
@@ -5295,13 +3822,13 @@ impl Workspace {
             config::home().as_deref(),
             &|p| p.is_dir(),
         );
-        filetree::with_bot_root(self.active_bot_workdir().as_deref(), decided)
+        decided
     }
 
     /// Settings were reloaded: new options apply at once; a changed fixed root is adopted.
     fn apply_filetree_config(&mut self) {
         let mut changed = self.tree.set_opts(Self::tree_opts());
-        if let Some(r) = config::get().filetree.root.as_ref().filter(|r| r.is_dir()).filter(|_| self.active_bot_workdir().is_none()) {
+        if let Some(r) = config::get().filetree.root.as_ref().filter(|r| r.is_dir()) {
             if self.tree.root() != r.as_path() {
                 self.tree.set_root(r.clone());
                 changed = true;
@@ -5330,11 +3857,7 @@ impl Workspace {
     fn tree_rows(&mut self) -> Rc<Vec<Row>> {
         if self.tree_rows.is_none() {
             self.tree.sync();
-            let mut rows = self.tree.rows();
-            if self.active_bot_workdir().is_some_and(|w| !w.is_dir()) {
-                let msg = format!("workdir が見つかりません: {}", self.tree.root().display());
-                rows = vec![Row { path: self.tree.root().to_path_buf(), name: msg.clone(), depth: 0, kind: RowKind::Error(msg) }];
-            }
+            let rows = self.tree.rows();
             self.tree_rows = Some(Rc::new(rows));
         }
         self.tree_rows.clone().expect("just filled")
@@ -5352,7 +3875,6 @@ impl Workspace {
             config::home().as_deref(),
             &|p| p.is_dir(),
         );
-        let root = filetree::with_bot_root(self.active_bot_workdir().as_deref(), root);
         if self.tree.retarget_root(root) {
             self.tree_rows = None;
         }
@@ -5604,39 +4126,6 @@ impl Workspace {
         .detach();
     }
 
-    /// Sidebar ⚙ on a bot row: open `bots/<name>/bot.yaml` in the editor, to the right of the bot's most recently
-    /// used session pane (any group / tab); with no open session, to the right of the current tab's active pane.
-    /// A bot.yaml that is already open is only brought to the front.
-    fn open_bot_yaml(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(root) = crate::bot::bot::default_root() else { return };
-        let path = crate::bot::bot::bot_yaml_path(&root, name);
-        if !path.is_file() {
-            return self.set_notice(format!("bot.yaml がありません: {}", path.display()), cx);
-        }
-        let live: Vec<EntityId> = self.all_panes().iter().map(|p| p.id()).collect();
-        let anchor = self.bot_panes.peek_latest(name, |id| live.contains(&id)).map(|(_, id)| id);
-        self.open_file_right_of(path, anchor, window, cx);
-    }
-
-    /// Like `tree_open_dir` with a forced split to the right, but from `anchor` (`None`: the active tab's active pane).
-    fn open_file_right_of(&mut self, file: PathBuf, anchor: Option<EntityId>, window: &mut Window, cx: &mut Context<Self>) {
-        let anchor = anchor.or_else(|| {
-            let g = self.group();
-            g.tabs.get(g.active_tab).map(|t| t.active.id())
-        });
-        let (tx, rx) = smol::channel::bounded(4);
-        self.open_files(vec![(file, None)], anchor, false, Some(openplan::SplitAxis::Right), false, tx, window, cx);
-        cx.spawn(async move |this, cx| {
-            if let Ok(Reply { error: Some(e), .. }) = rx.recv().await {
-                if e.starts_with(CANCELLED_PREFIX) {
-                    return;
-                }
-                let _ = this.update(cx, |this, cx| this.set_notice(format!("開けません: {e}"), cx));
-            }
-        })
-        .detach();
-    }
-
     fn on_tree_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let ks = &event.keystroke;
         if self.tree_menu.is_some() {
@@ -5756,10 +4245,9 @@ impl Workspace {
 
     // --- Issue list screen (#206) ---------------------------------------------------------------
 
-    /// Directories whose GitHub `origin` becomes a repository candidate: every terminal pane's cwd and the
-    /// bots' workdirs.
+    /// Directories whose GitHub `origin` becomes a repository candidate: every terminal pane's cwd.
     fn issue_scan_dirs(&self, cx: &App) -> Vec<PathBuf> {
-        let mut dirs: Vec<PathBuf> = self
+        let dirs: Vec<PathBuf> = self
             .all_panes()
             .iter()
             .filter_map(|p| match p {
@@ -5767,7 +4255,6 @@ impl Workspace {
                 _ => None,
             })
             .collect();
-        dirs.extend(self.bots.iter().map(|b| PathBuf::from(&b.1)));
         dirs
     }
 
@@ -6097,7 +4584,6 @@ impl Workspace {
                 active: pane,
             }],
             active_tab: 0,
-            bot: None,
             uid: next_group_uid(),
             side: None,
         });
@@ -6113,10 +4599,6 @@ impl Workspace {
                 self.commit_rename();
             }
             self.cur = ix;
-            if self.groups[ix].bot.is_none() {
-                self.last_normal_group = Some(ix);
-            }
-            self.note_bot_group(ix);
             if self.renaming.is_none() {
                 self.focus_active(window, cx);
             }
@@ -6124,50 +4606,19 @@ impl Workspace {
         }
     }
 
-    /// Group `gi` became the current one: when it is a bot's, remember that bot (every way into a bot group
-    /// goes through `select_group`, `launch_bot` or `reveal_pane`).
-    fn note_bot_group(&mut self, gi: usize) {
-        if let Some(name) = self.groups.get(gi).and_then(|g| g.bot.clone()) {
-            self.last_bot = Some(name);
-        }
-    }
-
-    /// The group-tab bar's Bot tab: go to the last active bot group (else the first); with none, open the
-    /// sidebar's Bots section so a bot can be started from there.
-    fn goto_bots(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let bots: Vec<Option<&str>> = self.groups.iter().map(|g| g.bot.as_deref()).collect();
-        match crate::bot::bot::pick_bot_group(&bots, self.last_bot.as_deref()) {
-            Some(gi) => self.select_group(gi, window, cx),
-            None => {
-                self.sidebar = true;
-                if !self.bots_open {
-                    self.bots_open = true;
-                }
-                self.refresh_bots();
-                cx.notify();
-            }
-        }
-    }
-
     fn cycle_group(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
-        // Bot groups are not part of the cycle; from one, step to the first/last normal group.
-        let normal: Vec<usize> = (0..self.groups.len()).filter(|&i| self.groups[i].bot.is_none()).collect();
-        if normal.is_empty() {
+        let n = self.groups.len();
+        if n == 0 {
             return;
         }
-        let ix = match normal.iter().position(|&i| i == self.cur) {
-            Some(p) => normal[(p as isize + delta).rem_euclid(normal.len() as isize) as usize],
-            None if delta >= 0 => normal[0],
-            None => normal[normal.len() - 1],
-        };
+        let ix = (self.cur as isize + delta).rem_euclid(n as isize) as usize;
         self.commit_rename();
         self.select_group(ix, window, cx);
     }
 
-    /// A bot group can always go; a normal group only while another normal group remains.
+    /// A group can go only while another one remains.
     fn can_delete_group(&self, ix: usize) -> bool {
-        let Some(g) = self.groups.get(ix) else { return false };
-        g.bot.is_some() || self.groups.iter().filter(|g| g.bot.is_none()).count() > 1
+        ix < self.groups.len() && self.groups.len() > 1
     }
 
     /// Delete a group and terminate every PTY in it. The last group cannot be deleted.
@@ -6236,12 +4687,6 @@ impl Workspace {
         // The right panel takes keys only while it holds the focus (#183): with a pane focused, Space and the
         // other keys belong to the pane (this handler also sees the keys bubbling up from it).
         let panel_focused = self.focus_handle.is_focused(window);
-        if self.bot_panel.is_some() && panel_focused {
-            return self.on_panel_key(ks, window, cx);
-        }
-        if self.bot_edit.is_some() && panel_focused {
-            return self.on_edit_key(ks, window, cx);
-        }
         if self.issues_open && panel_focused && self.renaming.is_none() {
             return self.on_issues_key(ks, window, cx);
         }
@@ -6281,7 +4726,6 @@ impl Workspace {
     /// Top row (under the transparent title bar) and the group sidebar.
     fn render_chrome(&self, tree_rows: Option<Rc<Vec<Row>>>, tab_strip: Option<AnyElement>, window_w: f32, cx: &mut Context<Self>) -> (impl IntoElement + use<>, Option<AnyElement>) {
         let th = &config::get().theme;
-        let dark = luminance(th.background) < 0.5;
         let towards = surface_towards(th);
         let (sel_text, dim_text) = sidebar_text(th);
         let (fg, fg_dim) = (hsla(sel_text), hsla(dim_text));
@@ -6407,7 +4851,7 @@ impl Workspace {
             .bg(btn_bg)
             .child(seg_btn("Groups", session::SidebarMode::Groups))
             .child(seg_btn("Files", session::SidebarMode::Files));
-        let normal_count = self.groups.iter().filter(|g| g.bot.is_none()).count();
+        let normal_count = self.groups.iter().count();
         let can_delete = normal_count > 1;
         let icons_on = config::get().ui.show_group_icons;
         let agents: Vec<Option<&'static crate::ui::agent_icons::IconRule>> =
@@ -6416,7 +4860,7 @@ impl Workspace {
         let any_icon = agents.iter().any(|a| a.is_some());
         let attn = hsla(th.attention);
         let done_c = hsla(th.attention_done);
-        let name_color: Vec<Option<Hsla>> = self.groups.iter().map(|g| if g.bot.is_none() { self.group_name_color(g, th) } else { None }).collect();
+        let name_color: Vec<Option<Hsla>> = self.groups.iter().map(|g| self.group_name_color(g, th)).collect();
         let meta_on = config::get().ui.show_tab_meta;
         let new_g = this.clone();
         let grab = this.clone();
@@ -6442,7 +4886,7 @@ impl Workspace {
             c.a = 0.12;
             c
         };
-        let items = self.groups.iter().enumerate().filter(|(_, g)| g.bot.is_none()).map(|(i, g)| {
+        let items = self.groups.iter().enumerate().map(|(i, g)| {
             let selected = i == self.cur;
             let sel = this.clone();
             let ren = this.clone();
@@ -6545,386 +4989,6 @@ impl Workspace {
                     )
                 })
         });
-        // Shown even with 0 bots (while `ui.show_bots`), so the first team can be made from here.
-        let bots_el = ((groups_mode || tabs_on) && config::get().ui.show_bots).then(|| {
-            let open = self.bots_open;
-            let tg = this.clone();
-            let cfg_btn = this.clone();
-            let new_team_btn = this.clone();
-            let has_bots = !self.bots.is_empty();
-            let head = div()
-                .id("bots-head")
-                .flex_none()
-                .h(px(ui_tokens::ROW_H))
-                .px(px(ui_tokens::ROW_PAD_X))
-                .mt(px(6.))
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .text_size(px(ui_tokens::TEXT_SM))
-                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                .text_color(fg_dim)
-                .rounded(px(ui_tokens::radius_md()))
-                .hover(|h| h.bg(hover))
-                .cursor_pointer()
-                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    tg.update(cx, |t, cx| {
-                        t.bots_open = !t.bots_open;
-                        if t.bots_open {
-                            t.refresh_bots();
-                        }
-                        cx.notify();
-                    });
-                })
-                .child("BOTS")
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .child(
-                            div()
-                                .id("bots-new-team")
-                                .size(px(20.))
-                                .rounded(px(ui_tokens::radius_md()))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(px(15.))
-                                .text_color(fg_dim)
-                                .hover(|h| h.bg(sel_bg).text_color(fg))
-                                .tooltip(|_, cx| cx.new(|_| crate::editing::editor::PathTip("Bot / チームを作成".into())).into())
-                                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                                    cx.stop_propagation();
-                                    new_team_btn.update(cx, |t, cx| t.open_bot_panel(window, cx));
-                                })
-                                .child("+"),
-                        )
-                        .when(has_bots, |d| d.child(
-                            div()
-                                .id("bots-config")
-                                .size(px(20.))
-                                .rounded(px(ui_tokens::radius_md()))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_color(fg_dim)
-                                .hover(|h| h.bg(sel_bg).text_color(fg))
-                                .tooltip(|_, cx| cx.new(|_| crate::editing::editor::PathTip("Bot の設定を開く".into())).into())
-                                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                                    cx.stop_propagation();
-                                    cfg_btn.update(cx, |t, cx| t.open_bot_config(window, cx));
-                                })
-                                .child("⚙"),
-                        ))
-                        .child(div().size(px(20.)).flex().items_center().justify_center().child(if open { "▾" } else { "▸" })),
-                );
-            let now = std::time::SystemTime::now();
-            let all_ids: Vec<EntityId> = self.all_panes().iter().map(|p| p.id()).collect();
-            let reduce = cx.reduce_motion();
-            // Standalone bots first (as before), then each team: a foldable header and its members, indented.
-            let names: Vec<String> = self.bots.iter().map(|b| b.0.clone()).collect();
-            let (tgroups, rest, _) = crate::bot::team::group(&names, &self.teams);
-            let mut order: Vec<(Option<String>, usize, bool)> = rest.iter().map(|&i| (None, i, false)).collect();
-            for g in &tgroups {
-                order.push((Some(g.name.clone()), usize::MAX, false));
-                if !self.teams_folded.contains(&g.name) {
-                    order.extend(g.members.iter().map(|&i| (None, i, true)));
-                }
-            }
-            let rows = order.into_iter().filter(|_| open).map(|(team, i, indent)| {
-                if let Some(team) = team {
-                    let folded = self.teams_folded.contains(&team);
-                    let t = this.clone();
-                    let key = team.clone();
-                    let asking = self.team_delete_ask.as_deref() == Some(team.as_str());
-                    let members: Vec<&String> = self.teams.iter().filter(|c| c.name == team).flat_map(|c| [&c.lead, &c.worker]).collect();
-                    let any_live = members.iter().any(|m| self.bot_panes.any_live(m, |id| all_ids.contains(&id)));
-                    let (ask, yes, no) = (this.clone(), this.clone(), this.clone());
-                    let (n_ask, n_yes) = (team.clone(), team.clone());
-                    let small_btn = |id: ElementId| {
-                        div().id(id).flex_none().size(px(16.)).rounded(px(ui_tokens::radius_lg())).flex().items_center().justify_center().hover(|h| h.bg(sel_bg))
-                    };
-                    let head = div()
-                        .id(ElementId::Name(format!("team-head-{team}").into()))
-                        .group("team")
-                        .w_full()
-                        .h(px(24.))
-                        .flex_none()
-                        .px(px(8.))
-                        .mt(px(2.))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.))
-                        .text_size(px(11.))
-                        .text_color(fg_dim)
-                        .rounded(px(ui_tokens::radius_md()))
-                        .hover(|h| h.bg(hover))
-                        .cursor_pointer()
-                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                            t.update(cx, |t, cx| {
-                                if !t.teams_folded.remove(&key) {
-                                    t.teams_folded.insert(key.clone());
-                                }
-                                cx.notify();
-                            });
-                        })
-                        .child(div().flex_none().w(px(12.)).child(if folded { "▸" } else { "▾" }))
-                        .child(div().flex_1().min_w(px(0.)).truncate().child(if asking { format!("削除? {team}") } else { team.clone() }))
-                        .when(asking, |d| {
-                            d.child(small_btn(ElementId::Name(format!("team-yes-{team}").into())).text_color(fg).on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                cx.stop_propagation();
-                                yes.update(cx, |t, cx| t.delete_team(&n_yes, cx));
-                            }).child("✓"))
-                            .child(small_btn(ElementId::Name(format!("team-no-{team}").into())).on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                cx.stop_propagation();
-                                no.update(cx, |t, cx| {
-                                    t.team_delete_ask = None;
-                                    cx.notify();
-                                });
-                            }).child("✗"))
-                        })
-                        .when(!asking, |d| {
-                            d.child(small_btn(ElementId::Name(format!("team-del-{team}").into())).invisible().group_hover("team", |d| d.visible()).on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                cx.stop_propagation();
-                                ask.update(cx, |t, cx| {
-                                    t.team_delete_ask = Some(n_ask.clone());
-                                    cx.notify();
-                                });
-                            }).child("×"))
-                        });
-                    let mut col = div().flex().flex_col().child(head);
-                    if asking {
-                        let text = format!(
-                            "{} と {} も削除します (workdir は消えません){}",
-                            members.first().map(|s| s.as_str()).unwrap_or(""),
-                            members.get(1).map(|s| s.as_str()).unwrap_or(""),
-                            if any_live { "。実行中のペインは閉じません" } else { "" }
-                        );
-                        col = col.child(div().w_full().px(px(8.)).pl(px(26.)).pb(px(2.)).text_size(px(10.)).text_color(fg_dim).child(text));
-                    }
-                    return col.into_any_element();
-                }
-                let (name, _, icon) = &self.bots[i];
-                let run = this.clone();
-                let n = name.clone();
-                let live = self.bot_panes.any_live(name, |id| all_ids.contains(&id));
-                let busy = crate::bot::bot::aggregate(
-                    self.bot_panes
-                        .open_names(name, |id| all_ids.contains(&id))
-                        .iter()
-                        .map(|s| self.bot_activity.get(&(name.clone(), s.clone())).copied()),
-                );
-                let show_activity = config::get().ui.show_bot_activity;
-                let expanded = self.bot_sessions_open.contains(name);
-                let asking = self.bot_delete_ask.as_deref() == Some(name.as_str());
-                let (tog, ask, yes, no) = (this.clone(), this.clone(), this.clone(), this.clone());
-                let (n_tog, n_ask, n_yes) = (name.clone(), name.clone(), name.clone());
-                let (cp, n_cp) = (this.clone(), name.clone());
-                let (cfg, n_cfg) = (this.clone(), name.clone());
-                let small_btn = |id: u64| {
-                    div().id(ElementId::Integer(id)).flex_none().size(px(16.)).rounded(px(ui_tokens::radius_lg())).flex().items_center().justify_center().hover(|h| h.bg(sel_bg))
-                };
-                let row = div()
-                    .id(ElementId::Integer(4000 + i as u64))
-                    .group("bot")
-                    .w_full()
-                    .h(px(28.))
-                    .flex_none()
-                    .px(px(8.))
-                    .when(indent, |d| d.pl(px(20.)))
-                    .rounded(px(ui_tokens::radius_md()))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.))
-                    .text_size(px(12.))
-                    .text_color(if live { fg } else { fg_dim })
-                    .hover(|h| h.bg(hover))
-                    .cursor_pointer()
-                    .on_click(move |e, window, cx| {
-                        // Shift+click: always a new session; plain click: switch to an open pane, else launch.
-                        // (A click, not a press: a press that turns into a drag must not switch bots.)
-                        let shift = e.modifiers().shift;
-                        run.update(cx, |t, cx| if shift { t.new_bot_session(&n, window, cx) } else { t.run_bot(&n, window, cx) });
-                    })
-                    .when(!indent, |d| {
-                        // Standalone bots can be dragged into another order; the line shows where it lands.
-                        let (drop_t, from_i) = (this.clone(), i);
-                        let drop_to = name.clone();
-                        let line = hsla(th.attention_done);
-                        d.on_drag(BotDrag { name: name.clone(), index: i }, |drag, _, _, cx| cx.new(|_| BotDragView(drag.name.clone())))
-                            .drag_over::<BotDrag>(move |s, drag, _, _| {
-                                let s = s.border_color(line);
-                                if drag.index < from_i { s.border_b_2() } else { s.border_t_2() }
-                            })
-                            .on_drop::<BotDrag>(move |drag, _, cx| {
-                                let from = drag.name.clone();
-                                drop_t.update(cx, |t, cx| t.move_bot(&from, &drop_to, cx));
-                            })
-                    })
-                    .child(match icon {
-                        // Image icon replaces the running dot: full colour while the bot runs, dimmed otherwise.
-                        Some(p) => bot_icon_slot(p, if live { fg } else { fg_dim }).opacity(if live { 1.0 } else { ui_tokens::DISABLED_OPACITY }),
-                        None => div().flex_none().size(px(GROUP_ICON_PX)).flex().items_center().justify_center().text_size(px(9.)).child(if live { "●" } else { "○" }),
-                    })
-                    .child(div().flex_1().min_w(px(0.)).truncate().when(show_activity && busy == Some(crate::bot::bot::Activity::Waiting), |d| d.text_color(attn)).when(show_activity && busy == Some(crate::bot::bot::Activity::Done), |d| d.text_color(done_c)).child(if asking {
-                        format!("削除? {name}{}", if live { " (実行中のペインは閉じない)" } else { "" })
-                    } else {
-                        name.clone()
-                    }))
-                    .when(show_activity && !asking, |d| d.child(activity_dot(busy, format!("bot-dot-{i}"), reduce, th.attention_done)))
-                    .when(asking, |d| {
-                        d.child(small_btn(8000 + i as u64).text_color(fg).on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                            cx.stop_propagation();
-                            yes.update(cx, |t, cx| t.delete_bot(&n_yes, cx));
-                        }).child("✓"))
-                        .child(small_btn(9000 + i as u64).on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                            cx.stop_propagation();
-                            no.update(cx, |t, cx| {
-                                t.bot_delete_ask = None;
-                                cx.notify();
-                            });
-                        }).child("✗"))
-                    })
-                    .when(!asking, |d| {
-                        d.child(small_btn(5000 + i as u64).on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                            cx.stop_propagation();
-                            tog.update(cx, |t, cx| t.toggle_bot_sessions(&n_tog, cx));
-                        }).child(if expanded { "▾" } else { "▸" }))
-                        .child(small_btn(7500 + i as u64).invisible().group_hover("bot", |d| d.visible()).on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                            cx.stop_propagation();
-                            cfg.update(cx, |t, cx| t.open_bot_edit(&n_cfg, window, cx));
-                        }).child("⚙"))
-                        .child(small_btn(7000 + i as u64).invisible().group_hover("bot", |d| d.visible()).on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                            cx.stop_propagation();
-                            cp.update(cx, |t, cx| t.open_prompt(PromptKind::CopyBot { src: n_cp.clone() }, window, cx));
-                        }).child("⧉"))
-                        .child(small_btn(6000 + i as u64).invisible().group_hover("bot", |d| d.visible()).on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                            cx.stop_propagation();
-                            ask.update(cx, |t, cx| {
-                                t.bot_delete_ask = Some(n_ask.clone());
-                                cx.notify();
-                            });
-                        }).child("×"))
-                    });
-                let mut col = div().flex().flex_col().gap(px(2.)).child(row);
-                if expanded {
-                    // badge: glyph + colour (the glyph differs too, so it reads without colour in dark and light).
-                    let (ok_c, hot_c) = (Hsla::from(gpui_kit::rgb(0x2da44e)), attn);
-                    let sess_row = |id: ElementId, badge: (&'static str, Hsla), focused: bool, act: Option<crate::bot::bot::Activity>, text: String, click: Box<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>| {
-                        let t = this.clone();
-                        div()
-                            .id(id.clone())
-                            .w_full()
-                            .h(px(22.))
-                            .flex_none()
-                            .pl(px(24.))
-                            .pr(px(8.))
-                            .rounded(px(ui_tokens::radius_md()))
-                            .flex()
-                            .items_center()
-                            .gap(px(5.))
-                            .text_size(px(11.))
-                            .text_color(if focused { fg } else { fg_dim })
-                            .when(focused, |d| d.bg(sel_bg).text_color(fg))
-                            .hover(|h| h.bg(hover))
-                            .cursor_pointer()
-                            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                                t.update(cx, |t, cx| click(t, window, cx));
-                            })
-                            .child(div().flex_none().w(px(10.)).text_color(badge.1).child(badge.0))
-                            .child(div().flex_1().min_w(px(0.)).truncate().child(text))
-                            .when(show_activity, |d| d.child(activity_dot(act, ElementId::from((id.clone(), "dot")), reduce, th.attention_done)))
-                    };
-                    {
-                        let n = name.clone();
-                        col = col.child(sess_row(
-                            ElementId::Name(format!("bot-new-{i}").into()),
-                            ("＋", fg_dim),
-                            false,
-                            None,
-                            "新規セッション".into(),
-                            Box::new(move |t, w, cx| t.new_bot_session(&n, w, cx)),
-                        ));
-                    }
-                    let open_names = self.bot_panes.open_names(name, |id| all_ids.contains(&id));
-                    let mut list: Vec<crate::bot::bot_sessions::Session> = self.bot_sessions.get(name).cloned().unwrap_or_default();
-                    // Open sessions Claude has not written to disk yet still get a row.
-                    for n in &open_names {
-                        if !list.iter().any(|s| &s.name == n) {
-                            list.insert(0, crate::bot::bot_sessions::Session { id: String::new(), modified: now, summary: String::new(), name: n.clone(), earlier: Vec::new() });
-                        }
-                    }
-                    if list.is_empty() {
-                        col = col.child(div().h(px(22.)).pl(px(24.)).flex().items_center().text_size(px(11.)).text_color(fg_dim).child("セッションなし"));
-                    }
-                    // The session whose pane has the focus (the active pane of the current tab), if it is this bot's.
-                    let focused_name: Option<String> = self.groups.get(self.cur).and_then(|g| g.tabs.get(g.active_tab)).and_then(|t| {
-                        let id = t.active.id();
-                        self.bot_panes.open(name, |p| all_ids.contains(&p)).into_iter().find(|(_, p)| *p == id).map(|(n, _)| n)
-                    });
-                    let (open_rows, past_rows, hidden) = crate::bot::bot_sessions::arrange(list, &open_names, self.bot_sessions_all.contains(name));
-                    let has_past = !past_rows.is_empty();
-                    let has_open = !open_rows.is_empty();
-                    let mut j = 0usize;
-                    let mut rows: Vec<(bool, crate::bot::bot_sessions::Session)> = open_rows.into_iter().map(|s| (true, s)).collect();
-                    if has_open && has_past {
-                        col = col.child(div().h(px(18.)).pl(px(24.)).flex().items_center().text_size(px(10.)).text_color(fg_dim).child("開いている"));
-                    }
-                    let past_at = rows.len();
-                    rows.extend(past_rows.into_iter().map(|s| (false, s)));
-                    for (k, (is_open, s)) in rows.into_iter().enumerate() {
-                        if k == past_at && has_open && has_past {
-                            col = col.child(div().h(px(18.)).pl(px(24.)).flex().items_center().text_size(px(10.)).text_color(fg_dim).child("過去"));
-                        }
-                        j += 1;
-                        let act = self.bot_activity.get(&(name.clone(), s.name.clone())).copied();
-                        let focused = is_open && focused_name.as_deref() == Some(s.name.as_str());
-                        let badge = match (is_open, act) {
-                            (true, Some(crate::bot::bot::Activity::Working)) => ("▶", ok_c),
-                            (true, Some(crate::bot::bot::Activity::Waiting)) => ("!", hot_c),
-                            (true, Some(crate::bot::bot::Activity::Done)) => ("✓", done_c),
-                            (true, None) => ("●", fg),
-                            (false, _) => ("○", fg_dim),
-                        };
-                        let n = name.clone();
-                        let title = if s.summary.is_empty() { s.id[..s.id.len().min(8)].to_string() } else { s.summary.clone() };
-                        let more = if s.earlier.is_empty() { String::new() } else { format!(" (+{})", s.earlier.len()) };
-                        let label = format!("{}  {:>3}  {}{}", crate::bot::bot_sessions::session_number(name, &s.name).map(|n| format!("{n:02}")).unwrap_or_default(), crate::bot::bot_sessions::ago(s.modified, now), title, more);
-                        col = col.child(sess_row(
-                            ElementId::Name(format!("bot-sess-{i}-{j}").into()),
-                            badge,
-                            focused,
-                            act,
-                            label,
-                            Box::new(move |t, w, cx| t.open_bot_session(&n, &s, w, cx)),
-                        ));
-                    }
-                    let all_on = self.bot_sessions_all.contains(name);
-                    if hidden > 0 || all_on {
-                        let n = name.clone();
-                        col = col.child(sess_row(
-                            ElementId::Name(format!("bot-more-{i}").into()),
-                            ("", fg_dim),
-                            false,
-                            None,
-                            if all_on { "閉じる".to_string() } else { format!("もっと見る (+{hidden})") },
-                            Box::new(move |t, _, cx| {
-                                if !t.bot_sessions_all.remove(&n) {
-                                    t.bot_sessions_all.insert(n.clone());
-                                }
-                                cx.notify();
-                            }),
-                        ));
-                    }
-                }
-                col.into_any_element()
-            });
-            div().flex().flex_col().gap(px(2.)).child(head).children(rows)
-        });
         // AGENTS: Claude Code / agy sessions across all tabs of all normal groups (nothing when none).
         let focused_pane = self.groups.get(self.cur).and_then(|g| g.tabs.get(g.active_tab)).map(|t| t.active.id());
         let agents_el = Some(sessions).filter(|v| !v.is_empty()).map(|sessions| {
@@ -6937,19 +5001,19 @@ impl Workspace {
                 let focused = focused_pane == Some(id);
                 let label = format!("{} · {}", s.group, s.tab);
                 let name_color = match s.activity {
-                    Some(crate::bot::bot::Activity::Waiting) => attn,
-                    Some(crate::bot::bot::Activity::Done) => done_c,
+                    Some(crate::ui::activity::Activity::Waiting) => attn,
+                    Some(crate::ui::activity::Activity::Done) => done_c,
                     _ => if focused { fg } else { fg_dim },
                 };
                 let status_color = match s.activity {
-                    Some(crate::bot::bot::Activity::Working) => hsla(working_color()),
-                    Some(crate::bot::bot::Activity::Waiting) => attn,
-                    Some(crate::bot::bot::Activity::Done) => done_c,
+                    Some(crate::ui::activity::Activity::Working) => hsla(working_color()),
+                    Some(crate::ui::activity::Activity::Waiting) => attn,
+                    Some(crate::ui::activity::Activity::Done) => done_c,
                     None => fg_faint,
                 };
                 let tag = if s.rule.name == "antigravity" { "agy".to_string() } else { s.rule.name.clone() };
                 let brand = agent_brand_color(&s.rule.name).map(hsla).unwrap_or(fg_dim);
-                let waiting = s.activity == Some(crate::bot::bot::Activity::Waiting);
+                let waiting = s.activity == Some(crate::ui::activity::Activity::Waiting);
                 div()
                     .id(ElementId::Name(format!("agent-session-{i}").into()))
                     .relative()
@@ -7134,7 +5198,6 @@ impl Workspace {
                 ))
                     .children(items.filter(|_| groups_open))
             })
-            .children(bots_el)
             .children(agents_el)
             .children(files_el)
             .when(!waiting_rows.is_empty(), |d| {
@@ -7185,8 +5248,8 @@ impl Workspace {
         let hover = hsla(mix(th.background, towards, ui_tokens::SURFACE_2));
         let this = cx.entity();
         let icons_on = config::get().ui.show_group_icons;
-        let can_delete = self.groups.iter().filter(|g| g.bot.is_none()).count() > 1;
-        let tabs = self.groups.iter().enumerate().filter(|(_, g)| g.bot.is_none()).map(|(i, g)| {
+        let can_delete = self.groups.iter().count() > 1;
+        let tabs = self.groups.iter().enumerate().map(|(i, g)| {
             let selected = i == self.cur;
             let agent = if icons_on { self.group_agent(g, cx) } else { None };
             let name_color = self.group_name_color(g, th);
@@ -7271,46 +5334,12 @@ impl Workspace {
                 })
         });
         let new_g = this.clone();
-        let bot_selected = self.groups.get(self.cur).is_some_and(|g| g.bot.is_some());
         // Keep the selected group's tab in view: scroll to it once whenever the selection changes. Children of the
-        // strip: [Bot tab, divider,] group tabs..., `+`.
+        // strip: group tabs..., `+`.
         if self.gtab_seen.get() != Some(self.cur) {
             self.gtab_seen.set(Some(self.cur));
-            let lead = if config::get().ui.show_bots { 2 } else { 0 };
-            let ix = if bot_selected {
-                0
-            } else {
-                lead + self.groups.iter().take(self.cur).filter(|g| g.bot.is_none()).count()
-            };
-            self.gtab_scroll.scroll_to_item(ix);
+            self.gtab_scroll.scroll_to_item(self.cur);
         }
-        let bot_tab = config::get().ui.show_bots.then(|| {
-            let go = this.clone();
-            div()
-                .id("bot-tab")
-                .flex_none()
-                .h(px(22.))
-                .px(px(8.))
-                .rounded(px(ui_tokens::radius_md()))
-                .flex()
-                .items_center()
-                .gap(px(5.))
-                .text_size(px(12.))
-                .whitespace_nowrap()
-                .cursor_pointer()
-                .text_color(if bot_selected { fg } else { fg_dim })
-                .when(bot_selected, |d| d.bg(sel_bg))
-                .when(!bot_selected, |d| d.hover(|h| h.bg(hover)))
-                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                    cx.stop_propagation();
-                    go.update(cx, |this, cx| this.goto_bots(window, cx));
-                })
-                // Robot mark: tells the Bot button from the group tabs at a glance (issue #59).
-                .child(gpui_kit::svg().flex_none().size(px(14.)).text_color(if bot_selected { fg } else { fg_dim }).path("icons/ui/robot.svg"))
-                .child("Bot")
-        });
-        // A thin divider between the Bot button and the group tabs.
-        let bot_divider = bot_tab.is_some().then(|| div().flex_none().w(px(1.)).h(px(14.)).mx(px(6.)).bg(hsla(mix(th.background, towards, ui_tokens::BORDER))));
         div()
             .id("group-tabs")
             .track_scroll(&self.gtab_scroll)
@@ -7325,8 +5354,6 @@ impl Workspace {
             .items_center()
             .gap(px(2.))
             .overflow_x_scroll()
-            .children(bot_tab)
-            .children(bot_divider)
             .children(tabs)
             .child(
                 div()
@@ -8270,7 +6297,7 @@ impl Workspace {
             .child(btn("ft-sync", "⌖", "ルートをフォーカス中の場所に合わせる", |t, _, cx| t.tree_sync_root(cx)))
             .child(btn("ft-reveal", "◎", "開いているファイルをツリーで表示", |t, w, cx| t.tree_reveal(w, cx)).when(!has_active_file, |d| d.opacity(ui_tokens::DISABLED_OPACITY)));
 
-        // Section heading, same look as BOTS: click folds / unfolds the root bar and the rows.
+        // Section heading, same look as GROUPS / AGENTS: click folds / unfolds the root bar and the rows.
         let open = self.tree_open;
         let fold = this.clone();
         let head = div()
@@ -8383,15 +6410,15 @@ impl Workspace {
         }
     }
 
-    /// The pane `id` of the shown tab can be dragged: not in a bot group, not maximized, and somewhere to go (another
+    /// The pane `id` of the shown tab can be dragged: not maximized, and somewhere to go (another
     /// shown pane to land next to, another tab, or another group).
     fn pane_draggable(&self, id: EntityId) -> bool {
         let g = self.group();
-        if g.bot.is_some() || self.is_maximized(id) {
+        if self.is_maximized(id) {
             return false;
         }
         let shown = self.tab_leaves_of(id).iter().filter(|p| !self.minimized.contains(&p.id())).count();
-        shown > 1 || g.tabs.len() > 1 || self.groups.iter().filter(|g| g.bot.is_none()).count() > 1
+        shown > 1 || g.tabs.len() > 1 || self.groups.iter().count() > 1
     }
 
     /// A thin handle at the top centre of a pane, visible while the pointer is over the pane. Dragging it
@@ -8558,7 +6585,6 @@ impl Render for Workspace {
             self.pane_drop = None;
         }
         self.sync_side();
-        self.note_focused_session();
         let tree_rows = self.tree_showing().then(|| self.tree_rows());
         let group = &self.groups[self.cur];
         let tab = &group.tabs[group.active_tab];
@@ -8580,7 +6606,7 @@ impl Render for Workspace {
             .tabs
             .iter()
             .enumerate()
-            .map(|(i, t)| {
+            .map(|(_, t)| {
                 let mut label = tab_name(t, cx, name_units);
                 // An unsaved editor anywhere in the tab marks the tab (the active one already shows it).
                 let mut leaves = Vec::new();
@@ -8610,7 +6636,6 @@ impl Render for Workspace {
         let dragging_pane = self.pane_drag.is_some() && cx.has_active_drag() && multi;
         let tab_bar = (in_top || group.tabs.len() > 1 || dragging_pane).then(|| {
             let th = &config::get().theme;
-            let dark = luminance(th.background) < 0.5;
             let towards = surface_towards(th);
             // In the top row the row's own background shows through.
             let bar_bg = bg_alpha(mix(th.background, towards, ui_tokens::SURFACE_1));
@@ -8638,7 +6663,6 @@ impl Render for Workspace {
             let bar_drop = this.clone();
             let bar_drop_tab = this.clone();
             let ntabs = group.tabs.len();
-            let n = tab_labels.len();
             let active = group.active_tab;
             div()
                 .flex()
@@ -8816,10 +6840,9 @@ impl Render for Workspace {
         let (top_row, sidebar) = self.render_chrome(tree_rows, tab_strip, window_w, cx);
         let modal = self.modal_active();
         let modal_el = self.render_modal(cx);
-        let bot_panel = self.render_bot_panel(window_w, cx);
 
         // Registers the IME input handler while a group name is being edited.
-        let renaming = self.renaming.is_some() || self.issues_open || self.prompt.is_some() || self.bot_panel.is_some() || self.bot_edit.is_some();
+        let renaming = self.renaming.is_some() || self.issues_open || self.prompt.is_some();
         let (ime_entity, ime_focus) = (cx.entity(), self.focus_handle.clone());
         let ime_canvas = gpui_kit::canvas(
             |_, _, _| {},
@@ -8852,16 +6875,10 @@ impl Render for Workspace {
             .id("workspace")
             // "Prompt" lets a fixed `tab` binding (keymap.rs) beat gpui-base Root's focus-move
             // binding, which would otherwise swallow Tab before `on_key_down` sees it.
-            .key_context(if self.prompt.is_some() || self.bot_panel.is_some() || self.bot_edit.is_some() { "Workspace Prompt" } else { "Workspace" })
+            .key_context(if self.prompt.is_some() { "Workspace Prompt" } else { "Workspace" })
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
-            .on_action(cx.listener(|this, _: &PromptTab, _, cx| {
-                if this.panel_tab() {
-                    cx.notify();
-                } else {
-                    cx.propagate();
-                }
-            }))
+            .on_action(cx.listener(|_, _: &PromptTab, _, cx| cx.propagate()))
             .when(!modal, |d| d
                 .on_action(cx.listener(|this, _: &Quit, w, cx| this.request_close(Closing::Quit, w, cx)))
                 .on_action(cx.listener(|this, _: &NewEditorTab, w, cx| this.open_editor(OpenTarget::Tab, w, cx)))
@@ -8922,13 +6939,7 @@ impl Render for Workspace {
                 .on_action(cx.listener(|this, _: &SelectTab8, w, cx| this.select_tab(7, w, cx)))
                 .on_action(cx.listener(|this, _: &SelectTab9, w, cx| this.select_tab(8, w, cx)))
             )
-            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, window, cx| {
-                if this.resizing_panel {
-                    // The panel ends at the window's right edge, so the distance to it is the width.
-                    let w = (f32::from(window.viewport_size().width) - f32::from(e.position.x)).clamp(PANEL_W_MIN, PANEL_W_MAX);
-                    this.panel_width = w;
-                    cx.notify();
-                }
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
                 if this.resizing_sidebar {
                     // The sidebar starts at the window's left edge, so x is the width.
                     let w = f32::from(e.position.x)
@@ -8938,14 +6949,12 @@ impl Render for Workspace {
                 }
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, _| {
-                this.resizing_panel = false;
                 this.resizing_sidebar = false;
             }))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, _| {
-                this.resizing_panel = false;
                 this.resizing_sidebar = false;
             }))
-            .when(self.resizing_sidebar || self.resizing_panel, |d| d.cursor_col_resize())
+            .when(self.resizing_sidebar, |d| d.cursor_col_resize())
             .size_full()
             .flex()
             .flex_col()
@@ -8976,7 +6985,7 @@ impl Render for Workspace {
                             }))
                             .child(status),
                     )
-                    .children(bot_panel),
+                    ,
             )
             .children(modal_el)
             .children(self.render_tree_menu(cx))
@@ -9140,17 +7149,6 @@ impl EntityInputHandler for Workspace {
         if let Some(p) = self.prompt.as_mut() {
             p.input.insert(text);
             p.error = None;
-        } else if let Some(f) = self.bot_panel.as_mut() {
-            if let Some(i) = f.active_input() {
-                i.insert(text);
-            }
-            f.error = None;
-        } else if let Some(EditState::Form(b)) = self.bot_edit.as_mut().map(|e| &mut e.state) {
-            if let Some(i) = b.active_input() {
-                i.insert(text);
-            }
-            b.error = None;
-            self.refresh_edit_preview();
         } else if let Some((_, t)) = self.renaming.as_mut() {
             t.extend(text.chars().filter(|c| !c.is_control()));
         } else if self.issues_open {
@@ -9200,42 +7198,6 @@ impl EntityInputHandler for Workspace {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        if let Some(f) = &self.bot_panel {
-            // The panel's focused row (label column on the left, ~34px per row, below its header).
-            let before = match f.focus {
-                NbField::Workdir => f.workdir.before(),
-                NbField::Url => f.url.before(),
-                NbField::Branch => f.branch.before(),
-                NbField::Dest => f.dest.before(),
-                _ => f.name.before(),
-            };
-            let row = f.fields().iter().position(|x| *x == f.focus).unwrap_or(0);
-            let cols: usize = before.chars().map(crate::pane::terminal::char_cols).sum::<usize>()
-                + self.rename_marked.as_ref().map_or(0, |(m, _)| m.chars().map(crate::pane::terminal::char_cols).sum());
-            let left = f32::from(element_bounds.size.width) - self.panel_width;
-            let x = left + 12.0 + 8.0 + PROMPT_LABEL_W + 8.0 + cols as f32 * PROMPT_COL_PX;
-            let y = topbar_height() + 40.0 + 12.0 + row as f32 * 34.0;
-            return Some(Bounds::new(
-                gpui_kit::point(element_bounds.origin.x + px(x), element_bounds.origin.y + px(y)),
-                gpui_kit::size(px(PROMPT_COL_PX), px(28.0)),
-            ));
-        }
-        if let Some(EditState::Form(b)) = self.bot_edit.as_ref().map(|e| &e.state) {
-            // Only a grant path is typed into now (the model is a drop-down); the row is approximate.
-            let before = match b.focus {
-                NbField::GrantPath(i) => b.grants.get(i).map(|r| r.path.before()).unwrap_or_default(),
-                _ => Default::default(),
-            };
-            let cols: usize = before.chars().map(crate::pane::terminal::char_cols).sum::<usize>()
-                + self.rename_marked.as_ref().map_or(0, |(m, _)| m.chars().map(crate::pane::terminal::char_cols).sum());
-            let left = f32::from(element_bounds.size.width) - self.panel_width;
-            let x = left + 12.0 + 8.0 + PROMPT_LABEL_W + 8.0 + cols as f32 * PROMPT_COL_PX;
-            let y = topbar_height() + 40.0 + 12.0 + 4.0 * 34.0;
-            return Some(Bounds::new(
-                gpui_kit::point(element_bounds.origin.x + px(x), element_bounds.origin.y + px(y)),
-                gpui_kit::size(px(PROMPT_COL_PX), px(28.0)),
-            ));
-        }
         if let Some(p) = &self.prompt {
             let cols: usize = p.input.before().chars().map(crate::pane::terminal::char_cols).sum::<usize>()
                 + self.rename_marked.as_ref().map_or(0, |(m, _)| m.chars().map(crate::pane::terminal::char_cols).sum());
@@ -9319,7 +7281,7 @@ mod side_tests {
 
     #[test]
     fn a_tab_loads_its_saved_state_else_defaults_but_the_first_frame_keeps_the_restored_one() {
-        let saved = SideState { bots_open: false, tree_open: false, tree_expanded: vec!["/a".into()], ..Default::default() };
+        let saved = SideState { tree_open: false, tree_expanded: vec!["/a".into()], ..Default::default() };
         assert_eq!(side_to_apply(true, Some(saved.clone())), Some(saved.clone()));
         assert_eq!(side_to_apply(false, Some(saved.clone())), Some(saved));
         assert_eq!(side_to_apply(true, None), Some(SideState::default()), "a tab never visited starts from the defaults");
@@ -9342,7 +7304,7 @@ mod tests {
 
     #[test]
     fn agent_activity_priority_is_waiting_then_done_then_working() {
-        use crate::bot::bot::Activity::*;
+        use crate::ui::activity::Activity::*;
         assert_eq!(super::agent_activity(true, true, true), Some(Waiting));
         assert_eq!(super::agent_activity(false, true, true), Some(Done));
         assert_eq!(super::agent_activity(false, false, true), Some(Working));
@@ -9351,7 +7313,7 @@ mod tests {
 
     #[test]
     fn activity_text_names_every_state() {
-        use crate::bot::bot::Activity::*;
+        use crate::ui::activity::Activity::*;
         assert_eq!(super::activity_text(None), "idle");
         assert_eq!(super::activity_text(Some(Working)), "working");
         assert!(super::activity_text(Some(Waiting)).contains("permission"));
@@ -9426,410 +7388,5 @@ mod reorder_tests {
         assert_eq!([0, 1, 2, 3].map(|i| reorder_index(i, 0, 2)), [2, 0, 1, 3]);
         // move d (3) to 1 -> [a d b c]
         assert_eq!([0, 1, 2, 3].map(|i| reorder_index(i, 3, 1)), [0, 2, 3, 1]);
-    }
-}
-
-/// Colors and click targets the right panel's rows share (both modes).
-struct PanelUi {
-    this: Entity<Workspace>,
-    fg: Hsla,
-    fg_dim: Hsla,
-    edge: Hsla,
-    input_bg: Hsla,
-    btn_bg: Hsla,
-    btn_hover: Hsla,
-    accent: Hsla,
-    /// IME composition text of the focused field.
-    marked: Option<String>,
-    focus: NbField,
-}
-
-impl PanelUi {
-    fn text_row(&self, label: &str, inp: &LineInput, field: NbField, placeholder: &str) -> AnyElement {
-        let focused = self.focus == field;
-        let t = self.this.clone();
-        let mut b = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .flex_1()
-            .min_w(px(0.))
-            .h(px(28.))
-            .px(px(8.))
-            .rounded(px(ui_tokens::radius_md()))
-            .bg(self.input_bg)
-            .border_1()
-            .border_color(if focused { self.accent } else { self.edge })
-            .text_size(px(13.))
-            .text_color(self.fg)
-            .whitespace_nowrap()
-            .overflow_hidden();
-        if focused {
-            b = b
-                .child(inp.before())
-                .children(self.marked.clone().map(|m| div().underline().child(m)))
-                .child(div().flex_none().w(px(1.5)).h(px(16.)).bg(self.fg))
-                .child(inp.after());
-        } else if inp.text().is_empty() {
-            b = b.text_color(self.fg_dim).child(placeholder.to_string());
-        } else {
-            b = b.child(inp.text());
-        }
-        div()
-            .id(("nb-field", field.id()))
-            .flex_none()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(8.))
-            .child(div().flex_none().w(px(PROMPT_LABEL_W)).text_size(px(11.)).text_color(self.fg_dim).child(label.to_string()))
-            .child(b)
-            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                t.update(cx, |this, cx| this.panel_click(field, false, cx));
-            })
-            .into_any_element()
-    }
-
-    /// A drop-down: the row with the chosen option's label (click: open the list), and below it the options when
-    /// `open`. `options` are `(value, label)`.
-    fn select_rows(&self, label: &str, options: &[(&str, &str)], chosen: usize, field: NbField, open: bool) -> Vec<AnyElement> {
-        let t = self.this.clone();
-        let cur = options.get(chosen).map_or("", |o| o.1).to_string();
-        let mut rows = vec![div()
-            .id(("nb-field", field.id()))
-            .flex_none()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(8.))
-            .cursor_pointer()
-            .child(div().flex_none().w(px(PROMPT_LABEL_W)).text_size(px(11.)).text_color(self.fg_dim).child(label.to_string()))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .h(px(28.))
-                    .px(px(8.))
-                    .rounded(px(ui_tokens::radius_md()))
-                    .bg(self.input_bg)
-                    .border_1()
-                    .border_color(if self.focus == field || open { self.accent } else { self.edge })
-                    .text_size(px(13.))
-                    .text_color(self.fg)
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    .child(cur)
-                    .child(div().flex_none().text_color(self.fg_dim).child(if open { "▴" } else { "▾" })),
-            )
-            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                t.update(cx, |this, cx| this.panel_open(field, cx));
-            })
-            .into_any_element()];
-        if open {
-            for (i, (_, text)) in options.iter().enumerate() {
-                let t = self.this.clone();
-                rows.push(
-                    div()
-                        .id(("nb-opt", field.id() * 100 + i))
-                        .flex_none()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.))
-                        .ml(px(PROMPT_LABEL_W + 8.))
-                        .px(px(8.))
-                        .min_h(px(24.))
-                        .rounded(px(ui_tokens::radius_md()))
-                        .bg(if i == chosen { self.btn_hover } else { self.btn_bg })
-                        .text_size(px(12.))
-                        .cursor_pointer()
-                        .child(div().flex_none().w(px(12.)).child(if i == chosen { "✓" } else { "" }))
-                        .child(text.to_string())
-                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                            t.update(cx, |this, cx| this.panel_select(field, i, cx));
-                        })
-                        .into_any_element(),
-                );
-            }
-        }
-        rows
-    }
-
-    /// A check box (or the agent switch): `mark` is the box glyph.
-    fn check_row(&self, label: String, mark: &'static str, field: NbField) -> AnyElement {
-        let t = self.this.clone();
-        div()
-            .id(("nb-field", field.id()))
-            .flex_none()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(8.))
-            .px(px(8.))
-            .min_h(px(24.))
-            .rounded(px(ui_tokens::radius_md()))
-            .border_1()
-            .border_color(if self.focus == field { self.accent } else { self.edge })
-            .text_size(px(12.))
-            .cursor_pointer()
-            .child(div().flex_none().child(mark))
-            .child(div().flex_1().min_w(px(0.)).child(label))
-            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                t.update(cx, |this, cx| this.panel_click(field, true, cx));
-            })
-            .into_any_element()
-    }
-
-    fn note(&self, text: &str) -> AnyElement {
-        div().flex_none().text_size(px(10.)).text_color(self.fg_dim).child(text.to_string()).into_any_element()
-    }
-
-    fn heading(&self, text: &str) -> AnyElement {
-        div().flex_none().pt(px(4.)).text_size(px(11.)).font_weight(gpui_kit::FontWeight::SEMIBOLD).text_color(self.fg_dim).child(text.to_string()).into_any_element()
-    }
-
-    fn button(&self, id: &'static str, text: &'static str, primary: bool, on: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static) -> AnyElement {
-        let t = self.this.clone();
-        let (bg, hover) = (if primary { self.accent } else { self.btn_bg }, if primary { self.accent } else { self.btn_hover });
-        div()
-            .id(id)
-            .px(px(12.))
-            .py(px(5.))
-            .rounded(px(ui_tokens::radius_md()))
-            .text_size(px(12.))
-            .cursor_pointer()
-            .text_color(self.fg)
-            .bg(bg)
-            .hover(move |h| h.bg(hover))
-            .child(text)
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                cx.stop_propagation();
-                t.update(cx, |this, cx| on(this, window, cx));
-            })
-            .into_any_element()
-    }
-
-    fn buttons(&self, items: Vec<AnyElement>) -> AnyElement {
-        div().flex_none().flex().flex_row().justify_end().gap(px(8.)).children(items).into_any_element()
-    }
-
-    /// A text link row.
-    fn link(&self, id: &'static str, text: &str, on: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static) -> AnyElement {
-        let t = self.this.clone();
-        div()
-            .id(id)
-            .flex_none()
-            .text_size(px(12.))
-            .text_color(self.accent)
-            .cursor_pointer()
-            .underline()
-            .child(text.to_string())
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                cx.stop_propagation();
-                t.update(cx, |this, cx| on(this, window, cx));
-            })
-            .into_any_element()
-    }
-
-    /// The `grants` editor (#174): a path to type and the verb check boxes per row, the live errors of each row, and
-    /// a warning on the rows that let the bot write.
-    fn grants_section(&self, grants: &[botedit::GrantRow], preview: Option<&botedit::Preview>) -> Vec<AnyElement> {
-        let danger = hsla(ui_tokens::STATE_DANGER);
-        let warn = hsla(ui_tokens::STATE_WARN);
-        let mut rows = vec![self.heading("個別の権限 (grants: 他の bot の置き場などを使わせる)")];
-        for (i, g) in grants.iter().enumerate() {
-            let t = self.this.clone();
-            let chips = botedit::EDIT_VERBS.iter().enumerate().map(|(k, v)| {
-                let field = NbField::GrantVerb(i, k);
-                let t = self.this.clone();
-                div()
-                    .id(("nb-field", field.id()))
-                    .flex_none()
-                    .px(px(6.))
-                    .h(px(22.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(ui_tokens::radius_md()))
-                    .border_1()
-                    .border_color(if self.focus == field { self.accent } else { self.edge })
-                    .text_size(px(11.))
-                    .cursor_pointer()
-                    .child(format!("{} {}", if g.on(*v) { "☑" } else { "☐" }, botedit::verb_name(*v)))
-                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                        t.update(cx, |this, cx| this.panel_click(field, true, cx));
-                    })
-            });
-            let del = div()
-                .id(("grant-del", i))
-                .flex_none()
-                .size(px(20.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(ui_tokens::radius_md()))
-                .text_size(px(12.))
-                .text_color(self.fg_dim)
-                .cursor_pointer()
-                .hover(|h| h.text_color(danger))
-                .child("✕")
-                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    cx.stop_propagation();
-                    t.update(cx, |this, cx| this.edit_grants(false, i, cx));
-                });
-            let mut block = div()
-                .flex_none()
-                .flex()
-                .flex_col()
-                .gap(px(3.))
-                .p(px(6.))
-                .rounded(px(ui_tokens::radius_md()))
-                .border_1()
-                .border_color(self.edge)
-                .child(self.text_row("パス", &g.path, NbField::GrantPath(i), "locks/**  /  ~/work/shared"))
-                .child(div().flex().flex_row().items_center().gap(px(4.)).flex_wrap().children(chips).child(del));
-            if g.writable() {
-                block = block.child(div().text_size(px(10.)).text_color(warn).child("⚠ この場所に書き込めるようになります"));
-            }
-            if let Some(errs) = preview.and_then(|p| p.row_errors.get(i)) {
-                for e in errs {
-                    block = block.child(div().text_size(px(10.)).text_color(danger).child(format!("{}: {}", e.code, e.message)));
-                }
-            }
-            rows.push(block.into_any_element());
-        }
-        let t = self.this.clone();
-        rows.push(
-            div()
-                .id("grant-add")
-                .flex_none()
-                .text_size(px(12.))
-                .text_color(self.accent)
-                .cursor_pointer()
-                .underline()
-                .child("＋ 行を追加")
-                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    cx.stop_propagation();
-                    t.update(cx, |this, cx| this.edit_grants(true, 0, cx));
-                })
-                .into_any_element(),
-        );
-        rows
-    }
-
-    /// The effective permissions (with where each comes from, read only) and what saving adds and removes, with a
-    /// loud warning when a credential store becomes readable.
-    fn preview_section(&self, preview: Option<&botedit::Preview>) -> Vec<AnyElement> {
-        let Some(p) = preview else { return Vec::new() };
-        let (danger, ok) = (hsla(ui_tokens::STATE_DANGER), hsla(ui_tokens::STATE_OK));
-        let mut rows = vec![self.heading("保存すると変わること")];
-        if !p.credential_reads.is_empty() {
-            rows.push(
-                div()
-                    .flex_none()
-                    .p(px(6.))
-                    .rounded(px(ui_tokens::radius_md()))
-                    .border_1()
-                    .border_color(danger)
-                    .text_size(px(11.))
-                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                    .text_color(danger)
-                    .child(format!("⚠ 認証情報の置き場を読めるようになります: {}", p.credential_reads.join(", ")))
-                    .into_any_element(),
-            );
-        }
-        for e in &p.other_errors {
-            rows.push(div().flex_none().text_size(px(10.)).text_color(danger).child(format!("{}: {}", e.code, e.message)).into_any_element());
-        }
-        if p.changes.is_empty() {
-            rows.push(self.note("権限の変更はありません"));
-        }
-        for l in &p.changes {
-            let color = if l.starts_with('+') { ok } else if l.starts_with('-') { danger } else { self.fg_dim };
-            rows.push(div().flex_none().text_size(px(10.)).text_color(color).child(l.clone()).into_any_element());
-        }
-        rows.push(self.heading("実効権限(出どころつき・読み取り専用)"));
-        for g in &p.effective {
-            let verbs: Vec<&str> = g.verbs.iter().map(|v| botedit::verb_name(*v)).collect();
-            rows.push(div().flex_none().text_size(px(10.)).text_color(self.fg_dim).child(format!("{} [{}]  ← {}", g.path, verbs.join(","), g.source)).into_any_element());
-        }
-        rows
-    }
-
-    /// The profile check boxes (each unfoldable to read its allows and denies, with its warning always shown) and the
-    /// link check boxes.
-    fn perms(&self, profiles: &[botedit::Choice], links: &[botedit::Choice], catalog: &botedit::Catalog, expanded: &std::collections::HashSet<String>, agy: bool) -> Vec<AnyElement> {
-        let warn = hsla(ui_tokens::STATE_WARN);
-        let mut rows = vec![self.heading("プロファイル")];
-        if agy {
-            rows.push(self.note(botedit::AGY_NOTE));
-        }
-        for (i, c) in profiles.iter().enumerate() {
-            let open = expanded.contains(&c.name);
-            let (t, n) = (self.this.clone(), c.name.clone());
-            let fold = div()
-                .id(("nb-fold", i))
-                .flex_none()
-                .w(px(20.))
-                .h(px(24.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(11.))
-                .text_color(self.fg_dim)
-                .cursor_pointer()
-                .child(if open { "▾" } else { "▸" })
-                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    cx.stop_propagation();
-                    t.update(cx, |this, cx| this.toggle_profile_detail(&n, cx));
-                });
-            rows.push(
-                div()
-                    .flex_none()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(4.))
-                    .child(div().flex_1().min_w(px(0.)).flex().flex_col().child(self.check_row(c.name.clone(), if c.on { "☑" } else { "☐" }, NbField::Profile(i))))
-                    .child(fold)
-                    .into_any_element(),
-            );
-            if let Some(w) = botedit::profile_warning(&c.name) {
-                rows.push(div().flex_none().pl(px(8.)).text_size(px(10.)).text_color(warn).child(format!("⚠ {w}")).into_any_element());
-            }
-            if open {
-                let lines = |label: &str, v: &[String]| -> AnyElement {
-                    div()
-                        .flex_none()
-                        .flex()
-                        .flex_col()
-                        .child(div().text_size(px(10.)).text_color(self.fg_dim).child(label.to_string()))
-                        .children(v.iter().map(|l| div().pl(px(8.)).text_size(px(10.)).text_color(self.fg_dim).child(l.clone())))
-                        .into_any_element()
-                };
-                let body = match catalog.info(&c.name) {
-                    Some(info) if info.readable => div()
-                        .flex_none()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .pl(px(12.))
-                        .child(lines("許可", &info.allows))
-                        .child(lines("拒否 (deny)", &info.denies)),
-                    _ => div().flex_none().pl(px(12.)).text_size(px(10.)).text_color(warn).child("system/profiles/ にファイルが無いか、読めません"),
-                };
-                rows.push(body.into_any_element());
-            }
-        }
-        rows.push(self.note(botedit::PROFILE_GENERAL_NOTE));
-        rows.push(self.heading("連絡先 (links: 送ってよい相手。相手側にも同じ連絡先が付く)"));
-        for (i, c) in links.iter().enumerate() {
-            let label = if c.name == crate::bot::unit::OWNER { "owner(持ち主)".to_string() } else { c.name.clone() };
-            rows.push(self.check_row(label, if c.on { "☑" } else { "☐" }, NbField::Link(i)));
-        }
-        rows
     }
 }

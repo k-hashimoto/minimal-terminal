@@ -364,23 +364,6 @@ impl Tree {
         }
     }
 
-    /// Expand `dir` and its ancestors below the root and select it. `false` when it is not under the
-    /// root (or is the root itself).
-    pub fn reveal_dir(&mut self, dir: &Path) -> bool {
-        let Ok(rel) = dir.strip_prefix(&self.root) else { return false };
-        if rel.as_os_str().is_empty() {
-            return false;
-        }
-        let mut d = self.root.clone();
-        for c in rel.components() {
-            d.push(c);
-            self.expanded.insert(d.clone());
-        }
-        self.selected = Some(dir.to_path_buf());
-        self.sync();
-        true
-    }
-
     /// Expand the ancestors of `file` below the root and select it. `false` when it is
     /// not under the root.
     pub fn reveal(&mut self, file: &Path) -> bool {
@@ -435,13 +418,6 @@ pub fn root_on_show(
     resolve_root(None, pane_cwd, work_dir, home, is_dir)
 }
 
-/// A bot's workdir (while a bot group is active) wins over whatever `filetree.root` /
-/// the pane cwd decided; without one the decided root stands. The workdir is not checked
-/// for existence here: a missing one is shown as such by the tree.
-pub fn with_bot_root(bot_workdir: Option<&Path>, decided: PathBuf) -> PathBuf {
-    bot_workdir.map(Path::to_path_buf).unwrap_or(decided)
-}
-
 /// `/Users/me/src` -> `~/src` for display.
 pub fn tilde(p: &Path, home: Option<&Path>) -> String {
     if let Some(h) = home {
@@ -489,14 +465,6 @@ mod tests {
 
     fn names(t: &Tree) -> Vec<String> {
         t.rows().iter().map(|r| format!("{}{}", "  ".repeat(r.depth), r.name)).collect()
-    }
-
-    #[test]
-    fn bot_root_wins_even_when_missing() {
-        let decided = PathBuf::from("/home/me");
-        assert_eq!(with_bot_root(None, decided.clone()), decided);
-        assert_eq!(with_bot_root(Some(Path::new("/bots/w")), decided.clone()), Path::new("/bots/w"));
-        assert_eq!(with_bot_root(Some(Path::new("/nonexistent/w")), decided), Path::new("/nonexistent/w"));
     }
 
     #[test]
@@ -665,19 +633,6 @@ mod tests {
         assert_eq!(t.selected_index(&rows), Some(2));
         assert!(!t.reveal(Path::new("/definitely/elsewhere/f")));
         assert!(!t.reveal(&d));
-        let _ = fs::remove_dir_all(&d);
-    }
-
-    #[test]
-    fn reveal_dir_expands_the_directory_itself() {
-        let d = tmp("revealdir");
-        touch(&d.join("bots/x/ROLE.md"));
-        let mut t = Tree::new(d.clone(), opts());
-        t.sync();
-        assert!(t.reveal_dir(&d.join("bots/x")));
-        assert_eq!(names(&t), ["bots", "  x", "    ROLE.md"]);
-        assert!(!t.reveal_dir(Path::new("/definitely/elsewhere")));
-        assert!(!t.reveal_dir(&d));
         let _ = fs::remove_dir_all(&d);
     }
 

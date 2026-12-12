@@ -104,9 +104,9 @@ pub struct ThemeConfig {
     pub ansi: [u32; 16],
     pub editor: EditorColors,
     pub filetree: FiletreeColors,
-    /// Sidebar name colour of a group / bot whose Claude Code waits for a permission (`theme.attention`).
+    /// Sidebar name colour of a group whose Claude Code waits for a permission (`theme.attention`).
     pub attention: u32,
-    /// Sidebar name colour of a group / bot whose Claude Code finished and waits for input (`theme.attention_done`).
+    /// Sidebar name colour of a group whose Claude Code finished and waits for input (`theme.attention_done`).
     pub attention_done: u32,
     /// Status bar colour of the Claude Code plan usage (`theme.usage`).
     pub usage: u32,
@@ -126,7 +126,7 @@ pub struct ThemeConfig {
     pub sidebar_selected: Option<u32>,
     /// Colour of a working agent: the pulsing dot, its status text and the live count badge (`theme.working`); `None` = the built-in green.
     pub working: Option<u32>,
-    /// Colour of the sidebar section headings (GROUPS / AGENTS / BOTS) (`theme.sidebar_header`); `None` = the dim sidebar text.
+    /// Colour of the sidebar section headings (GROUPS / AGENTS) (`theme.sidebar_header`); `None` = the dim sidebar text.
     pub sidebar_header: Option<u32>,
     /// Colour of the faint sidebar text: the second line of a row, the unselected count badge and idle status (`theme.sidebar_faint`); `None` = the dim sidebar text.
     pub sidebar_faint: Option<u32>,
@@ -267,13 +267,9 @@ pub struct UiConfig {
     pub tab_layout: TabLayout,
     /// Derived from `tab_layout` (`Titlebar`): group switcher as tabs in the title bar row instead of the sidebar list.
     pub group_tabs: bool,
-    /// List the bots (`~/.minimal-terminal/bots`) in the group sidebar.
-    pub show_bots: bool,
-    /// Mark the BOTS rows whose claude is working / waiting for a permission (needs the hooks `bot run` passes).
-    pub show_bot_activity: bool,
     /// List the Claude Code / Antigravity (`agy`) sessions running in any tab of any normal group (AGENTS section).
     pub show_agent_sessions: bool,
-    /// Mark a group / bot in the sidebar when its Claude Code finishes and waits for input (`theme.attention_done`).
+    /// Mark a group in the sidebar when its Claude Code finishes and waits for input (`theme.attention_done`).
     pub notify_on_done: bool,
     /// Show git branch, foreground command and attention / done badge on the group rows.
     pub show_tab_meta: bool,
@@ -435,7 +431,7 @@ const DEFAULT_CONFIG_YAML: &str = DARK_THEME_YAML;
 /// Empty starting point that the embedded YAML is applied onto.
 fn blank() -> Config {
     Config {
-        ui: UiConfig { sidebar_width: 0.0, show_group_icons: false, tab_layout: TabLayout::Sidebar, group_tabs: false, show_bots: false, show_bot_activity: false, show_agent_sessions: true, notify_on_done: false, show_tab_meta: false, corner_radius: UI_CORNER_RADIUS.2, pane_padding: UI_PANE_PADDING.2, sidebar_padding: UI_SIDEBAR_PADDING.2, tab_bar_height: UI_TAB_BAR_HEIGHT.2, show_claude_usage: false, show_clock: false, mascot: false, pane_border: PaneBorder::Normal, group_icons: Vec::new() },
+        ui: UiConfig { sidebar_width: 0.0, show_group_icons: false, tab_layout: TabLayout::Sidebar, group_tabs: false, show_agent_sessions: true, notify_on_done: false, show_tab_meta: false, corner_radius: UI_CORNER_RADIUS.2, pane_padding: UI_PANE_PADDING.2, sidebar_padding: UI_SIDEBAR_PADDING.2, tab_bar_height: UI_TAB_BAR_HEIGHT.2, show_claude_usage: false, show_clock: false, mascot: false, pane_border: PaneBorder::Normal, group_icons: Vec::new() },
         session: SessionConfig { restore: true, restore_window: true, resume_claude: true, save_interval_secs: 2 },
         ai: AiConfig { claude_skill_install: crate::skills::claude_skill::InstallMode::Ask },
         filetree: FiletreeConfig { root: None, show_hidden: false, respect_gitignore: true, max_entries: 5000 },
@@ -1082,18 +1078,12 @@ pub(crate) fn expand_tilde(v: &str) -> PathBuf {
 }
 
 fn read_ui(m: &Mapping, out: &mut UiConfig) {
-    check_keys(m, "ui.", &["sidebar_width", "show_group_icons", "tab_layout", "group_tabs", "show_bots", "show_bot_activity", "show_agent_sessions", "notify_on_done", "show_tab_meta", "corner_radius", "pane_padding", "sidebar_padding", "tab_bar_height", "show_claude_usage", "show_clock", "mascot", "pane_border", "group_icons"]);
+    check_keys(m, "ui.", &["sidebar_width", "show_group_icons", "tab_layout", "group_tabs", "show_agent_sessions", "notify_on_done", "show_tab_meta", "corner_radius", "pane_padding", "sidebar_padding", "tab_bar_height", "show_claude_usage", "show_clock", "mascot", "pane_border", "group_icons"]);
     if let Some(v) = field::<bool>(m, "ui", "show_group_icons") {
         out.show_group_icons = v;
     }
     // `tab_layout` / `group_tabs` are resolved per layer in `parse_layered` (`layer_tab_layout`), not here:
     // after the key-wise merge a theme's `group_tabs: false` would hide the user's `group_tabs: true`.
-    if let Some(v) = field::<bool>(m, "ui", "show_bots") {
-        out.show_bots = v;
-    }
-    if let Some(v) = field::<bool>(m, "ui", "show_bot_activity") {
-        out.show_bot_activity = v;
-    }
     if let Some(v) = field::<bool>(m, "ui", "show_agent_sessions") {
         out.show_agent_sessions = v;
     }
@@ -1971,7 +1961,7 @@ mod tests {
             let m = v.as_mapping().unwrap();
             for (sec, keys) in [
                 // `tab_layout` is deliberately not in the themes (see `layer_tab_layout`).
-                ("ui", &["sidebar_width", "show_group_icons", "group_tabs", "show_bots", "show_bot_activity", "notify_on_done", "show_tab_meta", "corner_radius", "pane_padding", "sidebar_padding", "tab_bar_height", "show_claude_usage", "show_clock", "pane_border", "group_icons"][..]),
+                ("ui", &["sidebar_width", "show_group_icons", "group_tabs", "notify_on_done", "show_tab_meta", "corner_radius", "pane_padding", "sidebar_padding", "tab_bar_height", "show_claude_usage", "show_clock", "pane_border", "group_icons"][..]),
                 (
                     "editor",
                     &["tab_width", "insert_spaces", "line_numbers", "wrap", "open_split", "set_editor_env", "syntax_highlight", "syntax_max_bytes", "large_file_warn_bytes"],
@@ -2489,7 +2479,7 @@ mod tests {
     fn modern_roomy_theme_defaults_and_overrides() {
         let c = parse("theme: modern-roomy\n", "t");
         assert_eq!((c.ui.tab_layout, c.ui.show_tab_meta, c.editor.wrap), (TabLayout::Sidebar, true, true));
-        assert_eq!((c.window.titlebar_style, c.ui.show_bot_activity), (TitlebarStyle::Hidden, true));
+        assert_eq!(c.window.titlebar_style, TitlebarStyle::Hidden);
         assert_eq!(parse("theme: modern-roomy\nwindow:\n  titlebar_style: transparent\n", "t").window.titlebar_style, TitlebarStyle::Transparent);
         // The owner's config.yaml (group_tabs: true, mascot: true) is not overridden by the theme's tab_layout.
         let c = parse("theme: modern-roomy\nui:\n  group_tabs: true\n  mascot: true\n", "t");

@@ -160,32 +160,18 @@ pub struct UiSection {
     /// `tab_layout` wins when both are written in the same file.
     #[schemars(extend("x-apply" = "immediate"))]
     pub group_tabs: Option<bool>,
-    /// List the bots (experimental; `~/.minimal-terminal/bots/<name>/bot.yaml`, see docs/bot-spec.md) in a
-    /// collapsible BOTS section under the group list; clicking one runs `bot run <name>`. The section is
-    /// hidden while there are no bots. The list is re-read at launch, on config reload and when the section
-    /// is opened.
-    #[schemars(extend("x-apply" = "immediate"))]
-    pub show_bots: Option<bool>,
-    /// Show which bots are busy in the BOTS section: a pulsing green dot while a bot's claude is working, a
-    /// steady amber dot (and the bot's name in `theme.attention`) while it waits for a permission prompt, nothing while idle. A bot with several open
-    /// sessions shows the busiest one, and each session row shows its own. Needs the activity hooks that `bot run`
-    /// passes to claude, so sessions that were already open before this version show nothing until reopened.
-    /// The pulse is static when the OS "Reduce motion" setting is on.
-    #[schemars(extend("x-apply" = "immediate"))]
-    pub show_bot_activity: Option<bool>,
     /// List, in an AGENTS section of the group sidebar, every Claude Code / Antigravity (`agy`) session running in
-    /// any tab of any normal group (bot groups are not listed; they have their own BOTS section). A row shows the
+    /// any tab of any group. A row shows the
     /// agent icon and `group · tab`, with a state dot (working / permission prompt / finished; Claude Code only, read from its screen), and with `ui.show_tab_meta` a second line with the agent tag and the state in words; clicking it switches to that group and tab and focuses the pane. The GROUPS and AGENTS headings fold on click and show a count; with this on, a group's second line reads `⎇ branch · N agents` (or `shell`). Which processes
     /// count as these agents follows the `claude` / `antigravity` rules of `ui.group_icons`. Needs the group list
     /// to be visible (the foreground processes are polled about once a second only then). Hidden while there are none.
     #[schemars(extend("x-apply" = "immediate", "default" = true))]
     pub show_agent_sessions: Option<bool>,
-    /// Mark a group (or BOTS row and its session row) in the sidebar when its Claude Code finishes and waits for
+    /// Mark a group in the sidebar when its Claude Code finishes and waits for
     /// input: the name takes `theme.attention_done` (blue by default, distinct from the amber permission colour),
-    /// and a bot row also gets a steady dot of that colour. The mark clears when you look at that pane (its group
+    /// The mark clears when you look at that pane (its group
     /// becomes the active one) or type into it, and is never shown for the group you are already looking at; a
-    /// permission prompt wins over it. Bots report the finish through the `Stop` hook that `bot run` passes (sessions
-    /// opened before this version show nothing until reopened and need `ui.show_bot_activity`); normal groups are
+    /// permission prompt wins over it. The finish is
     /// detected from the screen (a pane that showed Claude Code's `esc to interrupt` line stops showing it), so a
     /// pane that was already idle when the app started is not marked. false: no finish marks.
     #[schemars(extend("x-apply" = "immediate"))]
@@ -558,9 +544,9 @@ pub struct ThemeColors {
     pub editor: Option<EditorColorsSection>,
     /// Sidebar file tree colours (unset => derived from foreground/background).
     pub filetree: Option<FiletreeColorsSection>,
-    /// Sidebar name colour of a group (or BOTS row) whose Claude Code is waiting for a permission prompt (unset => amber derived from the background).
+    /// Sidebar name colour of a group whose Claude Code is waiting for a permission prompt (unset => amber derived from the background).
     pub attention: Option<Color>,
-    /// Sidebar name colour of a group (or BOTS row) whose Claude Code finished and waits for input (`ui.notify_on_done`; unset => blue derived from the background).
+    /// Sidebar name colour of a group whose Claude Code finished and waits for input (`ui.notify_on_done`; unset => blue derived from the background).
     pub attention_done: Option<Color>,
     /// Status bar colour of the Claude Code plan usage (`ui.show_claude_usage`; unset => blue/teal derived from the background).
     pub usage: Option<Color>,
@@ -578,7 +564,7 @@ pub struct ThemeColors {
     pub sidebar_selected: Option<Color>,
     /// Colour of a working agent in the sidebar: the pulsing dot, the status text and the AGENTS count badge. Unset => the built-in green `#3fb950`.
     pub working: Option<Color>,
-    /// Text colour of the sidebar section headings (GROUPS / AGENTS / BOTS). Unset => `sidebar_text_dim`.
+    /// Text colour of the sidebar section headings (GROUPS / AGENTS). Unset => `sidebar_text_dim`.
     pub sidebar_header: Option<Color>,
     /// Colour of the faint sidebar text: the second line of a row (branch / agent count, agent tag line), the unselected count badge and the idle status. Unset => `sidebar_text_dim`.
     pub sidebar_faint: Option<Color>,
@@ -1249,8 +1235,6 @@ ui:
   sidebar_width: 250
   show_group_icons: false
   group_tabs: true
-  show_bots: false
-  show_bot_activity: false
   notify_on_done: false
   show_claude_usage: false
   show_clock: false
@@ -1340,8 +1324,6 @@ startup:
             ("ui: { group_tabs: 1 }", "ui.group_tabs"),
             ("ui: { tab_layout: tall }", "ui.tab_layout"),
             ("window: { titlebar_style: native }", "window.titlebar_style"),
-            ("ui: { show_bots: 1 }", "ui.show_bots"),
-            ("ui: { show_bot_activity: 1 }", "ui.show_bot_activity"),
             ("ui: { show_agent_sessions: 1 }", "ui.show_agent_sessions"),
             ("ui: { show_claude_usage: 1 }", "ui.show_claude_usage"),
             ("ui: { show_clock: 1 }", "ui.show_clock"),

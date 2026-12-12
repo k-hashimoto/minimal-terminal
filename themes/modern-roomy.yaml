@@ -16,16 +16,11 @@ ui:
   # Show the AI agent CLI running in a group (Claude Code, Antigravity, ...) as an icon in front of its
   # name in the group list. Applied immediately on reload.
   show_group_icons: true
-  # EXPERIMENTAL: move group switching from the sidebar to tabs in the title bar row (the sidebar then shows files + bots only).
+  # EXPERIMENTAL: move group switching from the sidebar to tabs in the title bar row (the sidebar then shows files only).
   group_tabs: false
   # Where the groups are switched: sidebar | titlebar. This theme states it (sidebar); a config.yaml that writes
   # `tab_layout` or the deprecated `group_tabs` wins over it (layer by layer).
   tab_layout: sidebar
-  # List the bots (experimental, ~/.minimal-terminal/bots; see docs/bot-spec.md) under the groups in the
-  # sidebar; click one to run it. Hidden while there are no bots. Applied immediately on reload.
-  show_bots: false
-  # Mark bots that are working (pulsing dot) or waiting for a permission (steady dot) in the BOTS list.
-  show_bot_activity: true
   notify_on_done: true
   show_tab_meta: true
   # Look and density (px). corner_radius: rounding of rows, buttons, menus and tabs (0 = square; 0-16).
@@ -233,8 +228,8 @@ theme:
     muted: "#858585"           # icons, root path, "...and N more"
     git_modified: "#e2c08d"     # file with uncommitted changes (M)
     git_added: "#73c991"        # new / untracked file (U, A)
-  attention: "#e3b341"       # sidebar name of a group / bot whose Claude Code waits for a permission
-  attention_done: "#58a6ff"      # sidebar name of a group / bot whose Claude Code finished and waits for input (ui.notify_on_done)
+  attention: "#e3b341"       # sidebar name of a group whose Claude Code waits for a permission
+  attention_done: "#58a6ff"      # sidebar name of a group whose Claude Code finished and waits for input (ui.notify_on_done)
   usage: "#56b6c2"           # status bar: Claude Code 5h / weekly plan usage
   minimized:              # bar a minimized pane folds into (unset => derived from foreground/background)
     background: "#343434"

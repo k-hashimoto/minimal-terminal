@@ -15,13 +15,8 @@ ui:
   # Show the AI agent CLI running in a group (Claude Code, Antigravity, ...) as an icon in front of its
   # name in the group list. Applied immediately on reload.
   show_group_icons: true
-  # EXPERIMENTAL: move group switching from the sidebar to tabs in the title bar row (the sidebar then shows files + bots only).
+  # EXPERIMENTAL: move group switching from the sidebar to tabs in the title bar row (the sidebar then shows files only).
   group_tabs: false
-  # List the bots (experimental, ~/.minimal-terminal/bots; see docs/bot-spec.md) under the groups in the
-  # sidebar; click one to run it. Hidden while there are no bots. Applied immediately on reload.
-  show_bots: false
-  # Mark bots that are working (pulsing dot) or waiting for a permission (steady dot) in the BOTS list.
-  show_bot_activity: true
   notify_on_done: true
   show_tab_meta: true
   show_agent_sessions: true
