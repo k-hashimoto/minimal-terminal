@@ -128,6 +128,99 @@ fn shorten_root(label: &str, max: usize) -> String {
     format!("…{}", label.chars().skip(n - (max - 1)).collect::<String>())
 }
 
+/// One Claude Code / agy session row of the sidebar's AGENTS section.
+struct AgentSession {
+    id: EntityId,
+    /// `Group::uid` of the group the pane lives in.
+    uid: u64,
+    group: String,
+    tab: String,
+    rule: &'static crate::agent_icons::IconRule,
+    activity: Option<crate::bot::Activity>,
+}
+
+/// The state shown for a pane: a permission prompt wins over an unseen finish, which wins over working.
+fn agent_activity(waiting: bool, done: bool, working: bool) -> Option<crate::bot::Activity> {
+    use crate::bot::Activity;
+    if waiting {
+        Some(Activity::Waiting)
+    } else if done {
+        Some(Activity::Done)
+    } else if working {
+        Some(Activity::Working)
+    } else {
+        None
+    }
+}
+
+/// Words of the second line of an AGENTS row.
+fn activity_text(a: Option<crate::bot::Activity>) -> &'static str {
+    use crate::bot::Activity;
+    match a {
+        Some(Activity::Working) => "working",
+        Some(Activity::Waiting) => "permission required",
+        Some(Activity::Done) => "done · awaiting input",
+        None => "idle",
+    }
+}
+
+/// A foldable sidebar section heading: chevron, title, count badge (`live` = green) and an optional right-hand action.
+fn section_head(
+    id: &'static str,
+    title: &'static str,
+    count: usize,
+    live: bool,
+    open: bool,
+    (fg_dim, hover): (Hsla, Hsla),
+    action: Option<AnyElement>,
+    on_toggle: impl Fn(&mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let mut badge_bg = if live { hsla(ui_tokens::STATE_OK) } else { fg_dim };
+    badge_bg.a = 0.14;
+    let badge_fg = if live { hsla(ui_tokens::STATE_OK) } else { fg_dim };
+    div()
+        .id(id)
+        .flex_none()
+        .h(px(ui_tokens::ROW_H))
+        .px(px(ui_tokens::ROW_PAD_X))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.))
+        .text_size(px(ui_tokens::TEXT_SM))
+        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+        .text_color(fg_dim)
+        .rounded(px(ui_tokens::radius_md()))
+        .hover(|h| h.bg(hover))
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| on_toggle(window, cx))
+        .child(div().flex_none().w(px(10.)).child(if open { "▾" } else { "▸" }))
+        .child(div().child(title))
+        .child(
+            div()
+                .flex_none()
+                .px(px(5.))
+                .rounded(px(ui_tokens::radius_sm()))
+                .bg(badge_bg)
+                .text_color(badge_fg)
+                .text_size(px(10.))
+                .font_weight(gpui_kit::FontWeight::NORMAL)
+                .child(count.to_string()),
+        )
+        .child(div().flex_1())
+        .children(action)
+        .into_any_element()
+}
+
+/// Hairline between sidebar sections, fading out to the right.
+fn section_divider(accent: Hsla) -> gpui_kit::Div {
+    let mut from = accent;
+    from.a = 0.35;
+    let mut to = accent;
+    to.a = 0.0;
+    div().flex_none().h(px(1.)).mx(px(6.)).my(px(4.)).bg(gpui_kit::linear_gradient(90., gpui_kit::linear_color_stop(from, 0.), gpui_kit::linear_color_stop(to, 1.)))
+}
+
 /// Side of the square agent icon in a group row: the 12px label's line (4/3 * 12).
 const GROUP_ICON_PX: f32 = 16.0;
 
@@ -1053,6 +1146,11 @@ pub struct Workspace {
     attention_panes: std::collections::HashSet<EntityId>,
     /// Terminal panes of normal groups whose claude finished a turn and was not looked at since (`ui.notify_on_done`).
     done_panes: std::collections::HashSet<EntityId>,
+    /// Terminal panes where Claude Code is generating now (screen-detected; drives the sidebar's AGENTS state).
+    working_panes: std::collections::HashSet<EntityId>,
+    /// The sidebar's GROUPS / AGENTS sections are unfolded (memory only).
+    groups_open: bool,
+    agents_open: bool,
     /// `ui.show_tab_meta`: branch / foreground command per group (key: `Group::uid`), refreshed by `watch_agents`.
     tab_meta: std::collections::HashMap<u64, crate::tab_meta::TabMeta>,
     /// Working -> stopped transitions of those panes, from the screen.
@@ -1158,6 +1256,9 @@ impl Workspace {
             bot_activity: Default::default(),
             attention_panes: Default::default(),
             done_panes: Default::default(),
+            working_panes: Default::default(),
+            groups_open: true,
+            agents_open: true,
             tab_meta: Default::default(),
             done_detector: Default::default(),
             bot_waiting_panes: Default::default(),
@@ -1562,7 +1663,7 @@ impl Workspace {
 
     /// Claude Code / Antigravity sessions in every tab of every normal group: `(pane id, label, agent rule)`.
     /// A pane counts when a foreground process matches the `claude` / `antigravity` rules of `ui.group_icons`.
-    fn agent_sessions(&self, cx: &App) -> Vec<(EntityId, String, &'static crate::agent_icons::IconRule)> {
+    fn agent_sessions(&self, cx: &App) -> Vec<AgentSession> {
         let rules: Vec<&'static crate::agent_icons::IconRule> =
             config::get().ui.group_icons.iter().filter(|r| matches!(r.name.as_str(), "claude" | "antigravity")).collect();
         let mut out = Vec::new();
@@ -1576,7 +1677,12 @@ impl Workspace {
                     let procs = pr.procs();
                     let Some(rule) = rules.iter().copied().find(|r| r.matches_any(&procs)) else { continue };
                     let tab = t.title.clone().filter(|x| !x.is_empty()).unwrap_or_else(|| l.bar_title(cx));
-                    out.push((l.id(), format!("{} · {tab}", g.name), rule));
+                    let id = l.id();
+                    // Only Claude Code's screen is read, so other agents (agy) have no state.
+                    let activity = (rule.name == "claude")
+                        .then(|| agent_activity(self.attention_panes.contains(&id), self.done_panes.contains(&id), self.working_panes.contains(&id)))
+                        .flatten();
+                    out.push(AgentSession { id, uid: g.uid, group: g.name.clone(), tab, rule, activity });
                 }
             }
         }
@@ -4265,6 +4371,7 @@ impl Workspace {
         let visible = self.visible_pane_ids();
         let notify = config::get().ui.notify_on_done;
         let mut done = self.done_panes.clone();
+        let mut working = std::collections::HashSet::new();
         if let Some(rule) = crate::agent_icons::builtin_rule("claude") {
             for g in self.groups.iter().filter(|g| g.bot.is_none()) {
                 for t in &g.tabs {
@@ -4278,6 +4385,9 @@ impl Workspace {
                         let asks = runs_claude && crate::agent_icons::claude_asks_permission(&tail);
                         if runs_claude {
                             claude_ids.insert(l.id());
+                            if !asks && crate::agent_icons::claude_is_working(&tail) {
+                                working.insert(l.id());
+                            }
                             // working -> stopped, in a pane nobody is looking at: finished, tell the user.
                             let finished = self.done_detector.step(l.id(), crate::agent_icons::claude_is_working(&tail), asks);
                             if finished && notify && !visible.contains(&l.id()) {
@@ -4301,7 +4411,9 @@ impl Workspace {
         done.retain(|id| notify && claude_ids.contains(id) && !visible.contains(id));
         let done_changed = done != self.done_panes;
         self.done_panes = done;
-        if now == self.attention_panes && !done_changed {
+        let working_changed = working != self.working_panes;
+        self.working_panes = working;
+        if now == self.attention_panes && !done_changed && !working_changed {
             return false;
         }
         self.attention_panes = now;
@@ -6139,6 +6251,8 @@ impl Workspace {
             h
         };
         let side_bg = with_alpha(mix(th.background, towards, ui_tokens::SURFACE_1));
+        // Fades a little darker toward the bottom (the mock's #0f1022 -> #0b0c1c).
+        let side_bg_bottom = with_alpha(mix(th.background, towards, ui_tokens::SURFACE_1 * 0.45));
         let edge = hsla(mix(th.background, towards, ui_tokens::BORDER_SUBTLE));
         let sel_bg = hsla(mix(th.background, towards, ui_tokens::SURFACE_3));
         let hover = hsla(mix(th.background, towards, ui_tokens::SURFACE_2));
@@ -6193,6 +6307,23 @@ impl Workspace {
         let meta_on = config::get().ui.show_tab_meta;
         let new_g = this.clone();
         let grab = this.clone();
+        let reduce = cx.reduce_motion();
+        let agents_on = (groups_mode || tabs_on) && config::get().ui.show_agent_sessions;
+        let sessions: Vec<AgentSession> = if agents_on { self.agent_sessions(cx) } else { Vec::new() };
+        let mut agent_counts: std::collections::HashMap<u64, usize> = std::collections::HashMap::new();
+        for a in &sessions {
+            *agent_counts.entry(a.uid).or_default() += 1;
+        }
+        let attn_soft = {
+            let mut c = attn;
+            c.a = 0.11;
+            c
+        };
+        let badge_dim = {
+            let mut c = fg_dim;
+            c.a = 0.12;
+            c
+        };
         let items = self.groups.iter().enumerate().filter(|(_, g)| g.bot.is_none()).map(|(i, g)| {
             let selected = i == self.cur;
             let sel = this.clone();
@@ -6203,9 +6334,19 @@ impl Workspace {
             let editing = self.renaming.as_ref().filter(|(r, _)| *r == i).map(|(_, t)| t.clone());
             let count: usize = g.tabs.len();
             let (badge, meta_line) = self.group_meta(g);
+            // `⎇ branch · N agents` (or `shell`) when AGENTS is on; else the branch / command summary.
+            let meta_line = if agents_on {
+                let n = agent_counts.get(&uid).copied().unwrap_or(0);
+                let branch = self.tab_meta.get(&uid).and_then(|m| m.branch.clone()).map(|b| format!("⎇ {b} · "));
+                Some(format!("{}{}", branch.unwrap_or_default(), if n == 0 { "shell".to_string() } else { format!("{n} agent{}", if n > 1 { "s" } else { "" }) }))
+            } else {
+                meta_line
+            };
+            let waiting = !selected && self.group_needs_attention(g);
             div()
                 .id(ElementId::Integer(2000 + i as u64))
                 .group("grp")
+                .relative()
                 .w_full()
                 .h(px(if meta_on { 38. } else { 28. }))
                 .flex_none()
@@ -6217,7 +6358,8 @@ impl Workspace {
                 .gap(px(6.))
                 .text_size(px(12.))
                 .text_color(if selected { fg } else { fg_dim })
-                .when(selected, |d| d.bg(sel_bg))
+                .when(selected, |d| d.bg(sel_bg).when(ui_tokens::ACCENT_BAR > 0.0, |d| d.child(accent_bar_v())))
+                .when(waiting, |d| d.bg(attn_soft))
                 .when(!selected, |d| d.hover(|h| h.bg(hover)))
                 // A pane dropped on a group moves into it (its active tab).
                 .drag_over::<PaneDrag>(move |s, _, _, _| s.bg(sel_bg))
@@ -6263,7 +6405,7 @@ impl Workspace {
                     None => div().flex_1().min_w(px(0.)).truncate().when_some(name_color[i], |d, c| d.text_color(c)).child(g.name.clone()),
                 })
                 .when(meta_on, |d| d.child(activity_dot(badge, ElementId::from(("grp-badge", i as u64)), cx.reduce_motion(), th.attention_done)))
-                .child(div().flex_none().text_size(px(11.)).text_color(fg_dim).child(count.to_string()))
+                .child(div().flex_none().px(px(4.)).rounded(px(ui_tokens::radius_sm())).bg(if selected { hover } else { badge_dim }).text_size(px(10.)).text_color(if selected { fg } else { fg_dim }).child(count.to_string()))
                 .when(can_delete, |d| {
                     d.child(
                         div()
@@ -6666,50 +6808,94 @@ impl Workspace {
             div().flex().flex_col().gap(px(2.)).child(head).children(rows)
         });
         // AGENTS: Claude Code / agy sessions across all tabs of all normal groups (nothing when none).
-        let agents_el = ((groups_mode || tabs_on) && config::get().ui.show_agent_sessions).then(|| self.agent_sessions(cx)).filter(|v| !v.is_empty()).map(|sessions| {
-            let rows = sessions.into_iter().enumerate().map(|(i, (id, label, rule))| {
+        let focused_pane = self.groups.get(self.cur).and_then(|g| g.tabs.get(g.active_tab)).map(|t| t.active.id());
+        let agents_el = Some(sessions).filter(|v| !v.is_empty()).map(|sessions| {
+            let open = self.agents_open;
+            let count = sessions.len();
+            let two_line = meta_on;
+            let rows = sessions.into_iter().enumerate().filter(|_| open).map(|(i, s)| {
                 let t = this.clone();
+                let id = s.id;
+                let focused = focused_pane == Some(id);
+                let label = format!("{} · {}", s.group, s.tab);
+                let name_color = match s.activity {
+                    Some(crate::bot::Activity::Waiting) => attn,
+                    Some(crate::bot::Activity::Done) => done_c,
+                    _ => if focused { fg } else { fg_dim },
+                };
+                let status_color = match s.activity {
+                    Some(crate::bot::Activity::Working) => hsla(ui_tokens::STATE_OK),
+                    Some(crate::bot::Activity::Waiting) => attn,
+                    Some(crate::bot::Activity::Done) => done_c,
+                    None => fg_dim,
+                };
+                let tag = if s.rule.name == "antigravity" { "agy".to_string() } else { s.rule.name.clone() };
+                let brand = agent_brand_color(&s.rule.name).map(hsla).unwrap_or(fg_dim);
+                let waiting = s.activity == Some(crate::bot::Activity::Waiting);
                 div()
                     .id(ElementId::Name(format!("agent-session-{i}").into()))
+                    .relative()
                     .flex_none()
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap(px(6.))
-                    .h(px(ui_tokens::ROW_H))
+                    .h(px(if two_line { 36. } else { ui_tokens::ROW_H }))
                     .px(px(ui_tokens::ROW_PAD_X))
                     .rounded(px(ui_tokens::radius_md()))
                     .text_size(px(ui_tokens::TEXT_MD))
-                    .text_color(fg_dim)
-                    .hover(|h| h.bg(hover).text_color(fg))
+                    .text_color(name_color)
+                    .when(focused, |d| d.bg(sel_bg).when(ui_tokens::ACCENT_BAR > 0.0, |d| d.child(accent_bar_v())))
+                    .when(waiting, |d| d.bg(attn_soft))
+                    .when(!focused && !waiting, |d| d.hover(|h| h.bg(hover)))
                     .cursor_pointer()
                     .tooltip({
-                        let full = label.clone();
+                        let full = format!("{label} — {}", activity_text(s.activity));
                         move |_, cx| cx.new(|_| crate::editor::PathTip(full.clone().into())).into()
                     })
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                         t.update(cx, |t, cx| t.activate_pane(id, window, cx));
                     })
-                    .child(group_icon_slot(Some(rule), agent_brand_color(&rule.name).map(hsla).unwrap_or(fg_dim)))
-                    .child(div().flex_1().min_w(px(0.)).truncate().child(label))
+                    .child(group_icon_slot(Some(s.rule), brand))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .flex()
+                            .flex_col()
+                            .child(div().truncate().child(label))
+                            .when(two_line, |d| {
+                                d.child(
+                                    div()
+                                        .h(px(13.))
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .text_size(px(10.))
+                                        .child(div().flex_none().px(px(4.)).rounded(px(ui_tokens::radius_sm())).bg(badge_dim).text_color(brand).child(tag))
+                                        .child(div().min_w(px(0.)).truncate().text_color(status_color).child(activity_text(s.activity))),
+                                )
+                            }),
+                    )
+                    .child(activity_dot(s.activity, ElementId::from(("agent-dot", i as u64)), reduce, th.attention_done))
+            });
+            let head = section_head("agents-head", "AGENTS", count, true, open, (fg_dim, hover), None, {
+                let t = this.clone();
+                move |_, cx| {
+                    t.update(cx, |t, cx| {
+                        t.agents_open = !t.agents_open;
+                        cx.notify();
+                    });
+                }
             });
             div()
                 .flex_none()
                 .flex()
                 .flex_col()
                 .gap(px(2.))
-                .child(
-                    div()
-                        .h(px(ui_tokens::ROW_H))
-                        .mt(px(6.))
-                        .px(px(ui_tokens::ROW_PAD_X))
-                        .flex()
-                        .items_center()
-                        .text_size(px(ui_tokens::TEXT_SM))
-                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .text_color(fg_dim)
-                        .child("AGENTS"),
-                )
+                .child(section_divider(hsla(accent_color())))
+                .child(head)
                 .children(rows)
         });
         // Panes waiting for a permission, oldest first (nothing when none: no room is taken).
@@ -6773,6 +6959,7 @@ impl Workspace {
                 .child(div().flex_none().w(px(14.)).flex().justify_center().text_size(px(12.)).child("◎"))
                 .child("Issues")
         };
+        let groups_open = self.groups_open;
         let sidebar = div()
             .id("sidebar")
             .flex_none()
@@ -6783,45 +6970,51 @@ impl Workspace {
             .flex_col()
             .gap(px(2.))
             .p(px(config::get().ui.sidebar_padding))
-            .bg(side_bg)
+            .bg(gpui_kit::linear_gradient(180., gpui_kit::linear_color_stop(side_bg, 0.), gpui_kit::linear_color_stop(side_bg_bottom, 1.)))
             .border_r_1()
             .border_color(edge)
             .child(issues_entry)
             .when(!tabs_on, |d| d.child(seg))
             .when(groups_mode, |d| {
                 d
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .h(px(ui_tokens::ROW_H))
-                        .px(px(ui_tokens::ROW_PAD_X))
-                        .text_size(px(ui_tokens::TEXT_SM))
-                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .text_color(fg_dim)
-                        .child("GROUPS")
-                        .child(
-                            div()
-                                .id("new-group")
-                                .size(px(20.))
-                                .rounded(px(ui_tokens::radius_md()))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(px(15.))
-                                .text_color(fg_dim)
-                                .hover(|h| h.bg(hover).text_color(fg))
-                                .tooltip(|_, cx| cx.new(|_| crate::editor::PathTip("新しいグループ".into())).into())
-                                .cursor_pointer()
-                                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                                    new_g.update(cx, |this, cx| this.new_group(window, cx));
-                                })
-                                .child("+"),
-                        ),
-                )
-                    .children(items)
+                .child(section_head(
+                    "groups-head",
+                    "GROUPS",
+                    normal_count,
+                    false,
+                    self.groups_open,
+                    (fg_dim, hover),
+                    Some(
+                        div()
+                            .id("new-group")
+                            .size(px(20.))
+                            .rounded(px(ui_tokens::radius_md()))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(15.))
+                            .text_color(fg_dim)
+                            .hover(|h| h.bg(hover).text_color(fg))
+                            .tooltip(|_, cx| cx.new(|_| crate::editor::PathTip("新しいグループ".into())).into())
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                cx.stop_propagation();
+                                new_g.update(cx, |this, cx| this.new_group(window, cx));
+                            })
+                            .child("+")
+                            .into_any_element(),
+                    ),
+                    {
+                        let t = this.clone();
+                        move |_, cx| {
+                            t.update(cx, |t, cx| {
+                                t.groups_open = !t.groups_open;
+                                cx.notify();
+                            });
+                        }
+                    },
+                ))
+                    .children(items.filter(|_| groups_open))
             })
             .children(bots_el)
             .children(agents_el)
@@ -8970,6 +9163,24 @@ mod side_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn agent_activity_priority_is_waiting_then_done_then_working() {
+        use crate::bot::Activity::*;
+        assert_eq!(super::agent_activity(true, true, true), Some(Waiting));
+        assert_eq!(super::agent_activity(false, true, true), Some(Done));
+        assert_eq!(super::agent_activity(false, false, true), Some(Working));
+        assert_eq!(super::agent_activity(false, false, false), None);
+    }
+
+    #[test]
+    fn activity_text_names_every_state() {
+        use crate::bot::Activity::*;
+        assert_eq!(super::activity_text(None), "idle");
+        assert_eq!(super::activity_text(Some(Working)), "working");
+        assert!(super::activity_text(Some(Waiting)).contains("permission"));
+        assert!(super::activity_text(Some(Done)).starts_with("done"));
+    }
+
     #[test]
     fn root_label_keeps_the_folder_name() {
         assert_eq!(super::shorten_root("~/a", 10), "~/a");
