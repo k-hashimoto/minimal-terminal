@@ -148,12 +148,12 @@ struct AgentSession {
     group: String,
     tab: String,
     rule: &'static crate::ui::agent_icons::IconRule,
-    activity: Option<crate::bot::bot::Activity>,
+    activity: Option<crate::ui::activity::Activity>,
 }
 
 /// The state shown for a pane: a permission prompt wins over an unseen finish, which wins over working.
-fn agent_activity(waiting: bool, done: bool, working: bool) -> Option<crate::bot::bot::Activity> {
-    use crate::bot::bot::Activity;
+fn agent_activity(waiting: bool, done: bool, working: bool) -> Option<crate::ui::activity::Activity> {
+    use crate::ui::activity::Activity;
     if waiting {
         Some(Activity::Waiting)
     } else if done {
@@ -166,8 +166,8 @@ fn agent_activity(waiting: bool, done: bool, working: bool) -> Option<crate::bot
 }
 
 /// Words of the second line of an AGENTS row.
-fn activity_text(a: Option<crate::bot::bot::Activity>) -> &'static str {
-    use crate::bot::bot::Activity;
+fn activity_text(a: Option<crate::ui::activity::Activity>) -> &'static str {
+    use crate::ui::activity::Activity;
     match a {
         Some(Activity::Working) => "working",
         Some(Activity::Waiting) => "permission required",
@@ -269,8 +269,8 @@ fn group_icon_slot(rule: Option<&crate::ui::agent_icons::IconRule>, color: Hsla)
 /// Activity marker at the right of a bot / session row. The slot is always the same size so the row does not
 /// shift: working = pulsing green dot (steady under Reduce Motion), waiting for a permission = steady amber,
 /// finished and waiting for input = steady `theme.attention_done` dot, idle = empty.
-fn activity_dot(a: Option<crate::bot::bot::Activity>, id: impl Into<ElementId>, reduce_motion: bool, done_rgb: u32) -> AnyElement {
-    use crate::bot::bot::Activity;
+fn activity_dot(a: Option<crate::ui::activity::Activity>, id: impl Into<ElementId>, reduce_motion: bool, done_rgb: u32) -> AnyElement {
+    use crate::ui::activity::Activity;
     let slot = div().flex_none().size(px(8.)).flex().items_center().justify_center();
     let dot = |rgb: u32| div().size(px(6.)).rounded(px(3.)).bg(gpui_kit::rgb(rgb)).shadow(glow(gpui_kit::rgb(rgb).into(), 0.7, 6.));
     let (warn, ok) = (config::get().theme.attention, working_color());
@@ -1204,7 +1204,7 @@ pub struct Workspace {
     /// Team whose delete confirmation is showing in its BOTS header.
     team_delete_ask: Option<String>,
     /// Activity of the open sessions of each bot, from the hook state files (bot::read_state); refreshed by the poller.
-    bot_activity: std::collections::HashMap<(String, String), crate::bot::bot::Activity>,
+    bot_activity: std::collections::HashMap<(String, String), crate::ui::activity::Activity>,
     /// Terminal panes (of normal groups) whose screen shows a Claude Code permission prompt; refreshed by the poller.
     attention_panes: std::collections::HashSet<EntityId>,
     /// Terminal panes of normal groups whose claude finished a turn and was not looked at since (`ui.notify_on_done`).
@@ -1223,7 +1223,7 @@ pub struct Workspace {
     /// Every pane waiting for a permission (normal + bot), oldest first: the sidebar's bottom list (issue #51).
     waiting_order: Vec<EntityId>,
     /// Last read `claude-usage.json` (raw, expiry applied when shown) and the mtime it came from.
-    usage: Option<(crate::bot::usage::Usage, Option<std::time::SystemTime>)>,
+    usage: Option<(crate::ui::usage::Usage, Option<std::time::SystemTime>)>,
     /// What the status bar shows (`usage.visible(now)`): (label, percent) items and whether any is high.
     usage_shown: (Vec<(&'static str, u32)>, bool),
     /// Status bar clock text (`HH:MM`, empty when off); recomputed on the poll tick.
@@ -4438,10 +4438,10 @@ impl Workspace {
     /// the clock). True when the shown value changed.
     fn refresh_usage(&mut self) -> bool {
         let shown = if config::get().ui.show_claude_usage {
-            if let Some(path) = crate::bot::usage::file() {
+            if let Some(path) = crate::ui::usage::file() {
                 let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
                 if self.usage.as_ref().map(|(_, t)| *t) != Some(mtime) {
-                    self.usage = crate::bot::usage::read(&path).map(|u| (u, mtime));
+                    self.usage = crate::ui::usage::read(&path).map(|u| (u, mtime));
                 }
             }
             self.usage.as_ref().map(|(u, _)| u.visible(crate::bot::bot::unix_secs()))
@@ -4553,14 +4553,14 @@ impl Workspace {
 
     /// `ui.show_tab_meta`: the badge dot of group `g` (permission prompt wins over an unseen finish) and its
     /// summary line (branch / foreground command). Both None-like when the setting is off.
-    fn group_meta(&self, g: &Group) -> (Option<crate::bot::bot::Activity>, Option<String>) {
+    fn group_meta(&self, g: &Group) -> (Option<crate::ui::activity::Activity>, Option<String>) {
         if !config::get().ui.show_tab_meta {
             return (None, None);
         }
         let badge = if self.group_needs_attention(g) {
-            Some(crate::bot::bot::Activity::Waiting)
+            Some(crate::ui::activity::Activity::Waiting)
         } else if self.group_is_done(g) {
-            Some(crate::bot::bot::Activity::Done)
+            Some(crate::ui::activity::Activity::Done)
         } else {
             None
         };
@@ -4591,7 +4591,7 @@ impl Workspace {
                     for (session, id) in self.bot_panes.open(name, |id| live.contains(&id)) {
                         let mut a = crate::bot::bot::read_state(&root.join(name), &session, now);
                         let raw = a;
-                        if a == Some(crate::bot::bot::Activity::Waiting) {
+                        if a == Some(crate::ui::activity::Activity::Waiting) {
                             // A No / Esc at the prompt leaves `waiting` behind: require the prompt on screen.
                             let tail: Vec<String> = panes
                                 .iter()
@@ -4607,7 +4607,7 @@ impl Workspace {
                                 eprintln!("[waiting] bot {name} session {session}: pane found = {}, prompt on screen = {on_screen}, last lines (newest first): {last:?}", !tail.is_empty());
                             }
                         }
-                        if a == Some(crate::bot::bot::Activity::Done) {
+                        if a == Some(crate::ui::activity::Activity::Done) {
                             if !config::get().ui.notify_on_done {
                                 a = None;
                             } else if visible.contains(&id) {
@@ -4620,7 +4620,7 @@ impl Workspace {
                             eprintln!("[waiting] bot {name} session {session}: hook state {raw:?}, after on-screen check {a:?}");
                         }
                         if let Some(a) = a {
-                            if a == crate::bot::bot::Activity::Waiting {
+                            if a == crate::ui::activity::Activity::Waiting {
                                 waiting_ids.insert(id);
                             }
                             now_map.insert((name.clone(), session), a);
@@ -6770,7 +6770,7 @@ impl Workspace {
                         Some(p) => bot_icon_slot(p, if live { fg } else { fg_dim }).opacity(if live { 1.0 } else { ui_tokens::DISABLED_OPACITY }),
                         None => div().flex_none().size(px(GROUP_ICON_PX)).flex().items_center().justify_center().text_size(px(9.)).child(if live { "●" } else { "○" }),
                     })
-                    .child(div().flex_1().min_w(px(0.)).truncate().when(show_activity && busy == Some(crate::bot::bot::Activity::Waiting), |d| d.text_color(attn)).when(show_activity && busy == Some(crate::bot::bot::Activity::Done), |d| d.text_color(done_c)).child(if asking {
+                    .child(div().flex_1().min_w(px(0.)).truncate().when(show_activity && busy == Some(crate::ui::activity::Activity::Waiting), |d| d.text_color(attn)).when(show_activity && busy == Some(crate::ui::activity::Activity::Done), |d| d.text_color(done_c)).child(if asking {
                         format!("削除? {name}{}", if live { " (実行中のペインは閉じない)" } else { "" })
                     } else {
                         name.clone()
@@ -6814,7 +6814,7 @@ impl Workspace {
                 if expanded {
                     // badge: glyph + colour (the glyph differs too, so it reads without colour in dark and light).
                     let (ok_c, hot_c) = (Hsla::from(gpui_kit::rgb(0x2da44e)), attn);
-                    let sess_row = |id: ElementId, badge: (&'static str, Hsla), focused: bool, act: Option<crate::bot::bot::Activity>, text: String, click: Box<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>| {
+                    let sess_row = |id: ElementId, badge: (&'static str, Hsla), focused: bool, act: Option<crate::ui::activity::Activity>, text: String, click: Box<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>| {
                         let t = this.clone();
                         div()
                             .id(id.clone())
@@ -6884,9 +6884,9 @@ impl Workspace {
                         let act = self.bot_activity.get(&(name.clone(), s.name.clone())).copied();
                         let focused = is_open && focused_name.as_deref() == Some(s.name.as_str());
                         let badge = match (is_open, act) {
-                            (true, Some(crate::bot::bot::Activity::Working)) => ("▶", ok_c),
-                            (true, Some(crate::bot::bot::Activity::Waiting)) => ("!", hot_c),
-                            (true, Some(crate::bot::bot::Activity::Done)) => ("✓", done_c),
+                            (true, Some(crate::ui::activity::Activity::Working)) => ("▶", ok_c),
+                            (true, Some(crate::ui::activity::Activity::Waiting)) => ("!", hot_c),
+                            (true, Some(crate::ui::activity::Activity::Done)) => ("✓", done_c),
                             (true, None) => ("●", fg),
                             (false, _) => ("○", fg_dim),
                         };
@@ -6937,19 +6937,19 @@ impl Workspace {
                 let focused = focused_pane == Some(id);
                 let label = format!("{} · {}", s.group, s.tab);
                 let name_color = match s.activity {
-                    Some(crate::bot::bot::Activity::Waiting) => attn,
-                    Some(crate::bot::bot::Activity::Done) => done_c,
+                    Some(crate::ui::activity::Activity::Waiting) => attn,
+                    Some(crate::ui::activity::Activity::Done) => done_c,
                     _ => if focused { fg } else { fg_dim },
                 };
                 let status_color = match s.activity {
-                    Some(crate::bot::bot::Activity::Working) => hsla(working_color()),
-                    Some(crate::bot::bot::Activity::Waiting) => attn,
-                    Some(crate::bot::bot::Activity::Done) => done_c,
+                    Some(crate::ui::activity::Activity::Working) => hsla(working_color()),
+                    Some(crate::ui::activity::Activity::Waiting) => attn,
+                    Some(crate::ui::activity::Activity::Done) => done_c,
                     None => fg_faint,
                 };
                 let tag = if s.rule.name == "antigravity" { "agy".to_string() } else { s.rule.name.clone() };
                 let brand = agent_brand_color(&s.rule.name).map(hsla).unwrap_or(fg_dim);
-                let waiting = s.activity == Some(crate::bot::bot::Activity::Waiting);
+                let waiting = s.activity == Some(crate::ui::activity::Activity::Waiting);
                 div()
                     .id(ElementId::Name(format!("agent-session-{i}").into()))
                     .relative()
@@ -9342,7 +9342,7 @@ mod tests {
 
     #[test]
     fn agent_activity_priority_is_waiting_then_done_then_working() {
-        use crate::bot::bot::Activity::*;
+        use crate::ui::activity::Activity::*;
         assert_eq!(super::agent_activity(true, true, true), Some(Waiting));
         assert_eq!(super::agent_activity(false, true, true), Some(Done));
         assert_eq!(super::agent_activity(false, false, true), Some(Working));
@@ -9351,7 +9351,7 @@ mod tests {
 
     #[test]
     fn activity_text_names_every_state() {
-        use crate::bot::bot::Activity::*;
+        use crate::ui::activity::Activity::*;
         assert_eq!(super::activity_text(None), "idle");
         assert_eq!(super::activity_text(Some(Working)), "working");
         assert!(super::activity_text(Some(Waiting)).contains("permission"));

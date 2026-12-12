@@ -1083,16 +1083,7 @@ pub const ENV_BOT_SESSION: &str = "MINIMAL_TERMINAL_BOT_SESSION";
 /// identity, only a shorthand: what a bot may do is what the sandbox and its grants allow.
 pub const ENV_BOT: &str = "MINIMAL_TERMINAL_BOT";
 
-/// What a bot session is doing, as written by the activity hooks (`bot state`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Activity {
-    /// claude is generating / running tools.
-    Working,
-    /// claude is blocked on a permission prompt.
-    Waiting,
-    /// claude finished its turn and waits for the next input (Stop hook); cleared once the user looks at the pane.
-    Done,
-}
+pub use crate::ui::activity::Activity;
 
 /// A `working` state older than this is ignored (claude may have died or been interrupted without a Stop hook).
 /// PostToolUse refreshes it during a turn, so only a single tool call longer than this is misread as idle.

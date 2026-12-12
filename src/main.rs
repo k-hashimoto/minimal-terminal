@@ -51,7 +51,7 @@ fn main() {
     }
     // `minimal-terminal usage tee`: Claude Code statusLine command (src/bot/usage.rs); never opens a window.
     if args.first().map(String::as_str) == Some("usage") {
-        std::process::exit(bot::usage::run(&args[1..]));
+        std::process::exit(ui::usage::run(&args[1..]));
     }
     settings::config::init();
     let cfg = settings::config::get();

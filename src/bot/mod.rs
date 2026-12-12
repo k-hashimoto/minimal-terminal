@@ -12,4 +12,3 @@ pub mod shared;
 pub mod unit;
 pub mod unit_ops;
 pub mod unit_settings;
-pub mod usage;
