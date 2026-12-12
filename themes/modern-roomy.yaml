@@ -23,7 +23,7 @@ ui:
   tab_layout: sidebar
   # List the bots (experimental, ~/.minimal-terminal/bots; see docs/bot-spec.md) under the groups in the
   # sidebar; click one to run it. Hidden while there are no bots. Applied immediately on reload.
-  show_bots: true
+  show_bots: false
   # Mark bots that are working (pulsing dot) or waiting for a permission (steady dot) in the BOTS list.
   show_bot_activity: true
   notify_on_done: true
