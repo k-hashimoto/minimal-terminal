@@ -429,7 +429,7 @@ const DEFAULT_CONFIG_YAML: &str = DARK_THEME_YAML;
 /// Empty starting point that the embedded YAML is applied onto.
 fn blank() -> Config {
     Config {
-        ui: UiConfig { sidebar_width: 0.0, show_group_icons: false, tab_layout: TabLayout::Sidebar, group_tabs: false, show_bots: false, show_bot_activity: false, show_agent_sessions: false, notify_on_done: false, show_tab_meta: false, corner_radius: UI_CORNER_RADIUS.2, pane_padding: UI_PANE_PADDING.2, sidebar_padding: UI_SIDEBAR_PADDING.2, tab_bar_height: UI_TAB_BAR_HEIGHT.2, show_claude_usage: false, show_clock: false, mascot: false, pane_border: PaneBorder::Normal, group_icons: Vec::new() },
+        ui: UiConfig { sidebar_width: 0.0, show_group_icons: false, tab_layout: TabLayout::Sidebar, group_tabs: false, show_bots: false, show_bot_activity: false, show_agent_sessions: true, notify_on_done: false, show_tab_meta: false, corner_radius: UI_CORNER_RADIUS.2, pane_padding: UI_PANE_PADDING.2, sidebar_padding: UI_SIDEBAR_PADDING.2, tab_bar_height: UI_TAB_BAR_HEIGHT.2, show_claude_usage: false, show_clock: false, mascot: false, pane_border: PaneBorder::Normal, group_icons: Vec::new() },
         session: SessionConfig { restore: true, restore_window: true, resume_claude: true, save_interval_secs: 2 },
         ai: AiConfig { claude_skill_install: crate::claude_skill::InstallMode::Ask },
         filetree: FiletreeConfig { root: None, show_hidden: false, respect_gitignore: true, max_entries: 5000 },

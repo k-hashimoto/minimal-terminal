@@ -2024,7 +2024,7 @@
             "null"
           ],
           "x-apply": "immediate",
-          "default": false
+          "default": true
         },
         "notify_on_done": {
           "description": "Mark a group (or BOTS row and its session row) in the sidebar when its Claude Code finishes and waits for\ninput: the name takes `theme.attention_done` (blue by default, distinct from the amber permission colour),\nand a bot row also gets a steady dot of that colour. The mark clears when you look at that pane (its group\nbecomes the active one) or type into it, and is never shown for the group you are already looking at; a\npermission prompt wins over it. Bots report the finish through the `Stop` hook that `bot run` passes (sessions\nopened before this version show nothing until reopened and need `ui.show_bot_activity`); normal groups are\ndetected from the screen (a pane that showed Claude Code's `esc to interrupt` line stops showing it), so a\npane that was already idle when the app started is not marked. false: no finish marks.",
