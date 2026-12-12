@@ -1,6 +1,5 @@
 mod cli;
 mod github;
-mod bot;
 mod editing;
 mod settings;
 mod skills;
@@ -41,14 +40,6 @@ fn main() {
     if args.first().map(String::as_str) == Some("skills") {
         std::process::exit(skills::builtin_skills::run(&args[1..]));
     }
-    // `minimal-terminal bot ...`: experimental bots (docs/bot-spec.md); never opens a window.
-    if args.first().map(String::as_str) == Some("bot") {
-        std::process::exit(bot::bot_cli::run(&args[1..]));
-    }
-    // `minimal-terminal team ...`: bot teams (docs/bot-spec.md); never opens a window.
-    if args.first().map(String::as_str) == Some("team") {
-        std::process::exit(bot::team::run(&args[1..]));
-    }
     // `minimal-terminal usage tee`: Claude Code statusLine command (src/ui/usage.rs); never opens a window.
     if args.first().map(String::as_str) == Some("usage") {
         std::process::exit(ui::usage::run(&args[1..]));
@@ -59,8 +50,6 @@ fn main() {
     pane::ipc::start();
     // Write the user docs in the background; never delays the window.
     settings::docs::spawn_write();
-    // First-run sample bots (mt-pdm / mt-dev); once only (docs/bot-spec.md).
-    bot::bot::spawn_seed_samples();
     // config.schema.json next to config.yaml (editor completion / AI tooling); background too.
     let _ = std::thread::Builder::new().name("write-schema".into()).spawn(settings::config::write_schema_file);
     gpui_kit::application().with_assets(ui::agent_icons::IconAssets).run(|cx: &mut App| {

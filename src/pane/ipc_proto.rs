@@ -23,7 +23,6 @@ pub const PROTOCOL_VERSION: u32 = 1;
 pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
 pub const MAX_FILES: usize = 8;
 pub const MAX_PATH_BYTES: usize = 4096;
-pub const MAX_COMMAND_BYTES: usize = 8 * 1024;
 pub const MAX_LINE: u32 = 10_000_000;
 /// Environment variables set in the shells of terminal panes.
 pub const ENV_IPC: &str = "MINIMAL_TERMINAL_IPC";
@@ -51,12 +50,6 @@ pub struct Request {
     pub wait: bool,
     #[serde(default)]
     pub files: Vec<FileSpec>,
-    /// `term` only: absolute working directory of the new pane.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cwd: Option<String>,
-    /// `term` only: command line typed into the new pane's shell.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub command: Option<String>,
     /// `open` only: open direction (`right|down|left|up`). Overrides `editor.open_split` for
     /// this request and always splits a new editor (never reuses one). See `SPLIT_DIRS`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -66,11 +59,6 @@ pub struct Request {
     /// Not combinable with `split`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub here: bool,
-    /// `open` only: a freshly created bot's home. The app opens its ROLE.md (focused) and bot.yaml (next tab,
-    /// no focus) and shows the directory in the file tree (#134). `files` then holds those two paths and is
-    /// only used by apps that predate this field.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub new_bot_home: Option<String>,
 }
 
 /// Values of `Request::split`.
@@ -78,20 +66,7 @@ pub const SPLIT_DIRS: [&str; 4] = ["right", "down", "left", "up"];
 
 impl Request {
     pub fn open(files: Vec<FileSpec>, pane: Option<u64>, wait: bool) -> Self {
-        Request { v: PROTOCOL_VERSION, op: "open".into(), pane, wait, files, cwd: None, command: None, split: None, here: false, new_bot_home: None }
-    }
-
-    /// A bot was just created at `home`: open ROLE.md and bot.yaml and reveal the directory (#134).
-    pub fn new_bot(home: &Path, pane: Option<u64>) -> Self {
-        let spec = |n: &str| FileSpec { path: home.join(n).to_string_lossy().into_owned(), line: None };
-        let mut r = Request::open(vec![spec("ROLE.md"), spec("bot.yaml")], pane, false);
-        r.new_bot_home = Some(home.to_string_lossy().into_owned());
-        r
-    }
-
-    /// Open a new terminal pane (split next to `pane`) in `cwd` running `command` (used by `bot run`).
-    pub fn term(cwd: String, command: String, pane: Option<u64>) -> Self {
-        Request { v: PROTOCOL_VERSION, op: "term".into(), pane, wait: false, files: Vec::new(), cwd: Some(cwd), command: Some(command), split: None, here: false, new_bot_home: None }
+        Request { v: PROTOCOL_VERSION, op: "open".into(), pane, wait, files, split: None, here: false }
     }
 
     /// One JSON line (with the trailing newline).
@@ -113,22 +88,10 @@ pub fn parse_request(line: &[u8]) -> Result<Request, String> {
     }
     match r.op.as_str() {
         "open" => {}
-        "term" => return validate_term(r),
         other => return Err(format!("unknown op `{other}`")),
-    }
-    if r.cwd.is_some() || r.command.is_some() {
-        return Err("`cwd` / `command` are not valid for op `open`".into());
     }
     if r.split.as_deref().is_some_and(|s| !SPLIT_DIRS.contains(&s)) {
         return Err("`split` must be one of right|down|left|up".into());
-    }
-    if let Some(h) = &r.new_bot_home {
-        if h.is_empty() || h.len() > MAX_PATH_BYTES || h.contains('\0') || !Path::new(h).is_absolute() {
-            return Err("`new_bot_home` must be an absolute path".into());
-        }
-        if r.here || r.split.is_some() || r.wait {
-            return Err("`new_bot_home` cannot be combined with `here`, `split` or `wait`".into());
-        }
     }
     if r.here && r.split.is_some() {
         return Err("`here` and `split` cannot be combined".into());
@@ -146,21 +109,6 @@ pub fn parse_request(line: &[u8]) -> Result<Request, String> {
         if f.line.is_some_and(|l| l == 0 || l > MAX_LINE) {
             return Err(format!("line must be within 1..={MAX_LINE}"));
         }
-    }
-    Ok(r)
-}
-
-fn validate_term(r: Request) -> Result<Request, String> {
-    if !r.files.is_empty() || r.wait {
-        return Err("op `term` takes no `files` and cannot `wait`".into());
-    }
-    let cwd = r.cwd.as_deref().unwrap_or("");
-    if cwd.is_empty() || cwd.len() > MAX_PATH_BYTES || cwd.contains('\0') || !Path::new(cwd).is_absolute() {
-        return Err("`cwd` must be an absolute path".into());
-    }
-    let cmd = r.command.as_deref().unwrap_or("");
-    if cmd.trim().is_empty() || cmd.len() > MAX_COMMAND_BYTES || cmd.contains(['\0', '\n', '\r']) {
-        return Err("`command` must be a non-empty single line".into());
     }
     Ok(r)
 }
@@ -308,19 +256,6 @@ mod tests {
     }
 
     #[test]
-    fn new_bot_request_roundtrips_and_is_validated() {
-        let r = Request::new_bot(Path::new("/b/x"), Some(2));
-        assert_eq!(r.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["/b/x/ROLE.md", "/b/x/bot.yaml"]);
-        assert_eq!(parse_request(r.to_line().as_bytes()).unwrap(), r);
-        let mut bad = r.clone();
-        bad.new_bot_home = Some("rel".into());
-        assert!(parse_request(bad.to_line().as_bytes()).is_err());
-        let mut bad = r;
-        bad.here = true;
-        assert!(parse_request(bad.to_line().as_bytes()).is_err());
-    }
-
-    #[test]
     fn accepts_minimal_and_defaults() {
         let r = parse_request(br#"{"v":1,"op":"open","files":[{"path":"/x"}]}"#).unwrap();
         assert_eq!((r.pane, r.wait, r.files[0].line), (None, false, None));
@@ -380,17 +315,11 @@ mod tests {
     }
 
     #[test]
-    fn term_requests() {
-        let r = Request::term("/w".into(), "claude --continue".into(), Some(3));
-        assert_eq!(parse_request(r.to_line().as_bytes()).unwrap(), r);
+    fn removed_ops_and_fields_are_rejected() {
         for bad in [
-            r#"{"v":1,"op":"term","cwd":"rel","command":"x"}"#,
-            r#"{"v":1,"op":"term","cwd":"/w"}"#,
-            r#"{"v":1,"op":"term","cwd":"/w","command":"  "}"#,
-            r#"{"v":1,"op":"term","cwd":"/w","command":"a\nb"}"#,
-            r#"{"v":1,"op":"term","cwd":"/w","command":"x","wait":true}"#,
-            r#"{"v":1,"op":"term","cwd":"/w","command":"x","files":[{"path":"/a"}]}"#,
+            r#"{"v":1,"op":"term","cwd":"/w","command":"x"}"#,
             r#"{"v":1,"op":"open","cwd":"/w","files":[{"path":"/a"}]}"#,
+            r#"{"v":1,"op":"open","new_bot_home":"/b","files":[{"path":"/a"}]}"#,
         ] {
             assert!(parse_request(bad.as_bytes()).is_err(), "should reject: {bad}");
         }
