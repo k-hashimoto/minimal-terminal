@@ -533,7 +533,7 @@ mod tests {
         serde_yaml_ng::from_str(s).unwrap()
     }
 
-    /// Root (gpui-base) binds `tab` in its own context; the BOTS prompt needs Tab to reach
+    /// Root (gpui-base) binds `tab` in its own context; the mini prompt needs Tab to reach
     /// the workspace, so a fixed `tab` binding must exist for the deeper "Prompt" context.
     #[test]
     fn prompt_tab_has_fixed_binding() {

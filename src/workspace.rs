@@ -2666,7 +2666,7 @@ impl Workspace {
                 if let Some(p) = v.into_iter().find(|p| p.id() == id) {
                     g.tabs[ti].active = p;
                 }
-                // Selecting a minimized pane (IPC / bot activation) brings it back.
+                // Selecting a minimized pane (IPC activation) brings it back.
                 if self.minimized.remove(&id) {
                     let mut ids = Vec::new();
                     g.tabs[ti].root.leaves(&mut ids);

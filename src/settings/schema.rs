@@ -149,8 +149,8 @@ pub struct UiSection {
     /// Where the groups are switched. `sidebar`: a vertical group list in the sidebar (Groups / Files switch).
     /// `titlebar` (EXPERIMENTAL): tabs in the title bar row (next to the sidebar button), one per normal group
     /// with agent icon, attention colour, `+`, double-click rename and a close button; overflow scrolls
-    /// horizontally. The sidebar then has no Groups list or Groups/Files switch: it shows the file tree (and
-    /// the BOTS list), and `Cmd+Shift+B` only opens / closes it. Bot groups never get a tab. `ui.mascot` needs
+    /// horizontally. The sidebar then has no Groups list or Groups/Files switch: it shows the file tree
+    /// only, and `Cmd+Shift+B` only opens / closes it. `ui.mascot` needs
     /// `titlebar`. The `new_group` / `next_group` / `prev_group` shortcuts work in both. The topmost of the
     /// theme file and config.yaml that writes `tab_layout` or `group_tabs` decides (a built-in theme's
     /// `group_tabs: false` does not override your config.yaml); within one file `tab_layout` wins.
@@ -204,7 +204,7 @@ pub struct UiSection {
     pub show_tab_meta: Option<bool>,
     /// Show Claude Code's plan usage in the bottom status bar (the only other item besides the clock and transient notices), as `5h 23%  ·  週 41%` (the 5-hour window and the
     /// weekly one; each is read independently, there is no daily figure). The numbers come from the statusLine data Claude Code hands to
-    /// `minimal-terminal usage tee`, which `bot run` sets up for bot sessions; for other claude sessions chain it
+    /// `minimal-terminal usage tee`; chain it
     /// into your own statusLine (see the user docs). Nothing is shown until data has arrived, for an expired window,
     /// or on plans that report no limits. 90% and above use `theme.attention`; otherwise `theme.usage`.
     #[schemars(extend("x-apply" = "immediate"))]
@@ -433,7 +433,7 @@ pub struct FiletreeSection {
 pub struct GithubSection {
     /// Repositories (`owner/name`) always offered to the GitHub Issue screens, in this order (at most 50;
     /// a malformed or repeated entry is ignored with a warning). The app also offers the GitHub `origin`
-    /// of the directories it has open (terminal panes, bot workdirs). Issues are read and changed through
+    /// of the directories it has open (terminal panes). Issues are read and changed through
     /// the `gh` CLI, which must be installed and logged in (`gh auth login`); no token is stored.
     #[schemars(extend("maxItems" = 50, "pattern" = "^\\s*[A-Za-z0-9-]+/[A-Za-z0-9._-]+\\s*$"))]
     pub repos: Option<Vec<String>>,
@@ -556,7 +556,7 @@ pub struct ThemeColors {
     pub surface_tint: Option<Color>,
     /// Colour of the bar beside a selected row / tab and of the keyboard focus ring (unset => the built-in blue `#3b8eea`).
     pub accent: Option<Color>,
-    /// Text colour of the selected row in the sidebar (groups, bots, file tree header; not the terminal or editor text). Unset => `foreground`.
+    /// Text colour of the selected row in the sidebar (groups, file tree header; not the terminal or editor text). Unset => `foreground`.
     pub sidebar_text: Option<Color>,
     /// Text colour of unselected sidebar rows, counts and meta lines (not the terminal or editor text). Unset => `foreground` mixed toward `background`.
     pub sidebar_text_dim: Option<Color>,

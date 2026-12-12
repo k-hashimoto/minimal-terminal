@@ -846,7 +846,7 @@ mod tests {
         assert!(o.groups[0].side.is_none());
         let json = String::from_utf8(serde_json::to_vec(&o).unwrap()).unwrap();
         assert!(!json.contains("\"side\""), "{json}");
-        // A session saved by an older version (with the removed BOTS fields) still loads.
+        // A session saved by an older version (with the removed bot fields) still loads.
         let older = br#"{"version":1,"bot_side":{"bots_open":false},"groups":[{"name":"g","side":{"bots_open":false,"teams_folded":["t"],"tree_open":false},"tabs":[{"layout":{"kind":"terminal"}}]}]}"#;
         assert!(!parse(older).unwrap().groups[0].side.clone().unwrap().tree_open);
     }

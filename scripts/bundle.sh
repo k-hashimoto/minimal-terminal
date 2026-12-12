@@ -24,7 +24,7 @@ cp target/release/minimal-terminal "$APP/Contents/MacOS/$NAME"
 # mt-edit must sit next to the app executable: the app puts that directory first in the
 # PATH of its shells so `mt-edit` / $EDITOR work.
 cp target/release/mt-edit "$APP/Contents/MacOS/mt-edit"
-# `minimal-terminal` on that same PATH, so the CLI (`bot send`, `config ...`) works in a pane under the
+# `minimal-terminal` on that same PATH, so the CLI (`config ...`) works in a pane under the
 # name the skills use. The executable itself is called $NAME (the .app's CFBundleExecutable).
 ln -s "$NAME" "$APP/Contents/MacOS/minimal-terminal"
 

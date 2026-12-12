@@ -15,8 +15,7 @@
 
 使用率は Claude Code が statusLine のコマンドに渡す JSON の `rate_limits` だけが公式の取得元です。minimal-terminal は `minimal-terminal usage tee` をそのコマンドとして使い、受け取った 5h / 週の値だけを `~/.config/minimal-terminal/state/claude-usage.json` に書きます (トークン・プロンプト・パスなどは保存しません)。アプリはそのファイルを読むだけです。
 
-- **bot セッション**: `bot run` が起動する claude には自動で statusLine が付きます。**この bot セッションでは、あなた自身の statusLine 設定は使われません** (代わりに `5h 23%  ·  週 41%` が claude の画面にも出ます)。
-- **普通のグループの claude**: `~/.claude/settings.json` は書き換えません。表示したい場合だけ、自分の statusLine コマンドから `usage tee` を呼んでください。標準入力をそのまま渡します。
+`~/.claude/settings.json` は書き換えません。表示したい場合は、自分の statusLine コマンドから `usage tee` を呼んでください。標準入力をそのまま渡します。
 
   ```sh
   #!/bin/sh
