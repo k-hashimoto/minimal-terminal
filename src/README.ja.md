@@ -8,7 +8,6 @@
 | `cli.rs` | `config validate` などの設定まわりの CLI |
 | `workspace.rs` | アプリ本体。グループ・タブ・ペイン・サイドバーの状態、描画、キー処理 |
 | `bin/` | 補助バイナリ (`mt-edit`: ターミナルからファイルをエディタで開く) |
-| `bot/` | bot (unit) の定義・管理・メッセージ配送・CLI。仕様は `docs/bot-spec.md` |
 | `editing/` | 組み込みエディタ。バッファ、シンタックスハイライト、検索、Markdown プレビュー |
 | `github/` | GitHub Issues の一覧・詳細画面 (`gh` コマンド経由) |
 | `pane/` | ペインの実体。ターミナル、`mt-edit` 用の IPC、セッションの保存・復元、パス入力プロンプト |

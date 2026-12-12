@@ -8,7 +8,6 @@ English | [日本語](README.ja.md)
 | `cli.rs` | Config-related CLI such as `config validate` |
 | `workspace.rs` | The app itself: groups, tabs, panes and sidebar state, rendering, key handling |
 | `bin/` | Helper binaries (`mt-edit`: open a file in the editor from a terminal) |
-| `bot/` | Bot (unit) definitions, management, message delivery and CLI. Spec: `docs/bot-spec.md` |
 | `editing/` | Built-in editor: buffer, syntax highlighting, search, Markdown preview |
 | `github/` | GitHub Issues list and detail screens (via the `gh` command) |
 | `pane/` | What lives in a pane: the terminal, IPC for `mt-edit`, session save/restore, the path prompt |

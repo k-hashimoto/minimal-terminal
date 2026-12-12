@@ -70,8 +70,7 @@ pub const ROW_PAD_X: f32 = 10.0;
 pub const FOCUS_RING_W: f32 = 1.5;
 /// Opacity of the focus ring's accent color (1.0 = solid accent).
 pub const FOCUS_RING_ALPHA: f32 = 0.9;
-/// Opacity of controls that currently do nothing (still clickable; they only explain why). Also used
-/// for bots that are not running.
+/// Opacity of controls that currently do nothing (still clickable; they only explain why).
 pub const DISABLED_OPACITY: f32 = 0.45;
 
 // --- top bar (title bar row: sidebar toggle, group tabs) ---

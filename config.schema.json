@@ -159,7 +159,7 @@
                   ]
                 },
                 "sidebar_text": {
-                  "description": "Text colour of the selected row in the sidebar (groups, bots, file tree header; not the terminal or editor text). Unset => `foreground`.",
+                  "description": "Text colour of the selected row in the sidebar (groups, file tree header; not the terminal or editor text). Unset => `foreground`.",
                   "type": [
                     "string",
                     "null"
@@ -2010,7 +2010,7 @@
           "default": true
         },
         "tab_layout": {
-          "description": "Where the groups are switched. `sidebar`: a vertical group list in the sidebar (Groups / Files switch).\n`titlebar` (EXPERIMENTAL): tabs in the title bar row (next to the sidebar button), one per normal group\nwith agent icon, attention colour, `+`, double-click rename and a close button; overflow scrolls\nhorizontally. The sidebar then has no Groups list or Groups/Files switch: it shows the file tree (and\nthe BOTS list), and `Cmd+Shift+B` only opens / closes it. Bot groups never get a tab. `ui.mascot` needs\n`titlebar`. The `new_group` / `next_group` / `prev_group` shortcuts work in both. The topmost of the\ntheme file and config.yaml that writes `tab_layout` or `group_tabs` decides (a built-in theme's\n`group_tabs: false` does not override your config.yaml); within one file `tab_layout` wins.",
+          "description": "Where the groups are switched. `sidebar`: a vertical group list in the sidebar (Groups / Files switch).\n`titlebar` (EXPERIMENTAL): tabs in the title bar row (next to the sidebar button), one per normal group\nwith agent icon, attention colour, `+`, double-click rename and a close button; overflow scrolls\nhorizontally. The sidebar then has no Groups list or Groups/Files switch: it shows the file tree\nonly, and `Cmd+Shift+B` only opens / closes it. `ui.mascot` needs\n`titlebar`. The `new_group` / `next_group` / `prev_group` shortcuts work in both. The topmost of the\ntheme file and config.yaml that writes `tab_layout` or `group_tabs` decides (a built-in theme's\n`group_tabs: false` does not override your config.yaml); within one file `tab_layout` wins.",
           "type": [
             "string",
             "null"
@@ -2108,7 +2108,7 @@
           "default": false
         },
         "show_claude_usage": {
-          "description": "Show Claude Code's plan usage in the bottom status bar (the only other item besides the clock and transient notices), as `5h 23%  ·  週 41%` (the 5-hour window and the\nweekly one; each is read independently, there is no daily figure). The numbers come from the statusLine data Claude Code hands to\n`minimal-terminal usage tee`, which `bot run` sets up for bot sessions; for other claude sessions chain it\ninto your own statusLine (see the user docs). Nothing is shown until data has arrived, for an expired window,\nor on plans that report no limits. 90% and above use `theme.attention`; otherwise `theme.usage`.",
+          "description": "Show Claude Code's plan usage in the bottom status bar (the only other item besides the clock and transient notices), as `5h 23%  ·  週 41%` (the 5-hour window and the\nweekly one; each is read independently, there is no daily figure). The numbers come from the statusLine data Claude Code hands to\n`minimal-terminal usage tee`; chain it\ninto your own statusLine (see the user docs). Nothing is shown until data has arrived, for an expired window,\nor on plans that report no limits. 90% and above use `theme.attention`; otherwise `theme.usage`.",
           "type": [
             "boolean",
             "null"
@@ -2526,7 +2526,7 @@
       "type": "object",
       "properties": {
         "repos": {
-          "description": "Repositories (`owner/name`) always offered to the GitHub Issue screens, in this order (at most 50;\na malformed or repeated entry is ignored with a warning). The app also offers the GitHub `origin`\nof the directories it has open (terminal panes, bot workdirs). Issues are read and changed through\nthe `gh` CLI, which must be installed and logged in (`gh auth login`); no token is stored.",
+          "description": "Repositories (`owner/name`) always offered to the GitHub Issue screens, in this order (at most 50;\na malformed or repeated entry is ignored with a warning). The app also offers the GitHub `origin`\nof the directories it has open (terminal panes). Issues are read and changed through\nthe `gh` CLI, which must be installed and logged in (`gh auth login`); no token is stored.",
           "type": [
             "array",
             "null"

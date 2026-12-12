@@ -14,7 +14,6 @@ minimal-terminal の設定方法をまとめたドキュメントです。
 | [filetree.md](filetree.md) | サイドバーのファイルツリー (切り替え・ルート・表示・キー操作・エディタで開く・自動更新・設定) |
 | [claude-skill.md](claude-skill.md) | Claude Code スキル (設定を AI に変更させる。自動インストールの規則・オプトアウト・削除方法) |
 | [builtin-skills.md](builtin-skills.md) | 同梱の Claude Code スキルを任意でインストール (メニュー / `skills` コマンド・状態・上書きしない規則) |
-| [bots.md](bots.md) | bot (実験的。設定済みの Claude Code セッションを開く)・チーム・サイドバーの BOTS・`bot` / `team` コマンド |
 | [claude-usage.md](claude-usage.md) | 下バーの Claude Code 使用量 (5h / 週の %。データの取り方・statusLine への組み込み・設定) |
 | [editor.md](editor.md) | 組み込みエディタ (ペインとして開く・シェルから `mt-edit`・`$EDITOR` 連携・編集・インデント・名前を付けて保存・外部変更の検知・起動時のセッション復元・設定) |
 
@@ -85,7 +84,3 @@ theme: dark.yaml    # themes/ → themes/builtin/ → 組み込みの順に探�
 ## これらのドキュメントについて
 
 `~/.config/minimal-terminal/docs/` 以下のファイルは minimal-terminal の起動時に自動生成されます。内容が更新された場合のみ上書きされるため、**ここを編集しても保持されません**。メモなどは別の場所に置いてください (docs/ 内に置いた他のファイルは削除・変更されません)。
-
-## サンプル bot
-
-初回起動時に、サンプル bot `mt-pdm` (プロダクトマネージャー役) と `mt-dev` (開発者役) が `~/.minimal-terminal/bots/` (`$MINIMAL_TERMINAL_ROOT` でルートを変更可) に 1 回だけ配置されます。互いに送れるよう `links` が設定済みで、すぐ `bot send` で送り合えます (`claude` が必要)。workdir は bot ごとに `~/.minimal-terminal/workdirs/<ランダム文字列>` です (`$MINIMAL_TERMINAL_WORKDIRS_DIR` で変更可。以前の `/tmp/minimal-terminal/bots/…` の bot は `minimal-terminal bot migrate` で移せます)。`bot.yaml` / `ROLE.md` は自由に編集できます。削除しても復活しません (配置済みマーカー `.samples-seeded`。消すと再配置)。同名の既存 bot は上書きされません。あわせて Issue 起票〜PR 作成のチーム `issue-team` (Issuer と企画・開発) も配置されます。詳細は [bots.md](bots.md)。

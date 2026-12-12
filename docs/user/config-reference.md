@@ -29,9 +29,8 @@
 | `ui.sidebar_width` | 数値 (px) | `200` | グループサイドバーの既定幅。範囲 140–400 (範囲外は警告して 200)。ドラッグで変えた幅は `session.json` に保存され ([editor.md](editor.md#起動時の復元-セッション))、保存されていればこの値より優先される (リロード後も保持。`session.restore: false` のときは保存されないので、その起動中だけ) | 即時 |
 | `ui.show_group_icons` | 真偽値 | `true` | グループ一覧の名前の左に、そのグループで動いている AI エージェント CLI (Claude Code / Antigravity CLI など) のアイコンを出す。各ターミナルペインのフォアグラウンドプロセスを約 1 秒ごとにバックグラウンドで調べる (false またはグループ一覧が非表示の間は調べない) | 即時 |
 | `ui.tab_layout` | `sidebar` / `titlebar` | `sidebar` | グループの切替の置き場所。`sidebar` = サイドバーの縦並び一覧 (従来)、`titlebar` = タイトルバー行のタブ列 (実験的。詳細は下の `ui.group_tabs` の行と同じ)。`ui.mascot` は `titlebar` が前提。`new_group` / `next_group` / `prev_group` はどちらでも使える。テーマと config.yaml のうち **`tab_layout` か `group_tabs` を書いている一番上の層が勝つ** (組み込みテーマが書く `group_tabs: false` は、config.yaml の設定を上書きしない)。同じファイルに両方あれば `tab_layout` が優先。不正な値は警告して従来の動作に戻る | 即時 |
-| `ui.group_tabs` | 真偽値 | `false` | 【非推奨。`ui.tab_layout` を使う。`true` = `titlebar`、`false` = `sidebar`。従来どおり読む】グループの切替をサイドバーからタイトルバー行 (サイドバーボタンの右) のタブ列へ移す。通常グループごとに 1 タブ (エージェントアイコン・承認待ちの色・`+` で新規・ダブルクリック/右クリックでリネーム・× で閉じる。最後の 1 つは閉じられない)。幅を超えたら横スクロール。on の間、サイドバーは Groups 一覧と Groups/Files 切替をやめ、ファイルツリーと BOTS 一覧だけになる。Bot グループにはタブを出さない。ペインのドラッグ&ドロップで、タブへドロップするとそのグループへ移せる (bot グループとの間は不可)。選択したグループのタブは見える位置へ自動でスクロールする。`Cmd+Shift+B` (`toggle_file_tree`) はサイドバーの開閉のみになる (off のときはグループ一覧 → ファイルツリー → …と切り替わる)。`new_group` / `next_group` / `prev_group` はそのまま使える。`false` で従来のサイドバー一覧 | 即時 |
-| `ui.show_bot_activity` | 真偽値 | `true` | BOTS の行に作業状況を出す。作業中 = 緑の点が脈動、権限確認待ち = 琥珀色の静止点 (bot 名は `theme.attention` 色)、待機中 = 表示なし。複数セッションは一番忙しいものを行に、各セッション行にも個別に出す。OS の「視差効果を減らす」が有効なら静止。この版以前に開いたセッションには出ない (開き直すと有効)。詳細は [bots.md](bots.md) | 即時 |
-| `ui.notify_on_done` | 真偽値 | `true` | Claude Code が処理を終えて入力待ちになったとき、サイドバーのグループ名 / bot 名 (と bot の点・セッション行) を `theme.attention_done` 色にする。そのペインを見る・入力すると消え、今見ているグループには出ない。権限確認待ちが優先。bot は Stop hook、通常グループは画面判定。`false` で通知なし。詳細は [bots.md](bots.md) | 即時 |
+| `ui.group_tabs` | 真偽値 | `false` | 【非推奨。`ui.tab_layout` を使う。`true` = `titlebar`、`false` = `sidebar`。従来どおり読む】グループの切替をサイドバーからタイトルバー行 (サイドバーボタンの右) のタブ列へ移す。通常グループごとに 1 タブ (エージェントアイコン・承認待ちの色・`+` で新規・ダブルクリック/右クリックでリネーム・× で閉じる。最後の 1 つは閉じられない)。幅を超えたら横スクロール。on の間、サイドバーは Groups 一覧と Groups/Files 切替をやめ、ファイルツリーだけになる。ペインのドラッグ&ドロップで、タブへドロップするとそのグループへ移せる。選択したグループのタブは見える位置へ自動でスクロールする。`Cmd+Shift+B` (`toggle_file_tree`) はサイドバーの開閉のみになる (off のときはグループ一覧 → ファイルツリー → …と切り替わる)。`new_group` / `next_group` / `prev_group` はそのまま使える。`false` で従来のサイドバー一覧 | 即時 |
+| `ui.notify_on_done` | 真偽値 | `true` | Claude Code が処理を終えて入力待ちになったとき、サイドバーのグループ名を `theme.attention_done` 色にする。そのペインを見る・入力すると消え、今見ているグループには出ない。権限確認待ちが優先。画面から判定する。`false` で通知なし | 即時 |
 | `ui.show_tab_meta` | 真偽値 | `false` | グループ一覧 (と `group_tabs` のタブ) の各行に、そのグループのアクティブなターミナルの git ブランチ名 (`⎇ main`)、シェル以外のフォアグラウンドコマンド名、承認待ち (琥珀色) / 完了 (`theme.attention_done` 色、`ui.notify_on_done` が必要) の点を出す。ブランチは `.git/HEAD` を読むだけで `git` は起動せず、フォアグラウンドコマンドは `show_group_icons` と同じ約 1 秒ごとの検出に相乗りする (どちらもバックグラウンド)。行が狭いと `…` で省略する。点は動かないので「視差効果を減らす」でも変わらない。`false` で従来の表示 | 即時 |
 | `ui.show_claude_usage` | 真偽値 | `true` | 下バー右側に Claude Code のプラン使用率を `5h 23%  ·  週 41%` で出す (5 時間枠と週枠。日次の値は無い)。データが無い間・窓が期限切れ・`rate_limits` を返さないプランでは非表示。90% 以上は `theme.attention` の色。取得方法は [claude-usage.md](claude-usage.md) | 即時 |
 | `ui.show_clock` | 真偽値 | `true` | 下バー右端に現在時刻 (ローカル時刻の `HH:MM`) を出す。分が変わるたびに更新 | 即時 |
@@ -41,7 +40,6 @@
 | `ui.pane_padding` | 数値 (0〜24, px) | `6` | 各ペインの中身のまわりの余白。値を増やすとゆったりした見た目になる。余白はペインの内側なので、ペインの最小サイズの制約 (`size_range`) とは矛盾しない (ペインが狭いと文字領域がその分狭くなるだけ)。`ui.pane_border` は区切り線の描き方だけを決める別の設定で、組み合わせて使える。範囲外は警告して `6` に戻る | 即時 |
 | `ui.sidebar_padding` | 数値 (0〜24, px) | `12` | サイドバーの内側の余白 (グループ一覧・ファイルツリーのまわり)。範囲外は警告して `12` に戻る | 即時 |
 | `ui.tab_bar_height` | 数値 (30〜56, px) | `42` | タブバー (タブが 2 つ以上のとき) の高さ。範囲外は警告して `42` に戻る | 即時 |
-| `ui.show_bots` | 真偽値 | `true` | グループ一覧の下に BOTS セクション (実験的。`~/.minimal-terminal/bots` の bot 一覧) を出す。クリックで `bot run <name>` 相当を新規タブで実行。bot が無い間は出ない。詳細は [bots.md](bots.md) | 即時 |
 | `ui.group_icons` | リスト | claude (`claude` / 引数 `claude-code` / パス `…/claude/versions/…`) と antigravity (`agy` / `antigravity`) の 2 件 | 検出ルール (上から順、最初に一致したものを採用)。`[]` で無効。不正な項目は警告してその項目だけ無視 | 即時 |
 
 `ui.group_icons` の各項目:
@@ -81,7 +79,7 @@ ui:
 |---|---|---|---|---|
 | `session.restore` | 真偽値 | `true` | `true`: セッションを保存し、起動時に復元する。`false`: 読み書きしない。**自分で `startup` を書いているときは `true` でも復元も保存もしない** (startup が優先。テーマ既定の `startup` は保存済みセッションが無いときだけ使われ、復元を妨げない) | 即時 (復元は起動時のみ。保存の on/off は即時) |
 | `session.restore_window` | 真偽値 | `true` | `true`: ウィンドウの大きさ・位置・最大化/フルスクリーンも保存・復元する (画面に収まらない位置は捨てて画面内に収める)。`false`: ウィンドウは `window.columns` / `rows` の大きさで開く (サイドバーの開閉・幅などは `restore` に従い復元)。`restore: false` または自分で `startup` を書いたときは無関係に復元しない | 次の起動から (保存の on/off は即時) |
-| `session.resume_claude` | 真偽値 | `true` | `true`: 終了時に Claude Code を実行していたターミナルペインを、復元時に `claude --resume <セッション ID>` を入力した状態で復元する (`restore` が必要。bot のペインは対象外で、`bot run` が作り直す)。`false`: 通常のシェルで復元 | 即時 (復元は起動時のみ) |
+| `session.resume_claude` | 真偽値 | `true` | `true`: 終了時に Claude Code を実行していたターミナルペインを、復元時に `claude --resume <セッション ID>` を入力した状態で復元する (`restore` が必要)。`false`: 通常のシェルで復元 | 即時 (復元は起動時のみ) |
 | `session.save_interval_secs` | 整数 (1–3600) | `2` | 状態が変わっているとき、最大この秒数ごとに保存する (終了時にも保存)。範囲外は警告して `2` | 即時 |
 
 保存先は `--config` を使っても常に既定の設定ディレクトリです。複数のインスタンスを同時に動かすと、最後に書いたものが勝ちます。
@@ -167,7 +165,7 @@ Claude Code に設定を変更させるスキルの自動インストール ([cl
 | `theme.usage` | `"#rrggbb"` | `"#56b6c2"` | 下バーの Claude Code 使用率の色 (未指定なら背景の明暗から導出) | 即時 |
 | `theme.surface_tint` | `"#rrggbb"` | (未指定) | サイドバー・上部バー・hover / 選択行・境界線・パネルの面を、背景からこの色へ寄せて作る (未指定なら暗い背景は白、明るい背景は黒へ寄せる)。彩度のある色を指定すると、面が灰色にならず色味を保つ (`cyberpunk` は青紫 `#6d74f5`) | 即時 |
 | `theme.accent` | `"#rrggbb"` | `"#3b8eea"` | 選択行・選択タブの左線 / 上線とキーボードフォーカスの枠の色 | 即時 |
-| `theme.sidebar_text` | `"#rrggbb"` | (未指定) | サイドバー (グループ行・bots 欄・ファイルツリーの見出しなど) の選択中の行の文字色。ターミナル・エディタの文字色 (`foreground`) は変わらない。未指定なら `foreground` (`cyberpunk` は `#e4ebf5`) | 即時 |
+| `theme.sidebar_text` | `"#rrggbb"` | (未指定) | サイドバー (グループ行・ファイルツリーの見出しなど) の選択中の行の文字色。ターミナル・エディタの文字色 (`foreground`) は変わらない。未指定なら `foreground` (`cyberpunk` は `#e4ebf5`) | 即時 |
 | `theme.sidebar_text_dim` | `"#rrggbb"` | (未指定) | サイドバーの非選択の行・件数・メタ情報の文字色。未指定なら `foreground` を背景へ寄せた色 (`cyberpunk` は鋼青 `#93a2c4`) | 即時 |
 | `theme.minimized.background` / `theme.minimized.foreground` | `"#rrggbb"` | `"#343434"` / `"#9d9d9d"` (dark) | 畳んだペインのバーの背景色 / 文字色 (未指定なら背景・前景から導出) | 即時 |
 | `theme.filetree.foreground` | `"#rrggbb"` | `"#d4d4d4"` | ファイルツリーの文字色 | 即時 |
@@ -183,8 +181,8 @@ Claude Code に設定を変更させるスキルの自動インストール ([cl
 | `theme.editor.cursor` | `"#rrggbb"` | `"#aeafad"` | エディタのカーソル色 | 即時 |
 | `theme.editor.search_match` | `"#rrggbb"` | `"#613214"` | 検索の一致の背景色 | 即時 |
 | `theme.editor.search_current` | `"#rrggbb"` | `"#9e6a03"` | 現在の一致の背景色 | 即時 |
-| `theme.attention_done` | `"#rrggbb"` | dark `#58a6ff` / light `#0969da` (省略時は背景から導出した青) | Claude Code が処理を終えて入力待ちのグループ名 / BOTS の bot 名の色 ([theme.md](theme.md#完了の色)) | 即時 |
-| `theme.attention` | `"#rrggbb"` | dark `#e3b341` / light `#9a6700` (省略時は背景から導出した琥珀色) | Claude Code が権限確認 (許可プロンプト) を待っているグループ名 / BOTS の bot 名の色 ([theme.md](theme.md#承認待ちの色)) | 即時 |
+| `theme.attention_done` | `"#rrggbb"` | dark `#58a6ff` / light `#0969da` (省略時は背景から導出した青) | Claude Code が処理を終えて入力待ちのグループ名の色 ([theme.md](theme.md#完了の色)) | 即時 |
+| `theme.attention` | `"#rrggbb"` | dark `#e3b341` / light `#9a6700` (省略時は背景から導出した琥珀色) | Claude Code が権限確認 (許可プロンプト) を待っているグループ名の色 ([theme.md](theme.md#承認待ちの色)) | 即時 |
 | `theme.editor.syntax.<カテゴリ>` | `"#rrggbb"` | カテゴリごと ([theme.md](theme.md)) | シンタックスハイライトの色。カテゴリ: `keyword` `string` `escape` `comment` `function` `type` `number` `constant` `variable` `property` `operator` `punctuation` `tag` `attribute` `heading` `link` `emphasis` `strong` `code` (計 19 種)。他のレイヤーにも色が無いカテゴリは前景色 | 即時 |
 
 `theme.editor.*` が未指定で、同じレイヤーで `foreground` / `background` だけを指定している場合 (旧形式のテーマなど) は、前景/背景から自動で導出されます。light テーマの既定は `#8c959f` / `#f6f8fa` / `#add6ff` / `#1f2328` (検索は `#fff0a8` / `#ffd04d`) です。`syntax` も同様で、旧形式のテーマでは背景の明るさに応じて組み込みの dark / light パレットが使われます。

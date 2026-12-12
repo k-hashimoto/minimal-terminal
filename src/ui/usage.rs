@@ -7,8 +7,7 @@
 //!
 //! `minimal-terminal usage tee` is that statusLine command: it reads the JSON on stdin, keeps only those two
 //! windows in `~/.config/minimal-terminal/state/claude-usage.json` (no tokens, paths or prompts are stored) and
-//! prints a one-line summary for Claude Code to show. `bot run` passes it to the claude it starts; for plain
-//! sessions the user chains it into their own statusLine (docs/user). The app only reads the file.
+//! prints a one-line summary for Claude Code to show. The user chains it into their own statusLine (docs/user); the app only reads the file.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};

@@ -1,7 +1,7 @@
 //! The set of GitHub repositories the Issue screens work on, and which one is selected (no GUI types).
 //!
 //! Candidates come from two places: the `github.repos` setting, and the `origin` remote of the directories the
-//! app has open (pane cwds, bot workdirs). `RepoSelection` merges them without duplicates and keeps one selected
+//! app has open (pane cwds). `RepoSelection` merges them without duplicates and keeps one selected
 //! repository; the selection is saved in the session and rounded to the first candidate when it is gone.
 
 // Nothing calls this yet: the Issue screens (#206, #207) are its users.
