@@ -1,6 +1,6 @@
 # AI 向け設定ガイド (minimal-terminal)
 
-AI エージェント (Claude Code など) が minimal-terminal の設定を**安全に**変更するための手引き。設定の定義は Rust の構造体 (`src/schema.rs`) が唯一の正で、JSON Schema・`config keys`・この文書の項目表はそこから生成される (ずれはテストで検出される)。
+AI エージェント (Claude Code など) が minimal-terminal の設定を**安全に**変更するための手引き。設定の定義は Rust の構造体 (`src/settings/schema.rs`) が唯一の正で、JSON Schema・`config keys`・この文書の項目表はそこから生成される (ずれはテストで検出される)。
 
 ## 設定ファイルの場所
 

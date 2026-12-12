@@ -1,6 +1,6 @@
 # ファイルツリー 仕様
 
-サイドバーに「ファイルツリー」を追加する。サイドバー上部の切替で「グループ一覧」(既定)と「ファイルツリー」を切り替える。実装: `src/filetree.rs`(モデル、GUI 非依存)、`src/workspace.rs`(描画・操作)、`src/openplan.rs` + `Workspace::open_files`(エディタで開く共通ロジック)。
+サイドバーに「ファイルツリー」を追加する。サイドバー上部の切替で「グループ一覧」(既定)と「ファイルツリー」を切り替える。実装: `src/ui/filetree.rs`(モデル、GUI 非依存)、`src/workspace.rs`(描画・操作)、`src/ui/openplan.rs` + `Workspace::open_files`(エディタで開く共通ロジック)。
 
 ## 1. 表示と切替
 - サイドバー最上部に `Groups | Files` のセグメント。クリックで切替(Files にするとツリーへフォーカス)。

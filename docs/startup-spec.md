@@ -83,4 +83,4 @@ startup:
 | 上限超過: グループ 20 / グループあたりタブ 20 / タブあたりペイン 16 | 警告して超過分を切り捨て |
 
 ## 実装
-`src/startup.rs` (パース・検証・木、単体テスト付き) → `Config.startup` → `Workspace::build_startup` (起動時のみ)。`TerminalPane::new(cwd, command)` / `Workspace::startup_editor` (エディタペイン)。
+`src/settings/startup.rs` (パース・検証・木、単体テスト付き) → `Config.startup` → `Workspace::build_startup` (起動時のみ)。`TerminalPane::new(cwd, command)` / `Workspace::startup_editor` (エディタペイン)。

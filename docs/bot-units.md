@@ -1,6 +1,6 @@
 # Bot の構成(ユニット・ファイルシステム・権限) 仕様
 
-設計書は issue #136。Bot を「ユニット」(Bot の持ち物)・「ファイルシステム」(置き場と配送)・「権限」(誰が何をしてよいか)の3つに分けた構成。`minimal-terminal bot create` などのコマンド、`bot doctor`、`bot settings`、配送(`src/delivery.rs`)がこの仕様に従う。起動・セッション名・作業状況・agy・チームなど、ここに書かないことは [bot-spec.md](bot-spec.md)。
+設計書は issue #136。Bot を「ユニット」(Bot の持ち物)・「ファイルシステム」(置き場と配送)・「権限」(誰が何をしてよいか)の3つに分けた構成。`minimal-terminal bot create` などのコマンド、`bot doctor`、`bot settings`、配送(`src/bot/delivery.rs`)がこの仕様に従う。起動・セッション名・作業状況・agy・チームなど、ここに書かないことは [bot-spec.md](bot-spec.md)。
 
 ## ルートと置き場
 
