@@ -6325,6 +6325,14 @@ impl Workspace {
         let side_bg_bottom = with_alpha(mix(th.background, towards, ui_tokens::SURFACE_1 * 0.45));
         let edge = hsla(mix(th.background, towards, ui_tokens::BORDER_SUBTLE));
         let sel_bg = hsla(mix(th.background, towards, ui_tokens::SURFACE_3));
+        // Selected GROUPS / AGENTS row: `theme.sidebar_selected`, a thin accent border and a soft accent badge.
+        let row_sel_bg = th.sidebar_selected.map(hsla).unwrap_or(sel_bg);
+        let (accent_edge, accent_soft) = {
+            let (mut e, mut s) = (hsla(accent_color()), hsla(accent_color()));
+            e.a = 0.18;
+            s.a = 0.14;
+            (e, s)
+        };
         let hover = hsla(mix(th.background, towards, ui_tokens::SURFACE_2));
         let tabs_on = Self::group_tabs();
         let groups_mode = tree_rows.is_none() && !tabs_on;
@@ -6428,7 +6436,7 @@ impl Workspace {
                 .gap(px(6.))
                 .text_size(px(12.))
                 .text_color(if selected { fg } else { fg_dim })
-                .when(selected, |d| d.bg(sel_bg).when(ui_tokens::ACCENT_BAR > 0.0, |d| d.child(accent_bar_v())))
+                .when(selected, |d| d.bg(row_sel_bg).border_1().border_color(accent_edge).when(ui_tokens::ACCENT_BAR > 0.0, |d| d.child(accent_bar_v())))
                 .when(waiting, |d| d.bg(attn_soft))
                 .when(!selected, |d| d.hover(|h| h.bg(hover)))
                 // A pane dropped on a group moves into it (its active tab).
@@ -6475,7 +6483,7 @@ impl Workspace {
                     None => div().flex_1().min_w(px(0.)).truncate().when_some(name_color[i], |d, c| d.text_color(c)).child(g.name.clone()),
                 })
                 .when(meta_on, |d| d.child(activity_dot(badge, ElementId::from(("grp-badge", i as u64)), cx.reduce_motion(), th.attention_done)))
-                .child(div().flex_none().px(px(4.)).rounded(px(ui_tokens::radius_sm())).bg(if selected { hover } else { badge_dim }).text_size(px(10.)).text_color(if selected { fg } else { fg_dim }).child(count.to_string()))
+                .child(div().flex_none().px(px(4.)).rounded(px(ui_tokens::radius_sm())).bg(if selected { accent_soft } else { badge_dim }).text_size(px(10.)).text_color(if selected { hsla(accent_color()) } else { fg_dim }).child(count.to_string()))
                 .when(can_delete, |d| {
                     d.child(
                         div()
@@ -6915,7 +6923,7 @@ impl Workspace {
                     .rounded(px(ui_tokens::radius_md()))
                     .text_size(px(ui_tokens::TEXT_MD))
                     .text_color(name_color)
-                    .when(focused, |d| d.bg(sel_bg).when(ui_tokens::ACCENT_BAR > 0.0, |d| d.child(accent_bar_v())))
+                    .when(focused, |d| d.bg(row_sel_bg).border_1().border_color(accent_edge).when(ui_tokens::ACCENT_BAR > 0.0, |d| d.child(accent_bar_v())))
                     .when(waiting, |d| d.bg(attn_soft))
                     .when(!focused && !waiting, |d| d.hover(|h| h.bg(hover)))
                     .cursor_pointer()

@@ -122,6 +122,8 @@ pub struct ThemeConfig {
     /// Sidebar text colour of unselected rows, counts and meta lines (`theme.sidebar_text_dim`); `None` = `foreground`
     /// mixed toward `background` by `TEXT_DIM`.
     pub sidebar_text_dim: Option<u32>,
+    /// Background of the selected sidebar row (`theme.sidebar_selected`); `None` = the surface tint blend.
+    pub sidebar_selected: Option<u32>,
 }
 
 /// Colors of a minimized pane's bar (`theme.minimized`).
@@ -476,6 +478,7 @@ fn blank() -> Config {
             accent: None,
             sidebar_text: None,
             sidebar_text_dim: None,
+            sidebar_selected: None,
         },
         theme_source: None,
         theme_dirs: Vec::new(),
@@ -1518,7 +1521,7 @@ fn load_theme_layer(spec: &str, dir: Option<&std::path::Path>, theme_dirs: &[Pat
 }
 
 fn read_theme(m: &Mapping, sec: &str, out: &mut ThemeConfig) {
-    check_keys(m, &format!("{sec}."), &["mode", "foreground", "background", "ansi", "editor", "filetree", "attention", "attention_done", "usage", "minimized", "surface_tint", "accent", "sidebar_text", "sidebar_text_dim"]);
+    check_keys(m, &format!("{sec}."), &["mode", "foreground", "background", "ansi", "editor", "filetree", "attention", "attention_done", "usage", "minimized", "surface_tint", "accent", "sidebar_text", "sidebar_text_dim", "sidebar_selected"]);
     if let Some(s) = field::<String>(m, sec, "mode") {
         match s.as_str() {
             "dark" => out.mode = ThemeModeSetting::Dark,
@@ -1570,6 +1573,9 @@ fn read_theme(m: &Mapping, sec: &str, out: &mut ThemeConfig) {
     }
     if let Some(c) = color_field(m, sec, "sidebar_text_dim") {
         out.sidebar_text_dim = Some(c);
+    }
+    if let Some(c) = color_field(m, sec, "sidebar_selected") {
+        out.sidebar_selected = Some(c);
     }
     match m.get("ansi") {
         None | Some(Value::Null) => {}
