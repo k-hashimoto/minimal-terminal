@@ -2006,7 +2006,7 @@
             "null"
           ],
           "x-apply": "immediate",
-          "default": true
+          "default": false
         },
         "show_bot_activity": {
           "description": "Show which bots are busy in the BOTS section: a pulsing green dot while a bot's claude is working, a\nsteady amber dot (and the bot's name in `theme.attention`) while it waits for a permission prompt, nothing while idle. A bot with several open\nsessions shows the busiest one, and each session row shows its own. Needs the activity hooks that `bot run`\npasses to claude, so sessions that were already open before this version show nothing until reopened.\nThe pulse is static when the OS \"Reduce motion\" setting is on.",
