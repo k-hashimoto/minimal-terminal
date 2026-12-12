@@ -26,7 +26,7 @@ font:
 ## パス解決
 | 指定 | 解決先 |
 |---|---|
-| `dark.yaml` (名前のみ) | `theme_dirs` > `<config.yaml のあるディレクトリ>/themes/` > `themes/builtin/` > バイナリ埋め込み (最初に見つかったもの。`src/themes.rs`) |
+| `dark.yaml` (名前のみ) | `theme_dirs` > `<config.yaml のあるディレクトリ>/themes/` > `themes/builtin/` > バイナリ埋め込み (最初に見つかったもの。`src/settings/themes.rs`) |
 | `~/…` / `/…` | そのパス |
 | `./…` / `../…` | config.yaml のあるディレクトリ基準 |
 

@@ -2,7 +2,7 @@
 //! built-in editor of the minimal-terminal pane this shell runs in.
 //!
 //! Talks to the app over the Unix socket named by `MINIMAL_TERMINAL_IPC`
-//! (protocol: `src/ipc_proto.rs`). Exit codes: 0 ok, 1 cannot reach the app /
+//! (protocol: `src/pane/ipc_proto.rs`). Exit codes: 0 ok, 1 cannot reach the app /
 //! request rejected, 2 usage error, 3 connection lost while waiting.
 
 #[path = "../pane/ipc_proto.rs"]

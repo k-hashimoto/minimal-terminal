@@ -1,18 +1,11 @@
-mod agent_icons;
 mod cli;
-mod filetree;
-mod gitstatus;
-mod mascot;
-// Shared with the `mt-edit` binary; its client half is unused here.
-#[allow(dead_code)]
-mod openplan;
-mod tab_meta;
 mod github;
 mod bot;
 mod editing;
 mod settings;
 mod skills;
 mod pane;
+mod ui;
 mod workspace;
 
 use std::borrow::Cow;
@@ -44,7 +37,7 @@ fn main() {
     if args.first().map(String::as_str) == Some("config") {
         std::process::exit(cli::run(&args[1..]));
     }
-    // `minimal-terminal skills ...`: built-in Claude Code skills to install on request (src/builtin_skills.rs); never opens a window.
+    // `minimal-terminal skills ...`: built-in Claude Code skills to install on request (src/skills/builtin_skills.rs); never opens a window.
     if args.first().map(String::as_str) == Some("skills") {
         std::process::exit(skills::builtin_skills::run(&args[1..]));
     }
@@ -56,7 +49,7 @@ fn main() {
     if args.first().map(String::as_str) == Some("team") {
         std::process::exit(bot::team::run(&args[1..]));
     }
-    // `minimal-terminal usage tee`: Claude Code statusLine command (src/usage.rs); never opens a window.
+    // `minimal-terminal usage tee`: Claude Code statusLine command (src/bot/usage.rs); never opens a window.
     if args.first().map(String::as_str) == Some("usage") {
         std::process::exit(bot::usage::run(&args[1..]));
     }
@@ -70,7 +63,7 @@ fn main() {
     bot::bot::spawn_seed_samples();
     // config.schema.json next to config.yaml (editor completion / AI tooling); background too.
     let _ = std::thread::Builder::new().name("write-schema".into()).spawn(settings::config::write_schema_file);
-    gpui_kit::application().with_assets(agent_icons::IconAssets).run(|cx: &mut App| {
+    gpui_kit::application().with_assets(ui::agent_icons::IconAssets).run(|cx: &mut App| {
         gpui_kit::init(cx);
         workspace::apply_theme_mode(cx);
         cx.text_system()

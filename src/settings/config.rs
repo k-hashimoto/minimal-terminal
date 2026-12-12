@@ -294,7 +294,7 @@ pub struct UiConfig {
     /// How the dividers between split panes are drawn.
     pub pane_border: PaneBorder,
     /// Agent detection rules (first match wins); `[]` = no icons.
-    pub group_icons: Vec<crate::agent_icons::IconRule>,
+    pub group_icons: Vec<crate::ui::agent_icons::IconRule>,
 }
 
 /// `ui.tab_layout`: where the group tabs are.
@@ -905,7 +905,7 @@ fn merge_maps(base: &mut Mapping, over: Mapping) {
 /// directory of the file the value was written in). `~` and absolute stay.
 fn absolutize_paths(root: &mut Mapping, dir: &std::path::Path) {
     if let Some(Value::Mapping(ui)) = root.get_mut("ui") {
-        crate::agent_icons::absolutize(ui, dir);
+        crate::ui::agent_icons::absolutize(ui, dir);
     }
     let Some(Value::Mapping(w)) = root.get_mut("window") else { return };
     let Some(Value::Mapping(b)) = w.get_mut("background_image") else { return };
@@ -1134,7 +1134,7 @@ fn read_ui(m: &Mapping, out: &mut UiConfig) {
         }
     }
     if let Some(v) = m.get("group_icons").filter(|v| !v.is_null()) {
-        out.group_icons = crate::agent_icons::parse_rules(v);
+        out.group_icons = crate::ui::agent_icons::parse_rules(v);
     }
     if let Some(v) = field::<f32>(m, "ui", "sidebar_width") {
         if v.is_finite() && (SIDEBAR_WIDTH_MIN..=SIDEBAR_WIDTH_MAX).contains(&v) {

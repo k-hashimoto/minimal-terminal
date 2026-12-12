@@ -8,12 +8,12 @@ minimal-terminal に、ターミナルペインと並ぶ **エディタペイン
 - 実装: `workspace.rs` の `enum Pane { Term(Entity<TerminalPane>), Edit(Entity<EditorPane>) }`。`Node::Leaf` / `TabState.active` はこの enum を持つ。ターミナルの挙動は変えない。
 - テキスト保持は `ropey` (行末は LF のみ扱う設定)。UTF-8 のみ。
 - 構成:
-  - `src/buffer.rs`: 純粋ロジック (rope、カーソル/選択、undo/redo、LF/CRLF・BOM、表示桁計算、折り返し・描画セグメント)。単体テスト対象。
-  - `src/editor.rs`: gpui の `EditorPane` (描画・キー/マウス/IME・ファイル読み書き)。
-  - `src/prompt.rs`: 1行入力 `LineInput` とパス解決 (`~` 展開など)。
+  - `src/editing/buffer.rs`: 純粋ロジック (rope、カーソル/選択、undo/redo、LF/CRLF・BOM、表示桁計算、折り返し・描画セグメント)。単体テスト対象。
+  - `src/editing/editor.rs`: gpui の `EditorPane` (描画・キー/マウス/IME・ファイル読み書き)。
+  - `src/pane/prompt.rs`: 1行入力 `LineInput` とパス解決 (`~` 展開など)。
   - `src/workspace.rs`: ペイン種別、パス入力ミニプロンプト、未保存確認ダイアログ、外部変更の定期確認、セッションの保存・復元。
-  - `src/diskwatch.rs`: 外部変更の判定 (純粋なファイルロジック)。
-  - `src/session.rs`: セッション (`session.json`) のデータ・検証・原子的書き込み (純粋ロジック)。
+  - `src/editing/diskwatch.rs`: 外部変更の判定 (純粋なファイルロジック)。
+  - `src/pane/session.rs`: セッション (`session.json`) のデータ・検証・原子的書き込み (純粋ロジック)。
 
 ## 段階1 (実装済み)
 
@@ -44,12 +44,12 @@ minimal-terminal に、ターミナルペインと並ぶ **エディタペイン
 
 ## 段階2-a (実装済み): シェル連携
 
-### `mt-edit` (`src/bin/mt-edit.rs`、`src/ipc_proto.rs`、`src/ipc.rs`)
+### `mt-edit` (`src/bin/mt-edit.rs`、`src/pane/ipc_proto.rs`、`src/pane/ipc.rs`)
 - 使い方: `mt-edit [--wait] [--here | --split right|down|left|up] [+行] <path>...` (`+行` は直後のパスに効く。最大 8 ファイル)。パスは `mt-edit` 側で cwd 基準の絶対パス (字句的に `.`/`..` を整理、シンボリックリンクは維持、存在確認なし) にして送る。
 - **ソケット**: アプリ起動時に `$XDG_RUNTIME_DIR/minimal-terminal/ipc-<pid>.sock`、無ければ `~/.config/minimal-terminal/run/ipc-<pid>.sock` を作る (PID 入りなので複数インスタンスが衝突しない。`sun_path` 上限のため 100 バイト超なら無効化して警告)。親ディレクトリは実ディレクトリ (シンボリックリンク不可) で `0700`、ソケットは `0600`。起動時に、接続拒否になる古い `ipc-*.sock` を削除。終了時に自分のソケットを削除。
 - **環境変数** (ターミナルペインのシェル、`terminal.env` より優先): `MINIMAL_TERMINAL_IPC=<ソケット>`、`MINIMAL_TERMINAL_PANE=<ペインの EntityId>`、`PATH` の先頭に `current_exe()` のディレクトリ (`.app` の `Contents/MacOS` を含む。`terminal.env` に `PATH` があればそれを基底に)。`ipc::shell_env` が純粋関数として合成。
 - **プロトコル** (1 接続 = 1 要求): クライアントが JSON 1 行 `{"v":1,"op":"open","pane":123,"wait":true,"files":[{"path":"/abs","line":12}]}` を送る。サーバは JSON 行で `{"ok":true}` / `{"ok":false,"error":"…"}`、`wait` のときは最後に `{"event":"closed"}`。サイズ上限 64KiB、`deny_unknown_fields` で型検証、`v`/`op`/ファイル数 (1–8)/パス (絶対・4096B・NUL 不可)/行 (1–10,000,000) を検証。読み込みは 5 秒でタイムアウト、同時接続は 32 まで。
-- **動作** (`Workspace::handle_ipc`): 全ファイルを先に読み込み、1 つでも失敗 (ディレクトリ・不正 UTF-8) なら何も開かずエラー応答。**再利用** (従来は常に分割していた。設定では変えられない): 1 つ目のファイルについて、(a) すでに同じファイル (シンボリックリンク解決後に同一) を開いているエディタがどこかにあればそこへフォーカス (最優先。`+行` も有効)、(b) なければ呼び出し元ペイン (`MINIMAL_TERMINAL_PANE`。無ければアクティブペイン) があるタブのエディタペインのうち **最後にフォーカスしたもの** (フォーカス履歴 `Workspace::editor_mru`。一度もフォーカスしていなければタブ内の最初のエディタ。別タブのエディタは対象外) のバッファを要求ファイルに入れ替える (新規ペインなし)、(c) そのタブにエディタが 1 つもなければ `editor.open_split` (auto|right|down|left|up、既定 auto。left/up は新エディタが呼び出しペインの左/上 = `Node::split` の `before`) の向きで呼び出し元ペインに分割して新規エディタを開く (ペインが既に無ければアクティブペイン)。**auto**: 呼び出しペインの祖先に「子が左右に並ぶ分割」(= 縦の境界線で区切られたペイン群。`Axis::Horizontal`) が 1 つでもあれば、呼び出しペインを上下に分割して **下側** にエディタを開く (これ以上横幅を狭くしない)。無い (分割なし / 上下の分割のみ) なら右。right/down は常にその向き。「縦に分割している」は「左右に並んだペイン (縦線で分割)」の意味に解釈する。向きは 1 リクエストにつき最初の分割で 1 回だけ決め (`OpenJob.axis`)、2 つ目以降は同じ向きで前のエディタに続けて分割する (auto で下なら 1 つ目の下に続く。連鎖分割。同一ファイルの重複は無視)。純粋な判定は `src/openplan.rs` (`pick_target` / `decide` / `split_axis`)、祖先の走査は `Node::in_side_by_side`。入れ替え (`EditorPane::replace_file`): バッファ・パス・ディスク記録 (外部変更の監視対象)・シンタックス言語・タイトル・スクロール/検索状態を新ファイルに更新し、undo/redo 履歴は破棄。セッション保存は常に現在のパスを書くので復元対象も新ファイルになる。入れ替え対象に未保存の変更がある場合は未保存確認ダイアログ (「保存して入れ替え (Enter) / 保存せず入れ替え (D) / キャンセル (Esc)」) を出し、その間 mt-edit は応答待ち。キャンセル・保存失敗 (無題バッファは保存先未定のため失敗扱い、外部変更の衝突含む)・別のダイアログが既に開いている場合は何も入れ替えず `{"ok":false,...}` を返す (mt-edit は終了コード 1 とメッセージ)。2 つ目以降のファイルはダイアログ後に続けて開く。`+行` はカーソルをその行頭へ。確認ダイアログ/プロンプト表示中は開くがフォーカスは奪わない。
+- **動作** (`Workspace::handle_ipc`): 全ファイルを先に読み込み、1 つでも失敗 (ディレクトリ・不正 UTF-8) なら何も開かずエラー応答。**再利用** (従来は常に分割していた。設定では変えられない): 1 つ目のファイルについて、(a) すでに同じファイル (シンボリックリンク解決後に同一) を開いているエディタがどこかにあればそこへフォーカス (最優先。`+行` も有効)、(b) なければ呼び出し元ペイン (`MINIMAL_TERMINAL_PANE`。無ければアクティブペイン) があるタブのエディタペインのうち **最後にフォーカスしたもの** (フォーカス履歴 `Workspace::editor_mru`。一度もフォーカスしていなければタブ内の最初のエディタ。別タブのエディタは対象外) のバッファを要求ファイルに入れ替える (新規ペインなし)、(c) そのタブにエディタが 1 つもなければ `editor.open_split` (auto|right|down|left|up、既定 auto。left/up は新エディタが呼び出しペインの左/上 = `Node::split` の `before`) の向きで呼び出し元ペインに分割して新規エディタを開く (ペインが既に無ければアクティブペイン)。**auto**: 呼び出しペインの祖先に「子が左右に並ぶ分割」(= 縦の境界線で区切られたペイン群。`Axis::Horizontal`) が 1 つでもあれば、呼び出しペインを上下に分割して **下側** にエディタを開く (これ以上横幅を狭くしない)。無い (分割なし / 上下の分割のみ) なら右。right/down は常にその向き。「縦に分割している」は「左右に並んだペイン (縦線で分割)」の意味に解釈する。向きは 1 リクエストにつき最初の分割で 1 回だけ決め (`OpenJob.axis`)、2 つ目以降は同じ向きで前のエディタに続けて分割する (auto で下なら 1 つ目の下に続く。連鎖分割。同一ファイルの重複は無視)。純粋な判定は `src/ui/openplan.rs` (`pick_target` / `decide` / `split_axis`)、祖先の走査は `Node::in_side_by_side`。入れ替え (`EditorPane::replace_file`): バッファ・パス・ディスク記録 (外部変更の監視対象)・シンタックス言語・タイトル・スクロール/検索状態を新ファイルに更新し、undo/redo 履歴は破棄。セッション保存は常に現在のパスを書くので復元対象も新ファイルになる。入れ替え対象に未保存の変更がある場合は未保存確認ダイアログ (「保存して入れ替え (Enter) / 保存せず入れ替え (D) / キャンセル (Esc)」) を出し、その間 mt-edit は応答待ち。キャンセル・保存失敗 (無題バッファは保存先未定のため失敗扱い、外部変更の衝突含む)・別のダイアログが既に開いている場合は何も入れ替えず `{"ok":false,...}` を返す (mt-edit は終了コード 1 とメッセージ)。2 つ目以降のファイルはダイアログ後に続けて開く。`+行` はカーソルをその行頭へ。確認ダイアログ/プロンプト表示中は開くがフォーカスは奪わない。
 - **`--here`** (IPC `open` の `here: true`。`split` と併用不可、`parse_request` が拒否。mt-edit も終了コード 2): 1 つ目の新規ファイルを呼び出し **ターミナルペインそのもの** に表示する (`Workspace::open_files` の `here` → `OpenJob.here`)。ツリー上の `Pane::Term` リーフを新しい `Pane::Edit` に差し替え (`Workspace::cover_term` / `swap_leaf` / `Node::replace_leaf`。位置・タブのアクティブ・ペイン数は不変、タブの最大化状態は解除)、元のターミナルは `Workspace::covered` (エディタ id → ターミナル) に生きたまま保持する (PTY・履歴・実行中プロセスはそのまま)。エディタペインが閉じると `close_pane` → `uncover_term` が同じ位置にターミナルを戻してフォーカスする (`--wait` の応答は通常どおり閉じた時点)。裏のシェルが先に終了したら `covered` から外すだけで、エディタを閉じるとペインごと閉じる。エディタがタブ/グループごと閉じられたら `drop_orphan_covered` が裏のシェルを `shutdown` する。呼び出し元がターミナルでない/見つからない場合は通常の動作 (再利用/分割)。(a) 同一ファイルが開いていればフォーカスのみ。`covered` のターミナルは `all_panes()` に含まれないため、セッション保存の対象外 (エディタのファイルとして保存・復元)。2 つ目以降は前のエディタに続けて分割。
 - **`--split DIR`** (`--split=DIR` 可。IPC `open` の `split` フィールド、`right|down|left|up` 以外は拒否): `Workspace::open_files` の `forced` (ファイルツリー右クリックと共通)。その 1 回だけ `editor.open_split` を無視し、(b) の入れ替えを行わず常に呼び出しペインの指定側へ新規分割する。(a) 同一ファイルが開いていればフォーカスのみ。2 つ目以降は従来どおり前のエディタに続けて同じ向きで分割。
 - **`--wait`**: ペイン/タブ/グループが閉じられた時点 (保存して閉じる・破棄して閉じる どちらも)、または **ペインが別のファイルに入れ替えられた時点** で、そのファイルは閉じられた扱いで `closed` を返し 0 終了 (入れ替えで置き換えられたファイルを待っていた別の `mt-edit --wait` も 0 で終了する。`Waiters::release`)。新しく開いたファイルへの `--wait` は、そのペインが閉じる/さらに別ファイルに入れ替わるまで待つ。複数ファイルは全部閉じるまで。アプリ終了・接続切断は `closed` が来ないまま EOF になり、クライアントは 3 で終了。終了コード: 0 成功 / 1 接続失敗・拒否 / 2 使い方 / 3 待機中の切断。
@@ -63,7 +63,7 @@ minimal-terminal に、ターミナルペインと並ぶ **エディタペイン
 
 ## 段階2-b (実装済み): 検索・置換とシンタックスハイライト
 
-### 検索・置換 (`src/search.rs` = 純粋ロジック、UI は `editor.rs` の `render_bar` など)
+### 検索・置換 (`src/editing/search.rs` = 純粋ロジック、UI は `editor.rs` の `render_bar` など)
 - `Cmd+F` でペイン下部にインライン検索バー (行高 + 8px、置換欄を出すと 2 行)。`Cmd+Opt+F` で置換欄つき。`Esc` で閉じる。`Cmd+G` / `Cmd+Shift+G` で次/前 (バーが閉じていても、エディタにフォーカスがあれば開いて移動)。検索欄の `Enter` / `Shift+Enter` も次/前。トグル: `Cmd+Opt+C` 大文字小文字 / `Cmd+Opt+R` 正規表現 / `Cmd+Opt+W` 単語単位 (バーのボタンも同じ)。置換欄 `Enter` = 現在の一致を置換して次へ、`Cmd+Opt+Enter` またはボタン = すべて置換。`Tab` で検索欄 ↔ 置換欄。
 - キーボードの行き先: バーの入力欄にフォーカスがある間 (`SearchModel.field` が `Some`)、通常の文字入力 / IME (`replace_text_in_range`) / `Cmd+V` はバーの `LineInput` へ。バッファには届かない。本文をクリックすると `field = None` (バーは開いたまま)。バッファとバーは同じ `FocusHandle` / 同じ IME ハンドラを共有する。
 - 選択範囲があれば (1 行・200 文字以内) 初期クエリ (正規表現モードならエスケープ)。クエリ入力ごとにインクリメンタルに、バーを開いた時 (または直近の明示的な移動) のカーソル位置以降の最初の一致を選択する (文書端で折り返し)。現在の一致 = 選択範囲と一致範囲が等しいもの。
@@ -72,9 +72,9 @@ minimal-terminal に、ターミナルペインと並ぶ **エディタペイン
 - 一致のキャッシュ: `SearchModel.refresh` が (クエリ, オプション, `Buffer::revision`) の変化時だけ、全文のコピーと一致リストを作り直す。画面描画のたびに `refresh` を呼ぶので編集に追従する。一致リスト (件数・`3/12`) は先頭 `MATCH_LIMIT` = 1000 件までで、超えると `1000+` / `?/1000+`。ハイライトは可視範囲だけを `Regex::find_at` で別に探すので 1000 件を超えても表示される。すべて置換は全件対象。巨大バッファでの全文コピーは編集 1 回ごとに発生する (上限は設けていない。GitHub issue で管理)。
 - 配色: `theme.editor.search_match` / `search_current` (背景)。描画順は 一致 → 選択 → 現在の一致 → 文字。
 
-### シンタックスハイライト (`src/syntax.rs`)
-- `tree-sitter` 0.27 + 言語別 grammar クレート。拡張子 (と `Gemfile` / `.zshrc` などのファイル名) から `Lang::from_path`。対応: Rust, Python, JavaScript (JSX), TypeScript, TSX, JSON, YAML, TOML, Markdown (ブロック + 行内 + コードフェンス), Bash, HTML, CSS, Go, C, C++, Java, Ruby, Terraform/HCL (`.tf` `.tfvars` `.hcl`、`tree-sitter-hcl`。同梱の highlight query が無いので `src/syntax.rs` の `HCL_HIGHLIGHTS` が自前), Dockerfile (`tree-sitter-containerfile`。ファイル名 `Dockerfile` / `Dockerfile.*` / `*.dockerfile` / `Containerfile`、大文字小文字無視。`tree-sitter-dockerfile` 0.2 は tree-sitter 0.20 依存で 0.27 と共存できないため不採用)。**SQL は自前 lexer で対応** (`src/sqllex.rs`、Jinja・BigQuery 含む。下の「SQL の字句解析」)。`tree-sitter-sequel` は rlib 13.5MB・バイナリ +約13MB のため不採用、`tree-sitter-sql-bigquery` は tree-sitter <0.23 依存で共存不可。
-- SQL の字句解析 (`src/sqllex.rs`, `Lang::Sql`): `Syntax` は `Engine::{TreeSitter, Lexer}` の enum。Lexer は `Buffer::revision` が変わるたびに全文 (`contents()`) を 1 回字句解析し、ソート済み・非重複の `(開始, 終了, Cat)` を保持する (増分化はしない。約 1MB で 15ms 程度 @release)。`highlights` は `partition_point` で可視窓の範囲だけを塗るので、窓が複数行コメントの途中から始まっても正しい。
+### シンタックスハイライト (`src/editing/syntax.rs`)
+- `tree-sitter` 0.27 + 言語別 grammar クレート。拡張子 (と `Gemfile` / `.zshrc` などのファイル名) から `Lang::from_path`。対応: Rust, Python, JavaScript (JSX), TypeScript, TSX, JSON, YAML, TOML, Markdown (ブロック + 行内 + コードフェンス), Bash, HTML, CSS, Go, C, C++, Java, Ruby, Terraform/HCL (`.tf` `.tfvars` `.hcl`、`tree-sitter-hcl`。同梱の highlight query が無いので `src/editing/syntax.rs` の `HCL_HIGHLIGHTS` が自前), Dockerfile (`tree-sitter-containerfile`。ファイル名 `Dockerfile` / `Dockerfile.*` / `*.dockerfile` / `Containerfile`、大文字小文字無視。`tree-sitter-dockerfile` 0.2 は tree-sitter 0.20 依存で 0.27 と共存できないため不採用)。**SQL は自前 lexer で対応** (`src/editing/sqllex.rs`、Jinja・BigQuery 含む。下の「SQL の字句解析」)。`tree-sitter-sequel` は rlib 13.5MB・バイナリ +約13MB のため不採用、`tree-sitter-sql-bigquery` は tree-sitter <0.23 依存で共存不可。
+- SQL の字句解析 (`src/editing/sqllex.rs`, `Lang::Sql`): `Syntax` は `Engine::{TreeSitter, Lexer}` の enum。Lexer は `Buffer::revision` が変わるたびに全文 (`contents()`) を 1 回字句解析し、ソート済み・非重複の `(開始, 終了, Cat)` を保持する (増分化はしない。約 1MB で 15ms 程度 @release)。`highlights` は `partition_point` で可視窓の範囲だけを塗るので、窓が複数行コメントの途中から始まっても正しい。
   - 二層構造: Jinja (`{{ }}` `{% %}` `{# #}`) が外側。SQL の状態 (文字列/コメント/バッククォート識別子の中) は Jinja ブロックをまたいで保持され、ブロックの後で再開する。`{# #}` は区切りも含め全体 Comment。`{{ }}` `{% %}` の区切りは Punctuation、`{% %}` の先頭語と `if/for/in/not/and/or/...` は Keyword、`ident(` と `|` の後は Function、文字列・数値は String / Number、`true/false/none` は Constant。`{% raw %}` 〜 `{% endraw %}` の間は `{% endraw %}` 以外の Jinja を認識しない (中は普通の SQL)。未終端は EOF まで。
   - SQL: 大文字小文字無視の語表 (標準 SQL + BigQuery + PostgreSQL の和集合、`words()`)。`LEFT` `IF` `REPLACE` と型 `DATE` `TIMESTAMP` `ARRAY` `STRUCT` などは `(` が続けば Function、それ以外の `ident(` も Function。`"..."` は文字列、`#` / `--` は行コメント、`/* */` は入れ子なし、`'''` `"""` 三連引用符、接頭辞 `r b rb br` (r 付きはバックスラッシュ無効)、バッククォート識別子と `@param` は Variable。引用符 1 つの文字列/バッククォートは改行で終わる (閉じ忘れで以降が全部文字列色になるのを防ぐ)。
   - 色は既存の `Cat` を再利用 (テーマ/設定/スキーマの変更なし)。方言設定・言語上書き・Markdown フェンスの `sql` は未対応 (後続)。
@@ -88,7 +88,7 @@ minimal-terminal に、ターミナルペインと並ぶ **エディタペイン
 
 ## 段階2-c (実装済み): 外部変更・インデント・名前を付けて保存・セッション復元
 
-### 外部でのファイル変更の検知 (`src/diskwatch.rs`、UI は `editor.rs`、定期確認は `workspace.rs::watch_files`)
+### 外部でのファイル変更の検知 (`src/editing/diskwatch.rs`、UI は `editor.rs`、定期確認は `workspace.rs::watch_files`)
 - 各エディタペインは、最後に読み込んだ/書き込んだ時点のディスク状態 `DiskRecord` (mtime・サイズ・内容ハッシュ) を持つ。`Workspace` が約 1 秒ごと (とウィンドウがアクティブになったとき) に全エディタの `poll_external` を呼び、`DiskRecord::check` で現在のディスクと比べる。
 - 判定: mtime/サイズが同じ → 変更なし。違っても **内容ハッシュが同じなら変更なし** (touch)。内容が違う → `Modified`。ファイルが無い → `Deleted` (削除・移動)。パスが元々無かったバッファは、ファイルが現れるまで何も報告しない。自分の保存は、書き込み直後に `DiskRecord::after_io` で記録し直すので変更として扱わない。stat/読み込みが失敗したとき (権限など) は報告しない。
 - 対処 (`diskwatch::decide`): 未変更バッファの `Modified` → 自動で再読み込み (`Buffer::reload_from`: カーソルの行/桁とスクロール位置を可能な限り保持、undo 履歴は破棄、シンタックス木は作り直し)。ステータスバーに「外部の変更を再読み込みしました: <名前>」を 6 秒表示。未保存の変更ありの `Modified` → 競合: ペイン上部に警告バー「ファイルが外部で変更されました」。`Deleted` → 警告バー「ファイルが削除または移動されました (保存すると再作成されます)」(未変更でも)。
@@ -117,7 +117,7 @@ minimal-terminal に、ターミナルペインと並ぶ **エディタペイン
 - `prompt::check_save_target`: 親ディレクトリが無い → エラー表示 (プロンプトは閉じない)。ディレクトリを指定 → エラー。現在のパスと同じ → 通常の保存 (外部変更の確認つき)。別の既存ファイル → 「already exists - press Enter again to overwrite」で 2 回目の Enter で上書き。
 - 保存に成功したらバッファのパスを新しいパスにし、タイトル・拡張子→シンタックスの判定・外部変更の監視対象が新しいパスに切り替わる (undo 履歴・カーソルは維持)。失敗したら元のパスのまま。古いファイルは残る。
 
-### 巨大ファイルのサイズ警告 (`src/largefile.rs`)
+### 巨大ファイルのサイズ警告 (`src/editing/largefile.rs`)
 - 設定 `editor.large_file_warn_bytes` (既定 20971520、0 = 無効、上限 1 TiB、不正値は項目単位で既定+警告)。判定 `largefile::exceeds(len, threshold)`: `threshold != 0 && len > threshold` (ちょうど同じなら警告しない)。サイズは `metadata().len()` (通常ファイルのみ。存在しない/ディレクトリは対象外) で、**読み込む前**に取得する。
 - 対話経路 (確認ダイアログ `LargeState`。表示 = 「このファイルは XX.X MB です。開きますか? Enter=開く / Esc=キャンセル」。未保存確認と同じ見た目): パス入力欄 (`commit_prompt`: 入力欄を閉じてダイアログ、Enter で読み込み)、ファイルツリーと `mt-edit` (`open_files`: しきい値超のファイルは `Plan::Large` として読み込まずに計画へ入れ、`run_open_job` が順番が来たところでダイアログを出す。Enter で読み込んで `Plan::New` に置き換えて続行)。キャンセル/別ダイアログが開いている場合は `Reply::err("not opened: cancelled ...")` (mt-edit は終了コード 1、`--wait` も終了。ファイルツリーは通知しない)。
 - **順序** (mt-edit の入れ替え): サイズ確認 → 未保存の確認。サイズ確認はエディタに触れる前に行い、キャンセルなら未保存エディタは何も変わらない。複数ファイルは順に 1 件ずつ確認。
@@ -128,7 +128,7 @@ minimal-terminal に、ターミナルペインと並ぶ **エディタペイン
 ### ファイルツリーから開く (`docs/filetree-spec.md`)
 - `mt-edit` の「開く」処理は `Workspace::open_files(files, anchor, wait, reply)` に共通化した。`handle_ipc` はこれを呼ぶだけで、ファイルツリー (`tree_open`) も同じ関数を使う (同一ファイル優先 → 最後にフォーカスしたエディタの入れ替え → 分割。基準 `anchor` = 現在選択中のグループのアクティブなタブのアクティブペイン)。エラー (UTF-8 以外など) は `reply` 経由でステータスバーに表示する。
 
-### セッション復元 (`src/session.rs`、`workspace.rs::snapshot` / `restore_session`)
+### セッション復元 (`src/pane/session.rs`、`workspace.rs::snapshot` / `restore_session`)
 - 保存先は **常に** `~/.config/minimal-terminal/state/session.json` (`--config` / 環境変数で別の設定を使っても同じ)。一時ファイル (同じディレクトリ、`0600`) に書いて `rename` する原子的な書き込み。ディレクトリは無ければ作る。
 - 保存タイミング: 終了時 (`Cmd+Q`・ウィンドウの閉じるボタン。未保存確認の後) と、状態が変わってから最大 `session.save_interval_secs` 秒 (既定 2) 後。実装は間隔ごとにスナップショットを作り、前回書いた内容と違うときだけ書き込む (カーソル移動・スクロールも状態に含まれる)。最後のペインを閉じて終了する場合は書き込まず、直前の保存が残る。
 - 内容 (`version` = 1): グループ (名前・順序・選択中)、各グループのタブ (固定タイトル・選択中のタブ)、ペイン分割の木 (方向 `right`/`down`・各子の割合 `ratios`)、フォーカスしているペイン (葉の順の index)、ターミナルペイン = シェルの最後の作業ディレクトリ (macOS は `proc_pidinfo`。取得できなければ省略)、エディタペイン = ファイルのパス・カーソル (行/桁)・スクロール (`top`/`left`)。**未保存の内容は保存しない**。パスの無い (無題) エディタは、保存時にターミナルペイン (cwd なし) として記録する。折り返しは `editor.wrap` の全体設定でペインごとの状態ではないため保存しない。実行中のコマンド・スクロールバックは保存しない。`version` は 1 のまま、省略可能なフィールド `sidebar` (`groups`|`files`)・`filetree_expanded` (展開中ディレクトリの絶対パス、最大 500)・`sidebar_open` (bool)・`sidebar_width` (px。ドラッグで変えたときだけ。`SIDEBAR_WIDTH_MIN..MAX` に丸める。あれば `ui.sidebar_width` に優先)・`window` (`width`/`height`/`x`/`y`/`mode` = windowed|maximized|fullscreen。`session.restore_window` が true のときだけ書く) を追加した (無い古いファイルもそのまま読める。古いビルドは未知のキーを無視する)。`window` のサニタイズ: 幅/高さが非有限・0 以下なら `window` ごと破棄、`200x120`〜`16384` に丸める、座標が非有限・片方欠け・`±100000` 超なら位置だけ破棄。最大化/フルスクリーンのサイズ・位置は gpui の `WindowBounds::Maximized/Fullscreen(b)` の復帰用 bounds。選択中のグループ/タブ/ペインは従来どおり保存済みで、範囲外は丸める。
@@ -144,13 +144,13 @@ minimal-terminal に、ターミナルペインと並ぶ **エディタペイン
 Markdown ファイル (`Lang::Markdown` と同じ判定: `md` / `markdown` / `mdx`) で、編集表示とプレビューを同じペイン内で切り替える。
 
 - 操作: ペイン左上の「Preview」/「Edit」ボタン、`Cmd+Shift+V` (`keybindings.editor_toggle_preview`)、メニュー「Editor」›「Toggle Markdown Preview」。Markdown 以外のファイルではボタンを出さず、ショートカットは通知のみ。
-- 描画: セルグリッドの装飾ではなく、別の gpui 要素ツリー (縦スクロールの列) を編集の行描画の代わりに表示する (`src/markdown_view.rs`)。パースは `pulldown-cmark` (default features なし。`src/markdown_preview.rs` が純粋なブロックモデルに変換)。
+- 描画: セルグリッドの装飾ではなく、別の gpui 要素ツリー (縦スクロールの列) を編集の行描画の代わりに表示する (`src/editing/markdown_view.rs`)。パースは `pulldown-cmark` (default features なし。`src/editing/markdown_preview.rs` が純粋なブロックモデルに変換)。
 - 状態の保持: バッファ・カーソル・選択・スクロール位置・undo は一切触らない (表示だけを切り替える)。プレビュー中はテキスト編集・検索・貼り付けなどを無効にし、スクロールだけを受ける。戻すと編集前と同じ位置から続けられる。
 - 未保存の編集を反映する (ディスクではなくバッファから描画する)。ファイル監視 (diskwatch) には関与しないので競合しない。
 - 対象: 見出し、段落、太字・斜体、ネストしたリスト、引用、リンク (色+下線。開く操作はなし)、インラインコード、水平線、コードフェンス (`Lang::from_fence_name` でシンタックスハイライト。未対応言語は無着色)、表 (列寄せ対応)、チェックボックス (☑/☐)、取り消し線。画像と生 HTML は文字として表示 (`[image: url]`)。
 - 色はテーマ (前景・背景・`editor.syntax`) から導出し、ダーク/ライトの両方で読める。
 - 性能: 表示中だけ描画し、バッファのリビジョンが変わらない間はパース結果を使い回す。2000 行を超えるコードフェンスはハイライトしない。
-- コピー: プレビュー上でドラッグして文字を選択し、`Cmd+C` でコピーできる。ダブルクリック=単語、トリプルクリック=段落/コード1行、`Shift+クリック`=範囲拡張、`Cmd+A`=全選択、ペインの上下端 (24px 以内) までドラッグするとスクロール (ペインの外ではイベントが届かないため端の手前で判定する)。選択は段落・見出し・表のセル・コードの各行を「1 行のかたまり (run)」として文書順に並べ、`StyledText` のレイアウトでヒットテストする (`src/markdown_view.rs` の `Runs`)。コピー結果は表示テキスト (Markdown 記号なし) で、かたまりの間は改行で区切る。バッファのリビジョンが変わる/プレビューを切り替えると選択は解除する。貼り付け・切り取りはプレビューが読み取り専用なので無効のまま。
+- コピー: プレビュー上でドラッグして文字を選択し、`Cmd+C` でコピーできる。ダブルクリック=単語、トリプルクリック=段落/コード1行、`Shift+クリック`=範囲拡張、`Cmd+A`=全選択、ペインの上下端 (24px 以内) までドラッグするとスクロール (ペインの外ではイベントが届かないため端の手前で判定する)。選択は段落・見出し・表のセル・コードの各行を「1 行のかたまり (run)」として文書順に並べ、`StyledText` のレイアウトでヒットテストする (`src/editing/markdown_view.rs` の `Runs`)。コピー結果は表示テキスト (Markdown 記号なし) で、かたまりの間は改行で区切る。バッファのリビジョンが変わる/プレビューを切り替えると選択は解除する。貼り付け・切り取りはプレビューが読み取り専用なので無効のまま。
 - 範囲外: 画像の描画、スクロール同期 (分割ビュー自体は下の「分割表示」)、プレビュー上での編集、エクスポート。
 - Mermaid (第2段階): ` ```mermaid ` フェンスを図として表示する。`mermaid-rs-renderer` (MIT、純 Rust、default features なし) で SVG にし、gpui の画像 (SVG) として描く。描画はバックグラウンドスレッドで行い、ソースのハッシュをキーにペイン内でキャッシュする (同じ図は再描画しない)。描画中はコードブロックを出し、完了で図に差し替える。構文エラーなどで失敗したら、コードブロックのまま下に小さな控えめな文字で理由 (`Mermaid: …`) を出す。図は白背景で描かれる (テーマには追従しない)。
 

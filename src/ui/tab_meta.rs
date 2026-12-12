@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::agent_icons::ProcInfo;
+use crate::ui::agent_icons::ProcInfo;
 
 /// What a group row shows next to its name.
 #[derive(Clone, Debug, Default, PartialEq)]

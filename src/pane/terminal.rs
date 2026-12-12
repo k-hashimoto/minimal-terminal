@@ -144,7 +144,7 @@ pub struct TerminalPane {
     /// Process id of the shell (for its working directory).
     pid: u32,
     /// Foreground process group of the PTY (sidebar agent icons); polled by the workspace.
-    pub probe: Option<Arc<crate::agent_icons::Probe>>,
+    pub probe: Option<Arc<crate::ui::agent_icons::Probe>>,
     /// IME composition (uncommitted) text, shown inline at the cursor.
     marked: Option<String>,
     /// Caret inside the marked text (UTF-16 offsets into it).
@@ -337,7 +337,7 @@ impl TerminalPane {
         let pid = pty.child().id();
         let probe = {
             use std::os::fd::AsRawFd;
-            crate::agent_icons::Probe::new(pty.file().as_raw_fd()).map(Arc::new)
+            crate::ui::agent_icons::Probe::new(pty.file().as_raw_fd()).map(Arc::new)
         };
         let event_loop =
             EventLoop::new(term.clone(), listener, pty, false, false).expect("event loop");

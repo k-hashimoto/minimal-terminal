@@ -19,10 +19,10 @@ use crate::bot::botedit::{self, EditForm, EditState, Pending};
 use crate::bot::botpanel::{self, ClonePhase, NbField, NewBotForm, NewBotPlan};
 use crate::settings::config::{self, PaneBorder};
 use crate::editing::editor::{self, EditorPane};
-use crate::filetree::{self, Nav, Row, RowKind};
+use crate::ui::filetree::{self, Nav, Row, RowKind};
 use crate::pane::ipc::{self, Incoming};
 use crate::pane::ipc_proto::{canon_key, Reply, Request};
-use crate::openplan::{self, Dest, Waiters};
+use crate::ui::openplan::{self, Dest, Waiters};
 use crate::editing::largefile;
 use crate::pane::prompt::{self, LineInput, SaveTarget};
 use crate::pane::session;
@@ -147,7 +147,7 @@ struct AgentSession {
     uid: u64,
     group: String,
     tab: String,
-    rule: &'static crate::agent_icons::IconRule,
+    rule: &'static crate::ui::agent_icons::IconRule,
     activity: Option<crate::bot::bot::Activity>,
 }
 
@@ -252,8 +252,8 @@ fn agent_brand_color(name: &str) -> Option<u32> {
 ///
 /// gpui's `svg()` paints nothing unless the element itself has a `text_color` (it does not
 /// inherit the parent's), so `color` is set on the svg explicitly.
-fn group_icon_slot(rule: Option<&crate::agent_icons::IconRule>, color: Hsla) -> gpui_kit::Div {
-    use crate::agent_icons::Icon;
+fn group_icon_slot(rule: Option<&crate::ui::agent_icons::IconRule>, color: Hsla) -> gpui_kit::Div {
+    use crate::ui::agent_icons::Icon;
     let slot = div().flex_none().size(px(GROUP_ICON_PX));
     let Some(rule) = rule else { return slot };
     match &rule.icon {
@@ -409,7 +409,7 @@ fn tab_name(t: &TabState, cx: &App, max_units: usize) -> String {
         Some(M::Program) => {
             let procs = term.as_ref().and_then(|p| p.read(cx).probe.as_ref().map(|pr| pr.procs())).unwrap_or_default();
             let agent = config::get().ui.group_icons.iter().find(|r| r.name == "claude" && r.matches_any(&procs));
-            match (agent, crate::agent_icons::program_name(&procs)) {
+            match (agent, crate::ui::agent_icons::program_name(&procs)) {
                 (Some(_), _) => "claude code".into(),
                 (None, Some(n)) => capped(n),
                 (None, None) => capped(own()),
@@ -424,7 +424,7 @@ fn tab_name(t: &TabState, cx: &App, max_units: usize) -> String {
 
 /// The `ui.mascot` cat: solid rectangles on whole-pixel dots (`mascot::SCALE`), eyes in the background colour.
 fn mascot_element(frame: usize, body: Hsla, eye: Hsla) -> impl IntoElement {
-    use crate::mascot::{runs, HEIGHT, SCALE, WIDTH};
+    use crate::ui::mascot::{runs, HEIGHT, SCALE, WIDTH};
     gpui_kit::canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
@@ -1215,9 +1215,9 @@ pub struct Workspace {
     groups_open: bool,
     agents_open: bool,
     /// `ui.show_tab_meta`: branch / foreground command per group (key: `Group::uid`), refreshed by `watch_agents`.
-    tab_meta: std::collections::HashMap<u64, crate::tab_meta::TabMeta>,
+    tab_meta: std::collections::HashMap<u64, crate::ui::tab_meta::TabMeta>,
     /// Working -> stopped transitions of those panes, from the screen.
-    done_detector: crate::agent_icons::DoneDetector<EntityId>,
+    done_detector: crate::ui::agent_icons::DoneDetector<EntityId>,
     /// Panes of bot sessions whose permission prompt is waiting (hook state, confirmed on screen).
     bot_waiting_panes: std::collections::HashSet<EntityId>,
     /// Every pane waiting for a permission (normal + bot), oldest first: the sidebar's bottom list (issue #51).
@@ -1232,8 +1232,8 @@ pub struct Workspace {
     /// `tree.rows()` of the last change (rebuilt lazily; `None` = stale).
     tree_rows: Option<Rc<Vec<Row>>>,
     /// Git status of the tree's files (fetched on a worker thread).
-    git: Rc<crate::gitstatus::GitStatus>,
-    git_watch: crate::gitstatus::GitWatcher,
+    git: Rc<crate::ui::gitstatus::GitStatus>,
+    git_watch: crate::ui::gitstatus::GitWatcher,
     tree_focus: FocusHandle,
     tree_scroll: UniformListScrollHandle,
     /// `ui.group_tabs`: scroll of the tab strip, the group it was last scrolled to show, and where the tab being
@@ -1304,7 +1304,7 @@ impl Workspace {
             teams_folded: Default::default(),
             teams_stamp: Vec::new(),
             last_normal_group: None,
-            mascot_frame: crate::mascot::REST,
+            mascot_frame: crate::ui::mascot::REST,
             last_bot: None,
             bots_stamp: Vec::new(),
             grants_stamp: Vec::new(),
@@ -1671,9 +1671,9 @@ impl Workspace {
                             .into_iter()
                             .map(|(uid, pid, probe)| {
                                 let procs = scanned.iter().find(|(p, _)| std::sync::Arc::ptr_eq(p, &probe)).map(|(_, r)| r.as_slice()).unwrap_or(&[]);
-                                let meta = crate::tab_meta::TabMeta {
-                                    branch: crate::pane::terminal::shell_cwd(pid).and_then(|d| crate::tab_meta::git_branch(&d)),
-                                    command: crate::tab_meta::foreground_command(procs),
+                                let meta = crate::ui::tab_meta::TabMeta {
+                                    branch: crate::pane::terminal::shell_cwd(pid).and_then(|d| crate::ui::tab_meta::git_branch(&d)),
+                                    command: crate::ui::tab_meta::foreground_command(procs),
                                 };
                                 (uid, meta)
                             })
@@ -1704,7 +1704,7 @@ impl Workspace {
 
     /// The agent rule running in group `g`: terminal panes in priority order (the active
     /// tab's active pane first), the first one with a match decides.
-    fn group_agent(&self, g: &Group, cx: &App) -> Option<&'static crate::agent_icons::IconRule> {
+    fn group_agent(&self, g: &Group, cx: &App) -> Option<&'static crate::ui::agent_icons::IconRule> {
         let mut panes = Vec::new();
         let order = std::iter::once(g.active_tab).chain((0..g.tabs.len()).filter(|i| *i != g.active_tab));
         for ti in order {
@@ -1721,13 +1721,13 @@ impl Workspace {
                 }
             }
         }
-        crate::agent_icons::pick(&config::get().ui.group_icons, &panes)
+        crate::ui::agent_icons::pick(&config::get().ui.group_icons, &panes)
     }
 
     /// Claude Code / Antigravity sessions in every tab of every normal group: `(pane id, label, agent rule)`.
     /// A pane counts when a foreground process matches the `claude` / `antigravity` rules of `ui.group_icons`.
     fn agent_sessions(&self, cx: &App) -> Vec<AgentSession> {
-        let rules: Vec<&'static crate::agent_icons::IconRule> =
+        let rules: Vec<&'static crate::ui::agent_icons::IconRule> =
             config::get().ui.group_icons.iter().filter(|r| matches!(r.name.as_str(), "claude" | "antigravity")).collect();
         let mut out = Vec::new();
         for g in self.groups.iter().filter(|g| g.bot.is_none()) {
@@ -1873,7 +1873,7 @@ impl Workspace {
                 let claude = (config::get().session.resume_claude && !self.bot_panes.contains(t.entity_id()))
                     .then(|| term.probe.as_ref().zip(config::home()))
                     .flatten()
-                    .and_then(|(p, home)| crate::agent_icons::claude_session(&p.scan(), &home));
+                    .and_then(|(p, home)| crate::ui::agent_icons::claude_session(&p.scan(), &home));
                 match claude {
                     Some((id, cwd)) => session::Node::Terminal { cwd: Some(cwd), claude_session: Some(id) },
                     None => session::Node::Terminal { cwd: term.cwd(), claude_session: None },
@@ -2016,7 +2016,7 @@ impl Workspace {
             session::Node::Terminal { cwd, claude_session } => {
                 let resume = claude_session
                     .as_deref()
-                    .filter(|id| config::get().session.resume_claude && crate::agent_icons::valid_session_id(id))
+                    .filter(|id| config::get().session.resume_claude && crate::ui::agent_icons::valid_session_id(id))
                     .map(|id| format!("claude --resume {id}"));
                 let pane = Pane::Term(self.new_pane(window, cx, cwd.clone(), resume));
                 panes.push(pane.clone());
@@ -4467,7 +4467,7 @@ impl Workspace {
         let notify = config::get().ui.notify_on_done;
         let mut done = self.done_panes.clone();
         let mut working = std::collections::HashSet::new();
-        if let Some(rule) = crate::agent_icons::builtin_rule("claude") {
+        if let Some(rule) = crate::ui::agent_icons::builtin_rule("claude") {
             for g in self.groups.iter().filter(|g| g.bot.is_none()) {
                 for t in &g.tabs {
                     let mut leaves = Vec::new();
@@ -4477,14 +4477,14 @@ impl Workspace {
                         let p = p.read(cx);
                         let runs_claude = p.probe.as_ref().is_some_and(|pr| pr.procs().iter().any(|i| rule.matches(i)));
                         let tail = if runs_claude { p.screen_tail(14) } else { Vec::new() };
-                        let asks = runs_claude && crate::agent_icons::claude_asks_permission(&tail);
+                        let asks = runs_claude && crate::ui::agent_icons::claude_asks_permission(&tail);
                         if runs_claude {
                             claude_ids.insert(l.id());
-                            if !asks && crate::agent_icons::claude_is_working(&tail) {
+                            if !asks && crate::ui::agent_icons::claude_is_working(&tail) {
                                 working.insert(l.id());
                             }
                             // working -> stopped, in a pane nobody is looking at: finished, tell the user.
-                            let finished = self.done_detector.step(l.id(), crate::agent_icons::claude_is_working(&tail), asks);
+                            let finished = self.done_detector.step(l.id(), crate::ui::agent_icons::claude_is_working(&tail), asks);
                             if finished && notify && !visible.contains(&l.id()) {
                                 done.insert(l.id());
                             }
@@ -4600,7 +4600,7 @@ impl Workspace {
                                     _ => None,
                                 })
                                 .unwrap_or_default();
-                            let on_screen = crate::agent_icons::claude_asks_permission(&tail[tail.len().saturating_sub(14)..]);
+                            let on_screen = crate::ui::agent_icons::claude_asks_permission(&tail[tail.len().saturating_sub(14)..]);
                             a = crate::bot::bot::confirm_waiting(a, on_screen);
                             if debug_waiting() {
                                 let last: Vec<&str> = tail.iter().rev().filter(|x| !x.trim().is_empty()).take(8).map(String::as_str).collect();
@@ -5259,7 +5259,7 @@ impl Workspace {
         let g = self.group();
         let Pane::Term(t) = &g.tabs.get(g.active_tab)?.active else { return None };
         let probe = t.read(cx).probe.clone()?;
-        crate::agent_icons::claude_session(&probe.scan(), &config::home()?).map(|(_, cwd)| cwd)
+        crate::ui::agent_icons::claude_session(&probe.scan(), &config::home()?).map(|(_, cwd)| cwd)
     }
 
     /// Working directory of the focused terminal pane (the tab's first terminal when the
@@ -5680,7 +5680,7 @@ impl Workspace {
     fn mascot_may_move(window: &Window, cx: &App) -> bool {
         Self::group_tabs()
             && config::get().ui.mascot
-            && f32::from(window.viewport_size().width) >= crate::mascot::MIN_WINDOW_PX
+            && f32::from(window.viewport_size().width) >= crate::ui::mascot::MIN_WINDOW_PX
             && window.is_window_active()
             && !cx.reduce_motion()
     }
@@ -5691,7 +5691,7 @@ impl Workspace {
     fn watch_mascot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| loop {
             let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos() as u64 ^ d.as_secs());
-            let (wait, frame, hold) = crate::mascot::next_event(seed);
+            let (wait, frame, hold) = crate::ui::mascot::next_event(seed);
             smol::Timer::after(std::time::Duration::from_secs(wait)).await;
             let moved = this.update_in(cx, |this, window, cx| {
                 let on = Self::mascot_may_move(window, cx);
@@ -5709,7 +5709,7 @@ impl Workspace {
             smol::Timer::after(std::time::Duration::from_millis(hold)).await;
             if this
                 .update_in(cx, |this, _, cx| {
-                    this.mascot_frame = crate::mascot::REST;
+                    this.mascot_frame = crate::ui::mascot::REST;
                     cx.notify();
                 })
                 .is_err()
@@ -6298,7 +6298,7 @@ impl Workspace {
 
         let group_tabs_el = Self::group_tabs().then(|| self.render_group_tabs(cx));
         // The mascot yields to the tabs in a narrow window.
-        let mascot_el = (Self::group_tabs() && config::get().ui.mascot && window_w >= crate::mascot::MIN_WINDOW_PX)
+        let mascot_el = (Self::group_tabs() && config::get().ui.mascot && window_w >= crate::ui::mascot::MIN_WINDOW_PX)
             .then(|| mascot_element(self.mascot_frame, hsla(mix(th.foreground, th.background, ui_tokens::TEXT_FAINT)), hsla(th.background)));
 
         // Sidebar toggle: rounded grey button with a "window with sidebar" icon.
@@ -6410,7 +6410,7 @@ impl Workspace {
         let normal_count = self.groups.iter().filter(|g| g.bot.is_none()).count();
         let can_delete = normal_count > 1;
         let icons_on = config::get().ui.show_group_icons;
-        let agents: Vec<Option<&'static crate::agent_icons::IconRule>> =
+        let agents: Vec<Option<&'static crate::ui::agent_icons::IconRule>> =
             self.groups.iter().map(|g| if icons_on { self.group_agent(g, cx) } else { None }).collect();
         // Reserve the icon slot in every row once any group shows one, so the names line up.
         let any_icon = agents.iter().any(|a| a.is_some());
@@ -9006,10 +9006,10 @@ struct TreeColors {
     git_added: Hsla,
 }
 
-fn git_color(st: crate::gitstatus::GitState, c: &TreeColors) -> Hsla {
+fn git_color(st: crate::ui::gitstatus::GitState, c: &TreeColors) -> Hsla {
     match st {
-        crate::gitstatus::GitState::Modified => c.git_modified,
-        crate::gitstatus::GitState::Added => c.git_added,
+        crate::ui::gitstatus::GitState::Modified => c.git_modified,
+        crate::ui::gitstatus::GitState::Added => c.git_added,
     }
 }
 
@@ -9020,7 +9020,7 @@ fn tree_row(
     selected: bool,
     focused: bool,
     active: Option<&(PathBuf, PathBuf)>,
-    git: Option<(crate::gitstatus::GitState, bool)>,
+    git: Option<(crate::ui::gitstatus::GitState, bool)>,
     c: &TreeColors,
     this: &Entity<Workspace>,
 ) -> AnyElement {

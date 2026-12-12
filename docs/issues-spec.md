@@ -2,7 +2,7 @@
 
 アプリ内から GitHub Issue を扱う。親 #204。この文書は [1/3] #205(`gh` 連携層とリポジトリ選択)、[2/3] #206(サイドバーの導線と一覧画面)、[3/3] #207(詳細・編集画面)の範囲。
 
-実装: `src/gh_issues.rs`(`gh` の実行と JSON の型付き parse)、`src/gh_repos.rs`(リポジトリ候補と選択)、`src/issues_screen.rs`(一覧画面の状態、GUI 非依存)、`src/issue_detail.rs`(詳細・編集画面の状態と保存の手順、GUI 非依存)、`src/workspace.rs`(導線・描画・キー)。
+実装: `src/github/gh_issues.rs`(`gh` の実行と JSON の型付き parse)、`src/github/gh_repos.rs`(リポジトリ候補と選択)、`src/github/issues_screen.rs`(一覧画面の状態、GUI 非依存)、`src/github/issue_detail.rs`(詳細・編集画面の状態と保存の手順、GUI 非依存)、`src/workspace.rs`(導線・描画・キー)。
 
 ## 1. `gh` 連携層(#205)
 - GitHub へは `gh` CLI を子プロセスで実行する(`repo_clone` の `git clone` と同じ方式)。認証は環境の `gh auth` に任せ、トークンは保存しない。

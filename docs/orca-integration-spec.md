@@ -164,12 +164,12 @@ orca terminal close --terminal <h> --json
 
 | 領域 | 現状 |
 |---|---|
-| IPC `src/ipc.rs` / `src/ipc_proto.rs` | `mt-edit` 用の unix ソケットサーバー(`$XDG_RUNTIME_DIR/minimal-terminal/ipc-<pid>.sock` か `~/.config/minimal-terminal/run/`、dir 0700 / socket 0600)。1行JSON、サイズ制限、検証済みリクエストだけを `smol::channel` で GUI に渡す。`ipc::shell_env` が各ペインのシェルに環境変数を渡す |
+| IPC `src/pane/ipc.rs` / `src/pane/ipc_proto.rs` | `mt-edit` 用の unix ソケットサーバー(`$XDG_RUNTIME_DIR/minimal-terminal/ipc-<pid>.sock` か `~/.config/minimal-terminal/run/`、dir 0700 / socket 0600)。1行JSON、サイズ制限、検証済みリクエストだけを `smol::channel` で GUI に渡す。`ipc::shell_env` が各ペインのシェルに環境変数を渡す |
 | `src/workspace.rs` | `Workspace { groups: Vec<Group>, cur, sidebar, sidebar_mode, ... }`、`Group { name, tabs, active_tab }`。`watch_ipc`(IPC 受信ループ)、`watch_agents`(1秒ごとに前景プロセスを背景スレッドで走査)、`watch_files`、`watch_session` が `cx.spawn_in` の常駐タスク |
 | サイドバー | グループ一覧。`group_agent()` が前景プロセスから `agent_icons::pick` でアイコンを選び、`group_icon_slot` で行に描く(`ui.show_group_icons` / `ui.group_icons`) |
-| `src/agent_icons.rs` | `IconRule`(Matcher + Icon)。プロセス情報ベースのエージェント検出。Orca 情報は使っていない |
+| `src/ui/agent_icons.rs` | `IconRule`(Matcher + Icon)。プロセス情報ベースのエージェント検出。Orca 情報は使っていない |
 | 非同期 | `smol` + gpui の `cx.spawn_in` / `background_executor`。HTTP/tokio は無い |
-| 設定 | `src/schema.rs` が設定項目の唯一の定義(項目追加時は `config.schema.json` と `docs/ai-config.md` を再生成) |
+| 設定 | `src/settings/schema.rs` が設定項目の唯一の定義(項目追加時は `config.schema.json` と `docs/ai-config.md` を再生成) |
 
 つまり「バックグラウンドでポーリングして `cx.notify()`」という形は `watch_agents` が既に持っており、OrcaClient はそれと同じ型で足せる。
 
@@ -191,7 +191,7 @@ src/orca/
 - 依存は追加しない(`std::os::unix::net::UnixStream` + `serde_json`、プロセス起動は `std::process`)。既に `ipc.rs` が同じ方針。
 - GUI スレッドでブロックしない。`ipc.rs` と同様、背景スレッド → `smol::channel` → `cx.spawn_in` で `Workspace` に渡す。
 - 失敗は黙って縮退する: Orca が無い/落ちた/バージョン不一致なら `OrcaState::Unavailable` を返し、UI は何も出さない(機能は純粋に追加)。
-- `config.yaml` に `orca.enabled`(既定 false)、`orca.poll_ms`、`orca.cli`(既定は `$ORCA_CLI_COMMAND` → `orca`)を追加(`src/schema.rs` 経由)。
+- `config.yaml` に `orca.enabled`(既定 false)、`orca.poll_ms`、`orca.cli`(既定は `$ORCA_CLI_COMMAND` → `orca`)を追加(`src/settings/schema.rs` 経由)。
 
 ### 9.2 型(スケッチ)
 

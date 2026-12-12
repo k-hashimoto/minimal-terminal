@@ -94,7 +94,7 @@ impl SideState {
         self.teams_folded.truncate(MAX_SIDE_NAMES);
         self.bot_sessions_open.truncate(MAX_SIDE_NAMES);
         self.tree_expanded.retain(|p| p.is_absolute());
-        self.tree_expanded.truncate(crate::filetree::MAX_PERSISTED_EXPANDED);
+        self.tree_expanded.truncate(crate::ui::filetree::MAX_PERSISTED_EXPANDED);
     }
 }
 
@@ -496,7 +496,7 @@ impl Session {
             side.sanitize();
         }
         self.filetree_expanded.retain(|p| p.is_absolute());
-        self.filetree_expanded.truncate(crate::filetree::MAX_PERSISTED_EXPANDED);
+        self.filetree_expanded.truncate(crate::ui::filetree::MAX_PERSISTED_EXPANDED);
         // Only a well-formed `owner/name` is kept; anything else means "first candidate".
         self.github_repo = self.github_repo.take().and_then(|s| crate::github::gh_issues::RepoId::parse(&s)).map(|r| r.to_string());
         let added: Vec<crate::github::gh_issues::RepoId> = self.github_repos.iter().filter_map(|s| crate::github::gh_issues::RepoId::parse(s)).collect();
@@ -959,7 +959,7 @@ mod tests {
             many.join(",")
         );
         let s = parse(src.as_bytes()).unwrap();
-        assert_eq!(s.filetree_expanded.len(), crate::filetree::MAX_PERSISTED_EXPANDED);
+        assert_eq!(s.filetree_expanded.len(), crate::ui::filetree::MAX_PERSISTED_EXPANDED);
         assert!(s.filetree_expanded.iter().all(|p| p.is_absolute()));
         let bad = br#"{"version":1,"sidebar":"tree","groups":[{"name":"g","tabs":[{"layout":{"kind":"terminal"}}]}]}"#;
         assert!(parse(bad).unwrap_err().contains("structure"));

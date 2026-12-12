@@ -121,12 +121,12 @@ impl IconRule {
 
 /// Embedded marks: (name, svg). Replace the files in `assets/icons/` to change them.
 pub const BUILTIN_ICONS: &[(&str, &[u8])] = &[
-    ("claude", include_bytes!("../assets/icons/claude.svg")),
-    ("antigravity", include_bytes!("../assets/icons/antigravity.svg")),
+    ("claude", include_bytes!("../../assets/icons/claude.svg")),
+    ("antigravity", include_bytes!("../../assets/icons/antigravity.svg")),
 ];
 
 /// The title bar's Bot button mark (served as `icons/ui/robot.svg`; not an agent icon, so not selectable in `icons:`).
-pub const UI_ROBOT: &[u8] = include_bytes!("../assets/icons/ui/robot.svg");
+pub const UI_ROBOT: &[u8] = include_bytes!("../../assets/icons/ui/robot.svg");
 
 /// Built-in rule of this name (what `{ name: claude }` alone means, and what the themes list).
 pub fn builtin_rule(name: &str) -> Option<IconRule> {
