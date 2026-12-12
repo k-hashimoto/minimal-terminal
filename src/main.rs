@@ -119,7 +119,7 @@ fn main() {
         let cell_w = f32::from(terminal::cell_width_for(cx));
         let line_h = f32::from(terminal::line_height());
         // ceil so float error never loses a column; the pane border eats 2px per axis.
-        let top = workspace::TITLEBAR_INSET;
+        let top = workspace::topbar_height();
         let window_size = size(
             px((cfg.window.columns as f32 * cell_w).ceil() + workspace::pane_padding() * 2.0),
             px(cfg.window.rows as f32 * line_h + chrome_height() + top),

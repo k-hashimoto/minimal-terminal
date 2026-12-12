@@ -296,6 +296,14 @@ pub const TITLEBAR_INSET: f32 = 28.0;
 const TITLEBAR_LEFT: f32 = 78.0;
 /// Left padding of that row while `window.titlebar_style: hidden` (no traffic lights).
 const TITLEBAR_LEFT_HIDDEN: f32 = 10.0;
+/// Width of the sidebar toggle button in the top row.
+const TOPBAR_TOGGLE_W: f32 = 30.0;
+
+/// Height of the top row in effect: it also holds the tab strip (unless `ui.group_tabs` puts the groups there), so it
+/// is as tall as the tab bar.
+pub fn topbar_height() -> f32 {
+    if config::get().ui.group_tabs { TITLEBAR_INSET } else { TITLEBAR_INSET.max(tab_bar_height()) }
+}
 
 /// Left padding of the top row in effect (`window.titlebar_style`).
 fn titlebar_left() -> f32 {
@@ -1023,9 +1031,12 @@ const PANEL_W_MIN: f32 = 260.0;
 const PANEL_W_MAX: f32 = 720.0;
 /// The panes keep at least this much width while the panel is open.
 const PANEL_PANES_MIN: f32 = 240.0;
-const PROMPT_TOP: f32 = TITLEBAR_INSET + 10.0;
+
 /// Approximate advance of one prompt text column (for the IME candidate window).
 const PROMPT_COL_PX: f32 = 7.0;
+fn prompt_top() -> f32 {
+    topbar_height() + 10.0
+}
 
 /// One file of an `mt-edit` request, ready to open.
 enum Plan {
@@ -1736,7 +1747,7 @@ impl Workspace {
             if w > 0.0 && h > 0.0 {
                 return (
                     (w - pane_padding() * 2.0).max(1.0),
-                    (h - TITLEBAR_INSET - STATUS_BAR_HEIGHT - pane_padding() * 2.0).max(1.0),
+                    (h - topbar_height() - STATUS_BAR_HEIGHT - pane_padding() * 2.0).max(1.0),
                 );
             }
         }
@@ -4184,7 +4195,7 @@ impl Workspace {
                 .child(p.input.after());
             let body: Vec<AnyElement> = vec![input.into_any_element()];
             let boxed = div()
-                .mt(px(PROMPT_TOP))
+                .mt(px(prompt_top()))
                 .w(px(PROMPT_WIDTH))
                 .flex()
                 .flex_col()
@@ -6245,8 +6256,15 @@ impl Workspace {
         }
     }
 
+    /// Left edge of the tab strip in the top row: the sidebar's right edge (so the tabs sit over the panes), but never
+    /// under the toggle button.
+    fn top_tabs_x(&self) -> f32 {
+        let sidebar = if self.sidebar { self.sidebar_px() } else { 0.0 };
+        sidebar.max(titlebar_left() + TOPBAR_TOGGLE_W + TAB_BAR_PAD_X)
+    }
+
     /// Top row (under the transparent title bar) and the group sidebar.
-    fn render_chrome(&self, tree_rows: Option<Rc<Vec<Row>>>, window_w: f32, cx: &mut Context<Self>) -> (impl IntoElement + use<>, Option<AnyElement>) {
+    fn render_chrome(&self, tree_rows: Option<Rc<Vec<Row>>>, tab_strip: Option<AnyElement>, window_w: f32, cx: &mut Context<Self>) -> (impl IntoElement + use<>, Option<AnyElement>) {
         let th = &config::get().theme;
         let dark = luminance(th.background) < 0.5;
         let towards = surface_towards(th);
@@ -6281,7 +6299,7 @@ impl Workspace {
         let button = div()
             .id("sidebar-toggle")
             .flex_none()
-            .w(px(30.))
+            .w(px(TOPBAR_TOGGLE_W))
             .h(px(22.))
             .rounded(px(ui_tokens::radius_md()))
             .flex()
@@ -6299,7 +6317,7 @@ impl Workspace {
             .id("titlebar-row")
             .flex_none()
             .w_full()
-            .h(px(TITLEBAR_INSET))
+            .h(px(topbar_height()))
             .pl(px(titlebar_left()))
             .relative()
             .flex()
@@ -6310,6 +6328,7 @@ impl Workspace {
             .when(ui_tokens::TOPBAR_BORDER > 0.0, |d| d.child(div().absolute().left_0().right_0().bottom_0().h(px(1.)).bg(top_edge)))
             .child(button)
             .children(group_tabs_el)
+            .children(tab_strip)
             .children(mascot_el);
 
         if !self.sidebar {
@@ -8527,7 +8546,13 @@ impl Render for Workspace {
         let multi = leaves.len() > 1;
 
         // Room (half-em units) for a directory name: the tab's width less dot, padding and close button.
-        let strip_w = window_w - if self.sidebar { self.sidebar_px() } else { 0.0 } - 2.0 * TAB_BAR_PAD_X - TAB_PLUS_SIZE - TAB_PLUS_GAP;
+        // The strip sits in the top row (right of the sidebar toggle) unless `ui.group_tabs` uses that row for groups.
+        let in_top = !Self::group_tabs();
+        let strip_w = if in_top {
+            window_w - self.top_tabs_x() - TAB_BAR_PAD_X - TAB_PLUS_SIZE - TAB_PLUS_GAP
+        } else {
+            window_w - if self.sidebar { self.sidebar_px() } else { 0.0 } - 2.0 * TAB_BAR_PAD_X - TAB_PLUS_SIZE - TAB_PLUS_GAP
+        };
         let tab_w = (strip_w / group.tabs.len().max(1) as f32).clamp(TAB_MIN_WIDTH, TAB_MAX_WIDTH);
         let name_units = (((tab_w - 62.0) / 6.5).floor().max(4.0)) as usize;
         let tab_labels: Vec<String> = group
@@ -8562,10 +8587,11 @@ impl Render for Workspace {
         // Only shown with two or more tabs.
         // While a pane of a split tab is dragged the bar shows even for one tab: its free space / "+" take the drop.
         let dragging_pane = self.pane_drag.is_some() && cx.has_active_drag() && multi;
-        let tab_bar = (group.tabs.len() > 1 || dragging_pane).then(|| {
+        let tab_bar = (in_top || group.tabs.len() > 1 || dragging_pane).then(|| {
             let th = &config::get().theme;
             let dark = luminance(th.background) < 0.5;
             let towards = surface_towards(th);
+            // In the top row the row's own background shows through.
             let bar_bg = bg_alpha(mix(th.background, towards, ui_tokens::SURFACE_1));
             let hover_bg = bg_alpha(mix(th.background, towards, ui_tokens::SURFACE_2));
             // Pill fills are translucent overlays of the foreground (hover 6%, selected 7.5%).
@@ -8597,11 +8623,10 @@ impl Render for Workspace {
                 .flex()
                 .flex_row()
                 .items_center()
-                .w_full()
                 .h(px(tab_bar_height()))
-                .flex_none()
-                .px(px(TAB_BAR_PAD_X))
-                .bg(bar_bg)
+                .pr(px(TAB_BAR_PAD_X))
+                .when(in_top, |d| d.flex_1().min_w(px(0.)).ml(px(self.top_tabs_x() - titlebar_left() - TOPBAR_TOGGLE_W)))
+                .when(!in_top, |d| d.pl(px(TAB_BAR_PAD_X)).w_full().flex_none().bg(bar_bg))
                 // A pane dropped on the bar outside any tab becomes a new tab.
                 .drag_over::<PaneDrag>(move |s, _, _, _| s.bg(hover_bg))
                 .on_drop::<PaneDrag>(move |d, window, cx| {
@@ -8671,6 +8696,8 @@ impl Render for Workspace {
                                     tab_move.update(cx, |this, cx| this.move_tab(from, i, window, cx));
                                 })
                                 .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, window, cx| {
+                                    // The top row drags the window on mouse down: a tab must not.
+                                    cx.stop_propagation();
                                     select.update(cx, |this, cx| {
                                         this.select_tab(i, window, cx);
                                         // Double click: type the tab's own name.
@@ -8745,6 +8772,7 @@ impl Render for Workspace {
                         .text_size(px(TAB_PLUS_FONT_SIZE))
                         .hover(|h| h.bg(hover_bg).text_color(fg))
                         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                            cx.stop_propagation();
                             new_tab.update(cx, |this, cx| this.new_tab(window, cx));
                         })
                         .child("+"),
@@ -8763,7 +8791,8 @@ impl Render for Workspace {
             .when(!self.usage_shown.0.is_empty(), |b| b.right(self.usage_element(th)))
             .when(!self.clock_shown.is_empty(), |b| b.right(self.clock_shown.clone()));
 
-        let (top_row, sidebar) = self.render_chrome(tree_rows, window_w, cx);
+        let (tab_strip, tab_bar) = if in_top { (tab_bar.map(|t| t.into_any_element()), None) } else { (None, tab_bar) };
+        let (top_row, sidebar) = self.render_chrome(tree_rows, tab_strip, window_w, cx);
         let modal = self.modal_active();
         let modal_el = self.render_modal(cx);
         let bot_panel = self.render_bot_panel(window_w, cx);
@@ -9164,7 +9193,7 @@ impl EntityInputHandler for Workspace {
                 + self.rename_marked.as_ref().map_or(0, |(m, _)| m.chars().map(crate::terminal::char_cols).sum());
             let left = f32::from(element_bounds.size.width) - self.panel_width;
             let x = left + 12.0 + 8.0 + PROMPT_LABEL_W + 8.0 + cols as f32 * PROMPT_COL_PX;
-            let y = TITLEBAR_INSET + 40.0 + 12.0 + row as f32 * 34.0;
+            let y = topbar_height() + 40.0 + 12.0 + row as f32 * 34.0;
             return Some(Bounds::new(
                 gpui_kit::point(element_bounds.origin.x + px(x), element_bounds.origin.y + px(y)),
                 gpui_kit::size(px(PROMPT_COL_PX), px(28.0)),
@@ -9180,7 +9209,7 @@ impl EntityInputHandler for Workspace {
                 + self.rename_marked.as_ref().map_or(0, |(m, _)| m.chars().map(crate::terminal::char_cols).sum());
             let left = f32::from(element_bounds.size.width) - self.panel_width;
             let x = left + 12.0 + 8.0 + PROMPT_LABEL_W + 8.0 + cols as f32 * PROMPT_COL_PX;
-            let y = TITLEBAR_INSET + 40.0 + 12.0 + 4.0 * 34.0;
+            let y = topbar_height() + 40.0 + 12.0 + 4.0 * 34.0;
             return Some(Bounds::new(
                 gpui_kit::point(element_bounds.origin.x + px(x), element_bounds.origin.y + px(y)),
                 gpui_kit::size(px(PROMPT_COL_PX), px(28.0)),
@@ -9191,7 +9220,7 @@ impl EntityInputHandler for Workspace {
                 + self.rename_marked.as_ref().map_or(0, |(m, _)| m.chars().map(crate::terminal::char_cols).sum());
             let left = (f32::from(element_bounds.size.width) - PROMPT_WIDTH) / 2.0;
             let x = left + 12.0 + 8.0 + cols as f32 * PROMPT_COL_PX;
-            let y = PROMPT_TOP + 12.0 + 14.0 + 6.0;
+            let y = prompt_top() + 12.0 + 14.0 + 6.0;
             return Some(Bounds::new(
                 gpui_kit::point(element_bounds.origin.x + px(x), element_bounds.origin.y + px(y)),
                 gpui_kit::size(px(PROMPT_COL_PX), px(28.0)),
@@ -9201,7 +9230,7 @@ impl EntityInputHandler for Workspace {
             // The title filter of the Issue screen: right of the repository drop-down and the state buttons.
             let x = (if self.sidebar { self.sidebar_px() } else { 0.0 }) + 12.0 + 520.0;
             return Some(Bounds::new(
-                gpui_kit::point(element_bounds.origin.x + px(x), element_bounds.origin.y + px(TITLEBAR_INSET + 6.0)),
+                gpui_kit::point(element_bounds.origin.x + px(x), element_bounds.origin.y + px(topbar_height() + 6.0)),
                 gpui_kit::size(px(7.0), px(22.0)),
             ));
         }
@@ -9217,7 +9246,7 @@ impl EntityInputHandler for Workspace {
             }
             (((if self.sidebar { self.sidebar_px() } else { 0.0 }) + TAB_BAR_PAD_X).max(titlebar_left() + 38.0) + 8.0 + cols as f32 * 7.0, 3.0)
         } else {
-            ((16.0 + cols as f32 * 7.0).min(self.sidebar_px() - 24.0), TITLEBAR_INSET + 8.0 + 24.0 + 2.0 + *ix as f32 * 30.0)
+            ((16.0 + cols as f32 * 7.0).min(self.sidebar_px() - 24.0), topbar_height() + 8.0 + 24.0 + 2.0 + *ix as f32 * 30.0)
         };
         Some(Bounds::new(
             gpui_kit::point(element_bounds.origin.x + px(x), element_bounds.origin.y + px(y)),
