@@ -294,7 +294,7 @@ mod tests {
 
     #[test]
     fn origin_repo_reads_a_real_git_remote() {
-        let base = std::env::temp_dir().join(format!("mt-gh-origin-{}", crate::bot::random_suffix()));
+        let base = std::env::temp_dir().join(format!("mt-gh-origin-{}", crate::bot::bot::random_suffix()));
         std::fs::create_dir_all(&base).unwrap();
         assert_eq!(origin_repo(&base), None, "not a repository");
         let git = |a: &[&str]| {

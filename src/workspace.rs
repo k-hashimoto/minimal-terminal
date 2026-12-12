@@ -15,8 +15,8 @@ use gpui_kit::{
 use gpui_kit::base::ElementExt as _;
 use std::{ops::Range, path::PathBuf, rc::Rc};
 
-use crate::botedit::{self, EditForm, EditState, Pending};
-use crate::botpanel::{self, ClonePhase, NbField, NewBotForm, NewBotPlan};
+use crate::bot::botedit::{self, EditForm, EditState, Pending};
+use crate::bot::botpanel::{self, ClonePhase, NbField, NewBotForm, NewBotPlan};
 use crate::config::{self, PaneBorder};
 use crate::editor::{self, EditorPane};
 use crate::filetree::{self, Nav, Row, RowKind};
@@ -148,12 +148,12 @@ struct AgentSession {
     group: String,
     tab: String,
     rule: &'static crate::agent_icons::IconRule,
-    activity: Option<crate::bot::Activity>,
+    activity: Option<crate::bot::bot::Activity>,
 }
 
 /// The state shown for a pane: a permission prompt wins over an unseen finish, which wins over working.
-fn agent_activity(waiting: bool, done: bool, working: bool) -> Option<crate::bot::Activity> {
-    use crate::bot::Activity;
+fn agent_activity(waiting: bool, done: bool, working: bool) -> Option<crate::bot::bot::Activity> {
+    use crate::bot::bot::Activity;
     if waiting {
         Some(Activity::Waiting)
     } else if done {
@@ -166,8 +166,8 @@ fn agent_activity(waiting: bool, done: bool, working: bool) -> Option<crate::bot
 }
 
 /// Words of the second line of an AGENTS row.
-fn activity_text(a: Option<crate::bot::Activity>) -> &'static str {
-    use crate::bot::Activity;
+fn activity_text(a: Option<crate::bot::bot::Activity>) -> &'static str {
+    use crate::bot::bot::Activity;
     match a {
         Some(Activity::Working) => "working",
         Some(Activity::Waiting) => "permission required",
@@ -269,8 +269,8 @@ fn group_icon_slot(rule: Option<&crate::agent_icons::IconRule>, color: Hsla) -> 
 /// Activity marker at the right of a bot / session row. The slot is always the same size so the row does not
 /// shift: working = pulsing green dot (steady under Reduce Motion), waiting for a permission = steady amber,
 /// finished and waiting for input = steady `theme.attention_done` dot, idle = empty.
-fn activity_dot(a: Option<crate::bot::Activity>, id: impl Into<ElementId>, reduce_motion: bool, done_rgb: u32) -> AnyElement {
-    use crate::bot::Activity;
+fn activity_dot(a: Option<crate::bot::bot::Activity>, id: impl Into<ElementId>, reduce_motion: bool, done_rgb: u32) -> AnyElement {
+    use crate::bot::bot::Activity;
     let slot = div().flex_none().size(px(8.)).flex().items_center().justify_center();
     let dot = |rgb: u32| div().size(px(6.)).rounded(px(3.)).bg(gpui_kit::rgb(rgb)).shadow(glow(gpui_kit::rgb(rgb).into(), 0.7, 6.));
     let (warn, ok) = (config::get().theme.attention, working_color());
@@ -1173,7 +1173,7 @@ pub struct Workspace {
     /// The sidebar's FILE TREE section is unfolded (memory only, like `bots_open`).
     tree_open: bool,
     /// Teams defined in `teams/*.yaml` (re-read with the bots); folded teams are in `teams_folded` (memory only, like `bots_open`).
-    teams: Vec<crate::team::TeamConfig>,
+    teams: Vec<crate::bot::team::TeamConfig>,
     teams_folded: std::collections::HashSet<String>,
     /// `team::stamp` at the last `refresh_bots`.
     teams_stamp: Vec<(String, Option<std::time::SystemTime>)>,
@@ -1190,7 +1190,7 @@ pub struct Workspace {
     /// The first doctor error reported to the owner for the current state of the manifests (not repeated).
     grants_problem: Option<String>,
     /// The panes sidebar launches started per bot, so a click can switch to one while any lives.
-    bot_panes: crate::bot::PaneTracker<EntityId>,
+    bot_panes: crate::bot::bot::PaneTracker<EntityId>,
     /// The tab opened by BOTS ⚙ (cleared once it is closed); ⚙ activates it instead of opening another.
     bot_config_pane: Option<EntityId>,
     /// Bots whose session list is expanded in the sidebar (not persisted; default collapsed).
@@ -1198,13 +1198,13 @@ pub struct Workspace {
     /// Bots whose list shows every past session ("もっと見る" pressed) instead of the newest few.
     bot_sessions_all: std::collections::HashSet<String>,
     /// Sessions read when a bot's list was expanded (bot_sessions::list; capped, refreshed on each expand).
-    bot_sessions: std::collections::HashMap<String, Vec<crate::bot_sessions::Session>>,
+    bot_sessions: std::collections::HashMap<String, Vec<crate::bot::bot_sessions::Session>>,
     /// The bot whose row is asking "delete?" (second click confirms).
     bot_delete_ask: Option<String>,
     /// Team whose delete confirmation is showing in its BOTS header.
     team_delete_ask: Option<String>,
     /// Activity of the open sessions of each bot, from the hook state files (bot::read_state); refreshed by the poller.
-    bot_activity: std::collections::HashMap<(String, String), crate::bot::Activity>,
+    bot_activity: std::collections::HashMap<(String, String), crate::bot::bot::Activity>,
     /// Terminal panes (of normal groups) whose screen shows a Claude Code permission prompt; refreshed by the poller.
     attention_panes: std::collections::HashSet<EntityId>,
     /// Terminal panes of normal groups whose claude finished a turn and was not looked at since (`ui.notify_on_done`).
@@ -1223,7 +1223,7 @@ pub struct Workspace {
     /// Every pane waiting for a permission (normal + bot), oldest first: the sidebar's bottom list (issue #51).
     waiting_order: Vec<EntityId>,
     /// Last read `claude-usage.json` (raw, expiry applied when shown) and the mtime it came from.
-    usage: Option<(crate::usage::Usage, Option<std::time::SystemTime>)>,
+    usage: Option<(crate::bot::usage::Usage, Option<std::time::SystemTime>)>,
     /// What the status bar shows (`usage.visible(now)`): (label, percent) items and whether any is high.
     usage_shown: (Vec<(&'static str, u32)>, bool),
     /// Status bar clock text (`HH:MM`, empty when off); recomputed on the poll tick.
@@ -1383,9 +1383,9 @@ impl Workspace {
     /// an open session the line pointing at the file is typed into that pane. A receiver without a session keeps the
     /// message in `pending/` (its SessionStart hook runs `bot unread`).
     fn watch_delivery(&mut self, cx: &mut Context<Self>) {
-        let Some(root) = crate::unit::default_root() else { return };
+        let Some(root) = crate::bot::unit::default_root() else { return };
         let (tx, rx) = smol::channel::unbounded();
-        crate::delivery::spawn_watcher(root, std::env::var_os("HOME").map(PathBuf::from), tx);
+        crate::bot::delivery::spawn_watcher(root, std::env::var_os("HOME").map(PathBuf::from), tx);
         cx.spawn(async move |this, cx| {
             while let Ok(n) = rx.recv().await {
                 if this.update(cx, |this, cx| this.on_delivery(n, cx)).is_err() {
@@ -1396,8 +1396,8 @@ impl Workspace {
         .detach();
     }
 
-    fn on_delivery(&mut self, n: crate::delivery::Notice, cx: &mut Context<Self>) {
-        if n.to == crate::unit::OWNER {
+    fn on_delivery(&mut self, n: crate::bot::delivery::Notice, cx: &mut Context<Self>) {
+        if n.to == crate::bot::unit::OWNER {
             self.on_owner_message(n, cx);
             return;
         }
@@ -1410,8 +1410,8 @@ impl Workspace {
             _ => None,
         });
         let Some(t) = term else { return };
-        match crate::delivery::mark_delivered(&n.pending) {
-            Ok(path) => t.read(cx).send_line(&crate::delivery::mention_line(&n.from, &path)),
+        match crate::bot::delivery::mark_delivered(&n.pending) {
+            Ok(path) => t.read(cx).send_line(&crate::bot::delivery::mention_line(&n.from, &path)),
             Err(e) => eprintln!("minimal-terminal: cannot hand over {}: {e}", n.pending.display()),
         }
     }
@@ -1419,7 +1419,7 @@ impl Workspace {
     /// A bot wrote to the owner (#142). If it answers a terminal pane that asked it (and the pane is still open), the
     /// line pointing at the answer is typed into that pane; otherwise the message waits in `mailbox/owner/pending/`
     /// and a notice says so (`bot inbox` hands it over from a pane).
-    fn on_owner_message(&mut self, n: crate::delivery::Notice, cx: &mut Context<Self>) {
+    fn on_owner_message(&mut self, n: crate::bot::delivery::Notice, cx: &mut Context<Self>) {
         let term = n.reply_pane.and_then(|pane| {
             self.all_panes().into_iter().find_map(|p| match p {
                 Pane::Term(t) if t.entity_id().as_u64() == pane => Some(t),
@@ -1427,8 +1427,8 @@ impl Workspace {
             })
         });
         if let Some(t) = term {
-            match crate::delivery::mark_delivered(&n.pending) {
-                Ok(path) => t.read(cx).send_line(&crate::delivery::reply_line(&n.from, &path)),
+            match crate::bot::delivery::mark_delivered(&n.pending) {
+                Ok(path) => t.read(cx).send_line(&crate::bot::delivery::reply_line(&n.from, &path)),
                 Err(e) => eprintln!("minimal-terminal: cannot hand over {}: {e}", n.pending.display()),
             }
             return;
@@ -2913,20 +2913,20 @@ impl Workspace {
     fn run_new_bot_plan(&mut self, plan: NewBotPlan, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
         match plan {
             NewBotPlan::Team { name, profiles, links } => {
-                let opts = crate::team::TeamOpts { profiles: Some(profiles), links, ..Default::default() };
-                let cfg = crate::bot::default_root()
-                    .and_then(|r| crate::team::teams_root(&r).map(|t| (r, t)))
+                let opts = crate::bot::team::TeamOpts { profiles: Some(profiles), links, ..Default::default() };
+                let cfg = crate::bot::bot::default_root()
+                    .and_then(|r| crate::bot::team::teams_root(&r).map(|t| (r, t)))
                     .ok_or_else(|| "$HOME is not set".to_string())
-                    .and_then(|(r, t)| crate::team::create_from_input(&r, &t, &name, &crate::bot::default_workdirs_root(), &opts))?;
+                    .and_then(|(r, t)| crate::bot::team::create_from_input(&r, &t, &name, &crate::bot::bot::default_workdirs_root(), &opts))?;
                 self.bot_panel = None;
                 self.refresh_bots();
                 self.focus_active(window, cx);
                 self.set_notice(format!("Team {} created: {} / {}", cfg.name, cfg.lead, cfg.worker), cx);
             }
             NewBotPlan::Bot { name, opts, existing, clone } => {
-                let root = crate::bot::default_root().ok_or_else(|| "$HOME is not set".to_string())?;
+                let root = crate::bot::bot::default_root().ok_or_else(|| "$HOME is not set".to_string())?;
                 let (home, workdir) =
-                    crate::bot::create_standalone(&root, &name, existing.as_deref(), &crate::bot::default_workdirs_root(), &opts)?;
+                    crate::bot::bot::create_standalone(&root, &name, existing.as_deref(), &crate::bot::bot::default_workdirs_root(), &opts)?;
                 self.refresh_bots();
                 match clone {
                     Some(c) => self.start_clone(home, c.clone_opts(&workdir), window, cx),
@@ -2961,12 +2961,12 @@ impl Workspace {
     }
 
     fn load_panel_catalog(&mut self) {
-        self.panel_catalog = crate::unit::default_root().map(|r| botedit::load_catalog(&r)).unwrap_or_default();
+        self.panel_catalog = crate::bot::unit::default_root().map(|r| botedit::load_catalog(&r)).unwrap_or_default();
     }
 
     /// Run the check on the edit form as it is now (live errors, effective permissions, what saving changes).
     fn refresh_edit_preview(&mut self) {
-        let Some(root) = crate::unit::default_root() else { return };
+        let Some(root) = crate::bot::unit::default_root() else { return };
         let home = std::env::var_os("HOME").map(PathBuf::from);
         if let Some(EditForm { name, state: EditState::Form(b), .. }) = self.bot_edit.as_mut() {
             b.refresh_preview(&root, home.as_deref(), name);
@@ -3000,7 +3000,7 @@ impl Workspace {
         } else if self.bot_edit.as_ref().is_none_or(|e| e.name != name) {
             self.bot_panel = None;
             self.load_panel_catalog();
-            self.bot_edit = crate::unit::default_root().map(|r| EditForm::load(&r, name, &self.panel_catalog));
+            self.bot_edit = crate::bot::unit::default_root().map(|r| EditForm::load(&r, name, &self.panel_catalog));
             self.refresh_edit_preview();
         }
         window.focus(&self.focus_handle, cx);
@@ -3050,11 +3050,11 @@ impl Workspace {
             body.error = Some("検査エラーがあるため保存できません(エラーの出ている行・項目を直してください)".into());
             return cx.notify();
         }
-        let Some(root) = crate::unit::default_root() else {
+        let Some(root) = crate::bot::unit::default_root() else {
             body.error = Some("$HOME is not set".into());
             return cx.notify();
         };
-        match crate::unit_ops::save_manifest(&root, home.as_deref(), &name, &new) {
+        match crate::bot::unit_ops::save_manifest(&root, home.as_deref(), &name, &new) {
             Err(e) => body.error = Some(e),
             Ok(saved) => {
                 let fresh = EditForm::load(&root, &name, &self.panel_catalog);
@@ -3065,12 +3065,12 @@ impl Workspace {
                 }
                 self.refresh_edit_preview();
                 // The refresh of the effective grants has nothing left to report: this save already did.
-                self.grants_stamp = crate::unit::manifest_stamp(&root);
+                self.grants_stamp = crate::bot::unit::manifest_stamp(&root);
                 self.grants_problem = None;
                 self.refresh_bots();
                 let live: Vec<EntityId> = self.all_panes().iter().map(|p| p.id()).collect();
                 let open = |b: &str| self.bot_panes.any_live(b, |id| live.contains(&id));
-                let msg = crate::profiles::restart_notice(&saved.changes, &open).unwrap_or_else(|| {
+                let msg = crate::bot::profiles::restart_notice(&saved.changes, &open).unwrap_or_else(|| {
                     if saved.regenerated { format!("{name} の設定を保存しました") } else { format!("{name} の設定を保存しました(権限の一覧は更新されていません: {})", saved.warnings.join("; ")) }
                 });
                 self.set_notice(msg, cx);
@@ -3081,7 +3081,7 @@ impl Workspace {
 
     /// The panel's `bot.yaml` changed outside (called from the poll tick).
     fn poll_bot_edit(&mut self, cx: &mut Context<Self>) {
-        let Some(root) = crate::unit::default_root() else { return };
+        let Some(root) = crate::bot::unit::default_root() else { return };
         let catalog = &self.panel_catalog;
         if self.bot_edit.as_mut().is_some_and(|e| e.follow_disk(&root, catalog)) {
             self.refresh_edit_preview();
@@ -3091,7 +3091,7 @@ impl Workspace {
 
     /// Banner "読み直す": drop the unsaved changes and read the file again.
     fn reload_bot_edit(&mut self, cx: &mut Context<Self>) {
-        let Some(root) = crate::unit::default_root() else { return };
+        let Some(root) = crate::bot::unit::default_root() else { return };
         self.load_panel_catalog();
         if let Some(e) = self.bot_edit.as_mut() {
             let pending = e.pending.take();
@@ -3104,7 +3104,7 @@ impl Workspace {
 
     /// Banner "自分の変更を残す": keep the form; the next save overwrites the outside change.
     fn keep_bot_edit(&mut self, cx: &mut Context<Self>) {
-        let Some(root) = crate::unit::default_root() else { return };
+        let Some(root) = crate::bot::unit::default_root() else { return };
         if let Some(e) = self.bot_edit.as_mut() {
             let stamp = std::fs::metadata(root.join("bots").join(&e.name).join("bot.yaml")).ok().and_then(|m| m.modified().ok());
             if let EditState::Form(b) = &mut e.state {
@@ -3118,7 +3118,7 @@ impl Workspace {
     /// The link to ROLE.md of the bot being edited.
     fn open_edit_role(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(name) = self.bot_edit.as_ref().map(|e| e.name.clone()) else { return };
-        let Some(root) = crate::bot::default_root() else { return };
+        let Some(root) = crate::bot::bot::default_root() else { return };
         let role = root.join(&name).join("ROLE.md");
         match editor::load(Some(&role)) {
             Ok(buf) => self.open_loaded(buf, Some(role), OpenTarget::Tab, window, cx),
@@ -3182,10 +3182,10 @@ impl Workspace {
     }
 
     /// Run the clone of a created bot in a thread and follow it from the UI (progress, result).
-    fn start_clone(&mut self, home: PathBuf, opts: crate::repo_clone::CloneOpts, window: &mut Window, cx: &mut Context<Self>) {
+    fn start_clone(&mut self, home: PathBuf, opts: crate::bot::repo_clone::CloneOpts, window: &mut Window, cx: &mut Context<Self>) {
         use std::sync::{atomic::AtomicBool, Arc, Mutex};
         let cancel = Arc::new(AtomicBool::new(false));
-        let shared: Arc<Mutex<(String, Option<Result<(), crate::repo_clone::CloneError>>)>> = Arc::new(Mutex::new((String::new(), None)));
+        let shared: Arc<Mutex<(String, Option<Result<(), crate::bot::repo_clone::CloneError>>)>> = Arc::new(Mutex::new((String::new(), None)));
         if let Some(f) = self.bot_panel.as_mut() {
             f.error = None;
             f.phase = ClonePhase::Running { progress: String::new(), cancel: cancel.clone() };
@@ -3193,7 +3193,7 @@ impl Workspace {
         {
             let (c, sh, h, o) = (cancel, shared.clone(), home.clone(), opts.clone());
             std::thread::spawn(move || {
-                let r = crate::repo_clone::clone_into_bot(&h, &o, &c, |l| {
+                let r = crate::bot::repo_clone::clone_into_bot(&h, &o, &c, |l| {
                     if let Ok(mut g) = sh.lock() {
                         g.0 = l.to_string();
                     }
@@ -3222,13 +3222,13 @@ impl Workspace {
     fn clone_tick(
         &mut self,
         line: String,
-        done: Option<Result<(), crate::repo_clone::CloneError>>,
+        done: Option<Result<(), crate::bot::repo_clone::CloneError>>,
         home: &std::path::Path,
-        opts: &crate::repo_clone::CloneOpts,
+        opts: &crate::bot::repo_clone::CloneOpts,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        use crate::repo_clone::CloneError;
+        use crate::bot::repo_clone::CloneError;
         let Some(f) = self.bot_panel.as_mut() else { return true };
         let ClonePhase::Running { progress, .. } = &mut f.phase else { return true };
         *progress = line;
@@ -3326,9 +3326,9 @@ impl Workspace {
         let made = if name.is_empty() {
             Err("Enter a bot name".to_string())
         } else {
-            crate::bot::default_root()
+            crate::bot::bot::default_root()
                 .ok_or_else(|| "$HOME is not set".to_string())
-                .and_then(|r| crate::bot::copy_bot(&r, &src, name, &crate::bot::CopyOpts::default()))
+                .and_then(|r| crate::bot::bot::copy_bot(&r, &src, name, &crate::bot::bot::CopyOpts::default()))
         };
         match made {
             Ok(done) => {
@@ -3357,8 +3357,8 @@ impl Workspace {
     fn delete_team(&mut self, name: &str, cx: &mut Context<Self>) {
         self.team_delete_ask = None;
         let members: Vec<String> = self.teams.iter().filter(|t| t.name == name).flat_map(|t| [t.lead.clone(), t.worker.clone()]).collect();
-        let msg = match crate::bot::default_root().and_then(|r| crate::team::teams_root(&r).map(|t| (r, t))) {
-            Some((r, t)) => crate::team::delete_notice(&r, &t, name, crate::bot::trash_dir().as_deref()),
+        let msg = match crate::bot::bot::default_root().and_then(|r| crate::bot::team::teams_root(&r).map(|t| (r, t))) {
+            Some((r, t)) => crate::bot::team::delete_notice(&r, &t, name, crate::bot::bot::trash_dir().as_deref()),
             None => "$HOME is not set".to_string(),
         };
         for b in &members {
@@ -4016,11 +4016,11 @@ impl Workspace {
                     let models = botpanel::model_options(f.agent);
                     let model_ix = models.iter().position(|(v, _)| *v == f.model).unwrap_or(0);
                     rows.extend(ui.select_rows("モデル", models, model_ix, NbField::Model, f.open == Some(NbField::Model)));
-                    if f.agent == crate::bot::Agent::Agy {
+                    if f.agent == crate::bot::bot::Agent::Agy {
                         rows.push(ui.note(botedit::AGY_NOTE));
                     }
                 }
-                rows.extend(ui.perms(&f.profiles, &f.links, &self.panel_catalog, &self.panel_expanded, !f.team && f.agent == crate::bot::Agent::Agy));
+                rows.extend(ui.perms(&f.profiles, &f.links, &self.panel_catalog, &self.panel_expanded, !f.team && f.agent == crate::bot::bot::Agent::Agy));
                 if !f.team {
                     rows.push(ui.check_row("workdir に既存のディレクトリを使う(オフ: 専用ディレクトリを自動作成)".into(), if f.use_existing { "☑" } else { "☐" }, NbField::UseExisting));
                     if f.use_existing {
@@ -4127,7 +4127,7 @@ impl Workspace {
                 rows.extend(ui.select_rows("モデル", &models, model_ix, NbField::Model, b.open == Some(NbField::Model)));
                 rows.push(div().text_size(px(11.)).text_color(ui.fg_dim).child(format!("workdir: {}", b.workdir)).into_any_element());
                 rows.push(ui.link("edit-open-role", "ROLE.md を開く", |t, w, cx| t.open_edit_role(w, cx)));
-                rows.extend(ui.perms(&b.profiles, &b.links, &self.panel_catalog, &self.panel_expanded, b.agent == crate::bot::Agent::Agy));
+                rows.extend(ui.perms(&b.profiles, &b.links, &self.panel_catalog, &self.panel_expanded, b.agent == crate::bot::bot::Agent::Agy));
                 rows.extend(ui.grants_section(&b.grants, b.preview.as_ref()));
                 rows.extend(ui.preview_section(b.preview.as_ref()));
                 rows.push(yaml_link);
@@ -4397,8 +4397,8 @@ impl Workspace {
     /// Called from the config poll tick: re-read the list when the bots dir changed (e.g. `bot create`
     /// in a terminal pane). Needed because with 0 bots the section is hidden and cannot be reopened.
     fn poll_bots(&mut self, cx: &mut Context<Self>) {
-        let stamp = match crate::bot::default_root() {
-            Some(r) if config::get().ui.show_bots => crate::bot::stamp(&r),
+        let stamp = match crate::bot::bot::default_root() {
+            Some(r) if config::get().ui.show_bots => crate::bot::bot::stamp(&r),
             _ => Vec::new(),
         };
         if stamp != self.bots_stamp || Self::current_teams_stamp() != self.teams_stamp {
@@ -4438,13 +4438,13 @@ impl Workspace {
     /// the clock). True when the shown value changed.
     fn refresh_usage(&mut self) -> bool {
         let shown = if config::get().ui.show_claude_usage {
-            if let Some(path) = crate::usage::file() {
+            if let Some(path) = crate::bot::usage::file() {
                 let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
                 if self.usage.as_ref().map(|(_, t)| *t) != Some(mtime) {
-                    self.usage = crate::usage::read(&path).map(|u| (u, mtime));
+                    self.usage = crate::bot::usage::read(&path).map(|u| (u, mtime));
                 }
             }
-            self.usage.as_ref().map(|(u, _)| u.visible(crate::bot::unix_secs()))
+            self.usage.as_ref().map(|(u, _)| u.visible(crate::bot::bot::unix_secs()))
         } else {
             None
         };
@@ -4553,14 +4553,14 @@ impl Workspace {
 
     /// `ui.show_tab_meta`: the badge dot of group `g` (permission prompt wins over an unseen finish) and its
     /// summary line (branch / foreground command). Both None-like when the setting is off.
-    fn group_meta(&self, g: &Group) -> (Option<crate::bot::Activity>, Option<String>) {
+    fn group_meta(&self, g: &Group) -> (Option<crate::bot::bot::Activity>, Option<String>) {
         if !config::get().ui.show_tab_meta {
             return (None, None);
         }
         let badge = if self.group_needs_attention(g) {
-            Some(crate::bot::Activity::Waiting)
+            Some(crate::bot::bot::Activity::Waiting)
         } else if self.group_is_done(g) {
-            Some(crate::bot::Activity::Done)
+            Some(crate::bot::bot::Activity::Done)
         } else {
             None
         };
@@ -4582,16 +4582,16 @@ impl Workspace {
         let mut now_map = std::collections::HashMap::new();
         let mut waiting_ids = std::collections::HashSet::new();
         if config::get().ui.show_bots && config::get().ui.show_bot_activity {
-            if let Some(root) = crate::bot::default_root() {
+            if let Some(root) = crate::bot::bot::default_root() {
                 let panes = self.all_panes();
                 let live: std::collections::HashSet<EntityId> = panes.iter().map(|p| p.id()).chain(self.covered.values().map(Pane::id)).collect();
-                let now = crate::bot::unix_secs();
+                let now = crate::bot::bot::unix_secs();
                 let visible = self.visible_pane_ids();
                 for (name, _, _) in &self.bots {
                     for (session, id) in self.bot_panes.open(name, |id| live.contains(&id)) {
-                        let mut a = crate::bot::read_state(&root.join(name), &session, now);
+                        let mut a = crate::bot::bot::read_state(&root.join(name), &session, now);
                         let raw = a;
-                        if a == Some(crate::bot::Activity::Waiting) {
+                        if a == Some(crate::bot::bot::Activity::Waiting) {
                             // A No / Esc at the prompt leaves `waiting` behind: require the prompt on screen.
                             let tail: Vec<String> = panes
                                 .iter()
@@ -4601,18 +4601,18 @@ impl Workspace {
                                 })
                                 .unwrap_or_default();
                             let on_screen = crate::agent_icons::claude_asks_permission(&tail[tail.len().saturating_sub(14)..]);
-                            a = crate::bot::confirm_waiting(a, on_screen);
+                            a = crate::bot::bot::confirm_waiting(a, on_screen);
                             if debug_waiting() {
                                 let last: Vec<&str> = tail.iter().rev().filter(|x| !x.trim().is_empty()).take(8).map(String::as_str).collect();
                                 eprintln!("[waiting] bot {name} session {session}: pane found = {}, prompt on screen = {on_screen}, last lines (newest first): {last:?}", !tail.is_empty());
                             }
                         }
-                        if a == Some(crate::bot::Activity::Done) {
+                        if a == Some(crate::bot::bot::Activity::Done) {
                             if !config::get().ui.notify_on_done {
                                 a = None;
                             } else if visible.contains(&id) {
                                 // Looked at (the pane is on screen, typing included): the mark is spent.
-                                let _ = crate::bot::write_state(&root.join(name), &session, "idle", now);
+                                let _ = crate::bot::bot::write_state(&root.join(name), &session, "idle", now);
                                 a = None;
                             }
                         }
@@ -4620,7 +4620,7 @@ impl Workspace {
                             eprintln!("[waiting] bot {name} session {session}: hook state {raw:?}, after on-screen check {a:?}");
                         }
                         if let Some(a) = a {
-                            if a == crate::bot::Activity::Waiting {
+                            if a == crate::bot::bot::Activity::Waiting {
                                 waiting_ids.insert(id);
                             }
                             now_map.insert((name.clone(), session), a);
@@ -4677,8 +4677,8 @@ impl Workspace {
     }
 
     fn current_teams_stamp() -> Vec<(String, Option<std::time::SystemTime>)> {
-        match crate::bot::default_root().and_then(|r| crate::team::teams_root(&r)) {
-            Some(t) if config::get().ui.show_bots => crate::team::stamp(&t),
+        match crate::bot::bot::default_root().and_then(|r| crate::bot::team::teams_root(&r)) {
+            Some(t) if config::get().ui.show_bots => crate::bot::team::stamp(&t),
             _ => Vec::new(),
         }
     }
@@ -4691,30 +4691,30 @@ impl Workspace {
         if !config::get().ui.show_bots {
             return;
         }
-        let Some(root) = crate::unit::default_root() else { return };
-        let stamp = crate::unit::manifest_stamp(&root);
+        let Some(root) = crate::bot::unit::default_root() else { return };
+        let stamp = crate::bot::unit::manifest_stamp(&root);
         if stamp == self.grants_stamp {
             return;
         }
         let first = self.grants_stamp.is_empty();
         self.grants_stamp = stamp;
         let home = std::env::var_os("HOME").map(PathBuf::from);
-        match crate::unit::regenerate_reporting(&root, home.as_deref()) {
+        match crate::bot::unit::regenerate_reporting(&root, home.as_deref()) {
             Ok((report, true, old)) => {
                 self.grants_problem = None;
                 if first {
                     return;
                 }
-                let changes = crate::profiles::diff_effective(old.as_deref(), &report.effective);
+                let changes = crate::bot::profiles::diff_effective(old.as_deref(), &report.effective);
                 let live: Vec<EntityId> = self.all_panes().iter().map(|p| p.id()).collect();
                 let open = |b: &str| self.bot_panes.any_live(b, |id| live.contains(&id));
-                if let Some(n) = crate::profiles::restart_notice(&changes, &open) {
+                if let Some(n) = crate::bot::profiles::restart_notice(&changes, &open) {
                     self.set_notice(n, cx);
                 }
             }
             Ok((report, false, _)) => {
                 // Errors: the previous list stays. Say so once per distinct problem.
-                let first_error = report.diags.iter().find(|d| d.level == crate::unit::Level::Error).map(|d| d.to_string());
+                let first_error = report.diags.iter().find(|d| d.level == crate::bot::unit::Level::Error).map(|d| d.to_string());
                 if first_error != self.grants_problem {
                     if let Some(e) = &first_error {
                         self.set_notice(format!("bot doctor: {e} (権限の一覧は更新されていません)"), cx);
@@ -4729,9 +4729,9 @@ impl Workspace {
     /// Re-read the bot list for the sidebar (cheap: a few small files).
     fn refresh_bots(&mut self) {
         self.teams_stamp = Self::current_teams_stamp();
-        self.teams = match crate::bot::default_root().and_then(|r| crate::team::teams_root(&r)) {
+        self.teams = match crate::bot::bot::default_root().and_then(|r| crate::bot::team::teams_root(&r)) {
             Some(t) if config::get().ui.show_bots => {
-                let (teams, warns) = crate::team::list_checked(&t);
+                let (teams, warns) = crate::bot::team::list_checked(&t);
                 for w in warns {
                     eprintln!("minimal-terminal: warning: {w}");
                 }
@@ -4739,17 +4739,17 @@ impl Workspace {
             }
             _ => Vec::new(),
         };
-        self.bots_stamp = match crate::bot::default_root() {
-            Some(r) if config::get().ui.show_bots => crate::bot::stamp(&r),
+        self.bots_stamp = match crate::bot::bot::default_root() {
+            Some(r) if config::get().ui.show_bots => crate::bot::bot::stamp(&r),
             _ => Vec::new(),
         };
         self.bots = if config::get().ui.show_bots {
-            crate::bot::default_root()
+            crate::bot::bot::default_root()
                 .map(|r| {
-                    crate::bot::list(&r)
+                    crate::bot::bot::list(&r)
                         .into_iter()
                         .map(|(c, _)| {
-                            let icon = crate::bot::icon_for(&r.join(&c.name), &c.name);
+                            let icon = crate::bot::bot::icon_for(&r.join(&c.name), &c.name);
                             (c.name, c.workdir, icon)
                         })
                         .collect()
@@ -4758,11 +4758,11 @@ impl Workspace {
         } else {
             Vec::new()
         };
-        if let Some(p) = crate::bot::order_path() {
-            crate::bot::sort_by_saved_order(&mut self.bots, |b| b.0.as_str(), &crate::bot::load_order_from(&p));
+        if let Some(p) = crate::bot::bot::order_path() {
+            crate::bot::bot::sort_by_saved_order(&mut self.bots, |b| b.0.as_str(), &crate::bot::bot::load_order_from(&p));
         }
         let names: Vec<String> = self.bots.iter().map(|b| b.0.clone()).collect();
-        for w in crate::team::group(&names, &self.teams).2 {
+        for w in crate::bot::team::group(&names, &self.teams).2 {
             eprintln!("minimal-terminal: warning: {w}");
         }
     }
@@ -4770,13 +4770,13 @@ impl Workspace {
     /// Drag & drop in the BOTS list: move `from` to the place of `to` and remember the order.
     fn move_bot(&mut self, from: &str, to: &str, cx: &mut Context<Self>) {
         let names: Vec<String> = self.bots.iter().map(|b| b.0.clone()).collect();
-        let Some(order) = crate::bot::reorder(&names, from, to) else { return };
-        if let Some(p) = crate::bot::order_path() {
-            if let Err(e) = crate::bot::save_order_to(&p, &order) {
+        let Some(order) = crate::bot::bot::reorder(&names, from, to) else { return };
+        if let Some(p) = crate::bot::bot::order_path() {
+            if let Err(e) = crate::bot::bot::save_order_to(&p, &order) {
                 eprintln!("minimal-terminal: warning: {}: {e}", p.display());
             }
         }
-        crate::bot::sort_by_saved_order(&mut self.bots, |b| b.0.as_str(), &order);
+        crate::bot::bot::sort_by_saved_order(&mut self.bots, |b| b.0.as_str(), &order);
         cx.notify();
     }
 
@@ -4785,7 +4785,7 @@ impl Workspace {
         let live: Vec<EntityId> = self.all_panes().iter().map(|p| p.id()).collect();
         match self.bot_panes.latest(name, |id| live.contains(&id)) {
             Some(id) => self.activate_pane(id, window, cx),
-            None => self.launch_bot(name, crate::bot::Resume::New, window, cx),
+            None => self.launch_bot(name, crate::bot::bot::Resume::New, window, cx),
         }
     }
 
@@ -4872,7 +4872,7 @@ impl Workspace {
 
     /// Always a new tab with a fresh session, even when the bot already has open panes.
     fn new_bot_session(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.launch_bot(name, crate::bot::Resume::New, window, cx)
+        self.launch_bot(name, crate::bot::bot::Resume::New, window, cx)
     }
 
     /// Expand/collapse a bot's session list; expanding reads it (newest few only).
@@ -4886,10 +4886,10 @@ impl Workspace {
 
     fn load_bot_sessions(&mut self, name: &str) {
         let list = (|| {
-            let root = crate::bot::default_root()?;
-            let cfg = crate::bot::load(&root, name).ok()?;
-            let projects = crate::bot_sessions::projects_dir()?;
-            Some(crate::bot_sessions::list(&projects, std::path::Path::new(&cfg.workdir), name, crate::bot_sessions::LIST_MAX))
+            let root = crate::bot::bot::default_root()?;
+            let cfg = crate::bot::bot::load(&root, name).ok()?;
+            let projects = crate::bot::bot_sessions::projects_dir()?;
+            Some(crate::bot::bot_sessions::list(&projects, std::path::Path::new(&cfg.workdir), name, crate::bot::bot_sessions::LIST_MAX))
         })();
         self.bot_sessions.insert(name.to_string(), list.unwrap_or_default());
     }
@@ -4897,10 +4897,10 @@ impl Workspace {
     /// Delete a bot home (to the Trash when possible). Its open pane, if any, is left running.
     fn delete_bot(&mut self, name: &str, cx: &mut Context<Self>) {
         self.bot_delete_ask = None;
-        let Some(root) = crate::bot::default_root() else { return };
-        let msg = match crate::bot::delete(&root, name, crate::bot::trash_dir().as_deref()) {
-            Ok(crate::bot::Deleted::Trashed(_)) => format!("Bot {name} moved to the Trash (workdir untouched)"),
-            Ok(crate::bot::Deleted::Removed) => format!("Bot {name} deleted (workdir untouched)"),
+        let Some(root) = crate::bot::bot::default_root() else { return };
+        let msg = match crate::bot::bot::delete(&root, name, crate::bot::bot::trash_dir().as_deref()) {
+            Ok(crate::bot::bot::Deleted::Trashed(_)) => format!("Bot {name} moved to the Trash (workdir untouched)"),
+            Ok(crate::bot::bot::Deleted::Removed) => format!("Bot {name} deleted (workdir untouched)"),
             Err(e) => e,
         };
         self.bot_sessions_open.remove(name);
@@ -4913,22 +4913,22 @@ impl Workspace {
     /// BOTS "settings": a new tab in a normal group at the bots root listing every bot's files, and the
     /// sidebar switches to Files rooted there (the root is set explicitly so a fixed `filetree.root` cannot hide it).
     fn open_bot_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(root) = crate::bot::default_root() else { return };
+        let Some(root) = crate::bot::bot::default_root() else { return };
         if let Err(e) = std::fs::create_dir_all(&root) {
             return self.set_notice(format!("cannot create {}: {e}", root.display()), cx);
         }
         let live: Vec<EntityId> = self.all_panes().iter().map(|p| p.id()).collect();
-        if let Some(id) = crate::bot::live_tracked(&mut self.bot_config_pane, |id| live.contains(&id)) {
+        if let Some(id) = crate::bot::bot::live_tracked(&mut self.bot_config_pane, |id| live.contains(&id)) {
             // Already open: activate it (switching group if needed); no cd/ls is re-run.
             self.commit_rename();
             self.reveal_pane(id);
         } else {
             let is_bot: Vec<bool> = self.groups.iter().map(|g| g.bot.is_some()).collect();
-            let Some(gi) = crate::bot::pick_normal_group(&is_bot, self.cur, self.last_normal_group) else { return };
+            let Some(gi) = crate::bot::bot::pick_normal_group(&is_bot, self.cur, self.last_normal_group) else { return };
             self.commit_rename();
             self.cur = gi;
             self.last_normal_group = Some(gi);
-            let command = crate::bot::config_view_command(&root);
+            let command = crate::bot::bot::config_view_command(&root);
             let term = self.new_pane(window, cx, Some(root.clone()), Some(command));
             self.bot_config_pane = Some(term.entity_id());
             self.new_tab_with(Pane::Term(term), window, cx);
@@ -4946,33 +4946,33 @@ impl Workspace {
 
     /// A session from the bot's list: when it is open (same session name), just activate its tab (a session is never
     /// duplicated); otherwise resume it in a new tab.
-    fn open_bot_session(&mut self, bot: &str, session: &crate::bot_sessions::Session, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_bot_session(&mut self, bot: &str, session: &crate::bot::bot_sessions::Session, window: &mut Window, cx: &mut Context<Self>) {
         let live: Vec<EntityId> = self.all_panes().iter().map(|p| p.id()).collect();
         if let Some(id) = self.bot_panes.activate(bot, &session.name, |id| live.contains(&id)) {
             return self.activate_pane(id, window, cx);
         }
-        self.launch_bot(bot, crate::bot::Resume::Id(&session.id), window, cx)
+        self.launch_bot(bot, crate::bot::bot::Resume::Id(&session.id), window, cx)
     }
 
-    fn launch_bot(&mut self, name: &str, how: crate::bot::Resume<'_>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(root) = crate::bot::default_root() else { return };
-        let cfg = match crate::bot::load(&root, name) {
+    fn launch_bot(&mut self, name: &str, how: crate::bot::bot::Resume<'_>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = crate::bot::bot::default_root() else { return };
+        let cfg = match crate::bot::bot::load(&root, name) {
             Ok(c) => c,
             Err(e) => return self.set_notice(e, cx),
         };
         let cwd = PathBuf::from(&cfg.workdir);
-        if let Err(e) = crate::bot::ensure_workdir(&cwd) {
+        if let Err(e) = crate::bot::bot::ensure_workdir(&cwd) {
             return self.set_notice(format!("Bot {name}: {e}"), cx);
         }
-        let warnings = match crate::bot::agent_preflight(&cfg) {
+        let warnings = match crate::bot::bot::agent_preflight(&cfg) {
             Ok(w) => w,
             Err(e) => return self.set_notice(e, cx),
         };
         let Ok(exe) = std::env::current_exe() else { return self.set_notice("cannot locate the minimal-terminal executable".into(), cx) };
         let live: Vec<EntityId> = self.all_panes().iter().map(|p| p.id()).collect();
         let open = self.bot_panes.open_names(name, |id| live.contains(&id));
-        let session = crate::bot::pick_session_name(&cfg, &root.join(name), how, &open);
-        let command = match crate::bot::run_command(&cfg, &root.join(name), &exe, how, &session) {
+        let session = crate::bot::bot::pick_session_name(&cfg, &root.join(name), how, &open);
+        let command = match crate::bot::bot::run_command(&cfg, &root.join(name), &exe, how, &session) {
             Ok(c) => c,
             Err(e) => return self.set_notice(format!("Bot {name}: {e}"), cx),
         };
@@ -5608,8 +5608,8 @@ impl Workspace {
     /// used session pane (any group / tab); with no open session, to the right of the current tab's active pane.
     /// A bot.yaml that is already open is only brought to the front.
     fn open_bot_yaml(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(root) = crate::bot::default_root() else { return };
-        let path = crate::bot::bot_yaml_path(&root, name);
+        let Some(root) = crate::bot::bot::default_root() else { return };
+        let path = crate::bot::bot::bot_yaml_path(&root, name);
         if !path.is_file() {
             return self.set_notice(format!("bot.yaml がありません: {}", path.display()), cx);
         }
@@ -6136,7 +6136,7 @@ impl Workspace {
     /// sidebar's Bots section so a bot can be started from there.
     fn goto_bots(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let bots: Vec<Option<&str>> = self.groups.iter().map(|g| g.bot.as_deref()).collect();
-        match crate::bot::pick_bot_group(&bots, self.last_bot.as_deref()) {
+        match crate::bot::bot::pick_bot_group(&bots, self.last_bot.as_deref()) {
             Some(gi) => self.select_group(gi, window, cx),
             None => {
                 self.sidebar = true;
@@ -6625,7 +6625,7 @@ impl Workspace {
             let reduce = cx.reduce_motion();
             // Standalone bots first (as before), then each team: a foldable header and its members, indented.
             let names: Vec<String> = self.bots.iter().map(|b| b.0.clone()).collect();
-            let (tgroups, rest, _) = crate::team::group(&names, &self.teams);
+            let (tgroups, rest, _) = crate::bot::team::group(&names, &self.teams);
             let mut order: Vec<(Option<String>, usize, bool)> = rest.iter().map(|&i| (None, i, false)).collect();
             for g in &tgroups {
                 order.push((Some(g.name.clone()), usize::MAX, false));
@@ -6711,7 +6711,7 @@ impl Workspace {
                 let run = this.clone();
                 let n = name.clone();
                 let live = self.bot_panes.any_live(name, |id| all_ids.contains(&id));
-                let busy = crate::bot::aggregate(
+                let busy = crate::bot::bot::aggregate(
                     self.bot_panes
                         .open_names(name, |id| all_ids.contains(&id))
                         .iter()
@@ -6770,7 +6770,7 @@ impl Workspace {
                         Some(p) => bot_icon_slot(p, if live { fg } else { fg_dim }).opacity(if live { 1.0 } else { ui_tokens::DISABLED_OPACITY }),
                         None => div().flex_none().size(px(GROUP_ICON_PX)).flex().items_center().justify_center().text_size(px(9.)).child(if live { "●" } else { "○" }),
                     })
-                    .child(div().flex_1().min_w(px(0.)).truncate().when(show_activity && busy == Some(crate::bot::Activity::Waiting), |d| d.text_color(attn)).when(show_activity && busy == Some(crate::bot::Activity::Done), |d| d.text_color(done_c)).child(if asking {
+                    .child(div().flex_1().min_w(px(0.)).truncate().when(show_activity && busy == Some(crate::bot::bot::Activity::Waiting), |d| d.text_color(attn)).when(show_activity && busy == Some(crate::bot::bot::Activity::Done), |d| d.text_color(done_c)).child(if asking {
                         format!("削除? {name}{}", if live { " (実行中のペインは閉じない)" } else { "" })
                     } else {
                         name.clone()
@@ -6814,7 +6814,7 @@ impl Workspace {
                 if expanded {
                     // badge: glyph + colour (the glyph differs too, so it reads without colour in dark and light).
                     let (ok_c, hot_c) = (Hsla::from(gpui_kit::rgb(0x2da44e)), attn);
-                    let sess_row = |id: ElementId, badge: (&'static str, Hsla), focused: bool, act: Option<crate::bot::Activity>, text: String, click: Box<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>| {
+                    let sess_row = |id: ElementId, badge: (&'static str, Hsla), focused: bool, act: Option<crate::bot::bot::Activity>, text: String, click: Box<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>| {
                         let t = this.clone();
                         div()
                             .id(id.clone())
@@ -6851,11 +6851,11 @@ impl Workspace {
                         ));
                     }
                     let open_names = self.bot_panes.open_names(name, |id| all_ids.contains(&id));
-                    let mut list: Vec<crate::bot_sessions::Session> = self.bot_sessions.get(name).cloned().unwrap_or_default();
+                    let mut list: Vec<crate::bot::bot_sessions::Session> = self.bot_sessions.get(name).cloned().unwrap_or_default();
                     // Open sessions Claude has not written to disk yet still get a row.
                     for n in &open_names {
                         if !list.iter().any(|s| &s.name == n) {
-                            list.insert(0, crate::bot_sessions::Session { id: String::new(), modified: now, summary: String::new(), name: n.clone(), earlier: Vec::new() });
+                            list.insert(0, crate::bot::bot_sessions::Session { id: String::new(), modified: now, summary: String::new(), name: n.clone(), earlier: Vec::new() });
                         }
                     }
                     if list.is_empty() {
@@ -6866,11 +6866,11 @@ impl Workspace {
                         let id = t.active.id();
                         self.bot_panes.open(name, |p| all_ids.contains(&p)).into_iter().find(|(_, p)| *p == id).map(|(n, _)| n)
                     });
-                    let (open_rows, past_rows, hidden) = crate::bot_sessions::arrange(list, &open_names, self.bot_sessions_all.contains(name));
+                    let (open_rows, past_rows, hidden) = crate::bot::bot_sessions::arrange(list, &open_names, self.bot_sessions_all.contains(name));
                     let has_past = !past_rows.is_empty();
                     let has_open = !open_rows.is_empty();
                     let mut j = 0usize;
-                    let mut rows: Vec<(bool, crate::bot_sessions::Session)> = open_rows.into_iter().map(|s| (true, s)).collect();
+                    let mut rows: Vec<(bool, crate::bot::bot_sessions::Session)> = open_rows.into_iter().map(|s| (true, s)).collect();
                     if has_open && has_past {
                         col = col.child(div().h(px(18.)).pl(px(24.)).flex().items_center().text_size(px(10.)).text_color(fg_dim).child("開いている"));
                     }
@@ -6884,16 +6884,16 @@ impl Workspace {
                         let act = self.bot_activity.get(&(name.clone(), s.name.clone())).copied();
                         let focused = is_open && focused_name.as_deref() == Some(s.name.as_str());
                         let badge = match (is_open, act) {
-                            (true, Some(crate::bot::Activity::Working)) => ("▶", ok_c),
-                            (true, Some(crate::bot::Activity::Waiting)) => ("!", hot_c),
-                            (true, Some(crate::bot::Activity::Done)) => ("✓", done_c),
+                            (true, Some(crate::bot::bot::Activity::Working)) => ("▶", ok_c),
+                            (true, Some(crate::bot::bot::Activity::Waiting)) => ("!", hot_c),
+                            (true, Some(crate::bot::bot::Activity::Done)) => ("✓", done_c),
                             (true, None) => ("●", fg),
                             (false, _) => ("○", fg_dim),
                         };
                         let n = name.clone();
                         let title = if s.summary.is_empty() { s.id[..s.id.len().min(8)].to_string() } else { s.summary.clone() };
                         let more = if s.earlier.is_empty() { String::new() } else { format!(" (+{})", s.earlier.len()) };
-                        let label = format!("{}  {:>3}  {}{}", crate::bot_sessions::session_number(name, &s.name).map(|n| format!("{n:02}")).unwrap_or_default(), crate::bot_sessions::ago(s.modified, now), title, more);
+                        let label = format!("{}  {:>3}  {}{}", crate::bot::bot_sessions::session_number(name, &s.name).map(|n| format!("{n:02}")).unwrap_or_default(), crate::bot::bot_sessions::ago(s.modified, now), title, more);
                         col = col.child(sess_row(
                             ElementId::Name(format!("bot-sess-{i}-{j}").into()),
                             badge,
@@ -6937,19 +6937,19 @@ impl Workspace {
                 let focused = focused_pane == Some(id);
                 let label = format!("{} · {}", s.group, s.tab);
                 let name_color = match s.activity {
-                    Some(crate::bot::Activity::Waiting) => attn,
-                    Some(crate::bot::Activity::Done) => done_c,
+                    Some(crate::bot::bot::Activity::Waiting) => attn,
+                    Some(crate::bot::bot::Activity::Done) => done_c,
                     _ => if focused { fg } else { fg_dim },
                 };
                 let status_color = match s.activity {
-                    Some(crate::bot::Activity::Working) => hsla(working_color()),
-                    Some(crate::bot::Activity::Waiting) => attn,
-                    Some(crate::bot::Activity::Done) => done_c,
+                    Some(crate::bot::bot::Activity::Working) => hsla(working_color()),
+                    Some(crate::bot::bot::Activity::Waiting) => attn,
+                    Some(crate::bot::bot::Activity::Done) => done_c,
                     None => fg_faint,
                 };
                 let tag = if s.rule.name == "antigravity" { "agy".to_string() } else { s.rule.name.clone() };
                 let brand = agent_brand_color(&s.rule.name).map(hsla).unwrap_or(fg_dim);
-                let waiting = s.activity == Some(crate::bot::Activity::Waiting);
+                let waiting = s.activity == Some(crate::bot::bot::Activity::Waiting);
                 div()
                     .id(ElementId::Name(format!("agent-session-{i}").into()))
                     .relative()
@@ -9342,7 +9342,7 @@ mod tests {
 
     #[test]
     fn agent_activity_priority_is_waiting_then_done_then_working() {
-        use crate::bot::Activity::*;
+        use crate::bot::bot::Activity::*;
         assert_eq!(super::agent_activity(true, true, true), Some(Waiting));
         assert_eq!(super::agent_activity(false, true, true), Some(Done));
         assert_eq!(super::agent_activity(false, false, true), Some(Working));
@@ -9351,7 +9351,7 @@ mod tests {
 
     #[test]
     fn activity_text_names_every_state() {
-        use crate::bot::Activity::*;
+        use crate::bot::bot::Activity::*;
         assert_eq!(super::activity_text(None), "idle");
         assert_eq!(super::activity_text(Some(Working)), "working");
         assert!(super::activity_text(Some(Waiting)).contains("permission"));
@@ -9827,7 +9827,7 @@ impl PanelUi {
         rows.push(self.note(botedit::PROFILE_GENERAL_NOTE));
         rows.push(self.heading("連絡先 (links: 送ってよい相手。相手側にも同じ連絡先が付く)"));
         for (i, c) in links.iter().enumerate() {
-            let label = if c.name == crate::unit::OWNER { "owner(持ち主)".to_string() } else { c.name.clone() };
+            let label = if c.name == crate::bot::unit::OWNER { "owner(持ち主)".to_string() } else { c.name.clone() };
             rows.push(self.check_row(label, if c.on { "☑" } else { "☐" }, NbField::Link(i)));
         }
         rows

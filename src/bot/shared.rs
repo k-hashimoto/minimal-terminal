@@ -13,8 +13,8 @@
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use crate::delivery::{iso8601, new_id};
-use crate::unit::{self, Verb};
+use crate::bot::delivery::{iso8601, new_id};
+use crate::bot::unit::{self, Verb};
 
 pub const LOCKS: &str = "locks";
 pub const TASKS: &str = "tasks";
@@ -56,7 +56,7 @@ fn io_err(p: &Path, e: std::io::Error) -> String {
 /// Write `text` to a temp file next to `dest` and return its path.
 fn temp_next_to(dest: &Path, text: &str) -> Result<PathBuf, String> {
     let dir = dest.parent().ok_or("no parent directory")?;
-    let tmp = dir.join(format!(".tmp-{}", new_id(crate::delivery::now_ms())));
+    let tmp = dir.join(format!(".tmp-{}", new_id(crate::bot::delivery::now_ms())));
     std::fs::write(&tmp, text).map_err(|e| io_err(&tmp, e))?;
     Ok(tmp)
 }

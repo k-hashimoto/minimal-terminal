@@ -189,7 +189,7 @@ pub fn run(o: &CloneOpts, cancel: &AtomicBool, mut progress: impl FnMut(&str)) -
 /// The bot already exists and stays whatever happens here.
 pub fn clone_into_bot(home: &Path, o: &CloneOpts, cancel: &AtomicBool, progress: impl FnMut(&str)) -> Result<(), CloneError> {
     run(o, cancel, progress)?;
-    crate::unit_ops::set_repo(home, o.url.trim()).map_err(CloneError::Failed)
+    crate::bot::unit_ops::set_repo(home, o.url.trim()).map_err(CloneError::Failed)
 }
 
 #[cfg(test)]
@@ -221,7 +221,7 @@ mod tests {
     }
 
     fn tmpdir(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("mt-repo-clone-{name}-{}", crate::bot::random_suffix()));
+        let d = std::env::temp_dir().join(format!("mt-repo-clone-{name}-{}", crate::bot::bot::random_suffix()));
         std::fs::create_dir_all(&d).unwrap();
         d
     }
@@ -320,7 +320,7 @@ mod tests {
         let t = tmpdir("plain");
         let root = bots_root(&t);
         let base = t.join("workdirs");
-        let home = crate::bot::create_standalone(&root, "plain", None, &base, &crate::bot::NewOpts::default()).unwrap().0;
+        let home = crate::bot::bot::create_standalone(&root, "plain", None, &base, &crate::bot::bot::NewOpts::default()).unwrap().0;
         let yaml = std::fs::read_to_string(home.join("bot.yaml")).unwrap();
         assert!(!yaml.contains("\nrepo:"), "{yaml}");
         let wd = std::fs::read_dir(&base).unwrap().next().unwrap().unwrap().path();
@@ -333,19 +333,19 @@ mod tests {
         let t = tmpdir("record");
         let src = source(&t);
         let root = bots_root(&t);
-        let (home, wd) = crate::bot::create_standalone(&root, "withrepo", None, &t.join("workdirs"), &crate::bot::NewOpts::default()).unwrap();
+        let (home, wd) = crate::bot::bot::create_standalone(&root, "withrepo", None, &t.join("workdirs"), &crate::bot::bot::NewOpts::default()).unwrap();
         let url = format!("file://{}", src.display());
         let o = CloneOpts { url: url.clone(), shallow: true, dest: default_dest(&wd, &url).unwrap(), ..Default::default() };
         clone_into_bot(&home, &o, &AtomicBool::new(false), |_| {}).unwrap();
         assert!(wd.join("src-repo/a.txt").is_file());
         let yaml = std::fs::read_to_string(home.join("bot.yaml")).unwrap();
         assert!(yaml.contains(&format!("repo: {url}")), "{yaml}");
-        let r = crate::unit::check(root.parent().unwrap(), Some(Path::new("/Users/me")));
+        let r = crate::bot::unit::check(root.parent().unwrap(), Some(Path::new("/Users/me")));
         assert!(!r.has_errors(), "{:?}", r.diags.iter().map(|d| d.to_string()).collect::<Vec<_>>());
         // (an existing workdir is given so the real workdirs root is never touched)
         let cw = t.join("copy-workdir");
         std::fs::create_dir_all(&cw).unwrap();
-        let copied = crate::bot::copy_bot(&root, "withrepo", "copy1", &crate::bot::CopyOpts { workdir: Some(cw), ..Default::default() }).unwrap();
+        let copied = crate::bot::bot::copy_bot(&root, "withrepo", "copy1", &crate::bot::bot::CopyOpts { workdir: Some(cw), ..Default::default() }).unwrap();
         assert!(!std::fs::read_to_string(copied.home.join("bot.yaml")).unwrap().contains("\nrepo:"));
         let _ = std::fs::remove_dir_all(&t);
     }
@@ -355,7 +355,7 @@ mod tests {
         let t = tmpdir("stays");
         let src = source(&t);
         let root = bots_root(&t);
-        let (home, wd) = crate::bot::create_standalone(&root, "stays", None, &t.join("workdirs"), &crate::bot::NewOpts::default()).unwrap();
+        let (home, wd) = crate::bot::bot::create_standalone(&root, "stays", None, &t.join("workdirs"), &crate::bot::bot::NewOpts::default()).unwrap();
         let bad = CloneOpts { url: t.join("missing").to_string_lossy().into(), dest: wd.join("missing"), ..Default::default() };
         assert!(clone_into_bot(&home, &bad, &AtomicBool::new(false), |_| {}).is_err());
         assert!(home.join("bot.yaml").is_file() && wd.is_dir());

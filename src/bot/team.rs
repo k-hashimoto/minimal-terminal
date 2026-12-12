@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::bot;
+use crate::bot::bot;
 
 const USAGE: &str = "\
 usage: minimal-terminal team <command>
@@ -282,7 +282,7 @@ pub fn seed_issue_team(root: &Path, teams: &Path, workdir_base: &Path) -> Result
     }
     let opts = TeamOpts {
         profiles: Some(ISSUER_PROFILES.iter().map(|p| p.to_string()).collect()),
-        worker_profiles: Some(crate::profiles::SAMPLE_PROFILES.iter().map(|p| p.to_string()).collect()),
+        worker_profiles: Some(crate::bot::profiles::SAMPLE_PROFILES.iter().map(|p| p.to_string()).collect()),
         links: Vec::new(),
     };
     let cfg = create_with(root, teams, ISSUE_TEAM, workdir_base, &opts)?;
@@ -401,7 +401,7 @@ fn delete_cmd(root: &Path, teams: &Path, args: &[String]) -> Result<(), String> 
     let cfg = load(teams, name)?;
     if !yes {
         let trash = bot::trash_dir().is_some();
-        let answer = crate::bot_cli::ask(&format!(
+        let answer = crate::bot::bot_cli::ask(&format!(
             "delete team `{name}` and its bots `{}` and `{}`{}? The workdirs are not touched. [y/N]",
             cfg.lead,
             cfg.worker,
@@ -471,7 +471,7 @@ mod tests {
         assert_eq!(std::fs::read_dir(&wd).unwrap().count(), 1, "exactly one workdir is made");
         assert_ne!(root.join("alpha-lead"), root.join("alpha-w1"), "homes stay separate");
         let links = |n: &str| -> Vec<String> {
-            let m: crate::unit::Manifest = serde_yaml_ng::from_str(&std::fs::read_to_string(root.join(n).join("bot.yaml")).unwrap()).unwrap();
+            let m: crate::bot::unit::Manifest = serde_yaml_ng::from_str(&std::fs::read_to_string(root.join(n).join("bot.yaml")).unwrap()).unwrap();
             m.links
         };
         assert_eq!((links("alpha-lead"), links("alpha-w1")), (vec!["alpha-w1".to_string()], vec!["alpha-lead".to_string()]));
@@ -518,7 +518,7 @@ mod tests {
         }
         let opts = TeamOpts { profiles: Some(vec!["base".into(), "git-write".into()]), links: vec!["ext".into(), "owner".into()], ..Default::default() };
         let cfg = create_with(&root, &teams, "q", &wd, &opts).unwrap();
-        let man = |b: &str| -> crate::unit::Manifest { serde_yaml_ng::from_str(&std::fs::read_to_string(root.join(b).join("bot.yaml")).unwrap()).unwrap() };
+        let man = |b: &str| -> crate::bot::unit::Manifest { serde_yaml_ng::from_str(&std::fs::read_to_string(root.join(b).join("bot.yaml")).unwrap()).unwrap() };
         let (lead, worker, ext) = (man(&cfg.lead), man(&cfg.worker), man("ext"));
         assert_eq!(lead.profiles, vec!["base", "git-write"]);
         assert_eq!(worker.profiles, vec!["base", "git-write"]);
@@ -533,7 +533,7 @@ mod tests {
         let cfg = seed_issue_team(&root, &teams, &wd).unwrap().unwrap();
         assert_eq!((cfg.lead.as_str(), cfg.worker.as_str()), ("issue-team-lead", "issue-team-w1"));
         assert_eq!(list(&teams), vec![cfg.clone()]);
-        let man = |b: &str| -> crate::unit::Manifest { serde_yaml_ng::from_str(&std::fs::read_to_string(root.join(b).join("bot.yaml")).unwrap()).unwrap() };
+        let man = |b: &str| -> crate::bot::unit::Manifest { serde_yaml_ng::from_str(&std::fs::read_to_string(root.join(b).join("bot.yaml")).unwrap()).unwrap() };
         let (lead, worker) = (man(&cfg.lead), man(&cfg.worker));
         assert!(lead.profiles.contains(&"gh-write".to_string()) && lead.profiles.contains(&"gh-read".to_string()));
         assert!(!lead.profiles.contains(&"git-push".to_string()) && !lead.profiles.contains(&"git-write".to_string()), "{:?}", lead.profiles);

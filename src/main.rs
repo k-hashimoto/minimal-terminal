@@ -1,22 +1,10 @@
 mod agent_icons;
-mod bot;
-mod botedit;
-mod botpanel;
-mod bot_cleanup;
-mod bot_cli;
 mod builtin_skills;
-mod team;
 mod ui_tokens;
-mod unit;
-mod unit_ops;
-mod unit_settings;
-mod usage;
-mod bot_sessions;
 mod buffer;
 mod claude_skill;
 mod cli;
 mod config;
-mod delivery;
 mod diskwatch;
 mod docs;
 mod editor;
@@ -33,9 +21,6 @@ mod mascot;
 mod ipc_proto;
 mod largefile;
 mod openplan;
-mod profiles;
-mod repo_clone;
-mod shared;
 mod prompt;
 mod search;
 mod schema;
@@ -47,6 +32,7 @@ mod startup;
 mod terminal;
 mod themes;
 mod github;
+mod bot;
 mod workspace;
 
 use std::borrow::Cow;
@@ -84,15 +70,15 @@ fn main() {
     }
     // `minimal-terminal bot ...`: experimental bots (docs/bot-spec.md); never opens a window.
     if args.first().map(String::as_str) == Some("bot") {
-        std::process::exit(bot_cli::run(&args[1..]));
+        std::process::exit(bot::bot_cli::run(&args[1..]));
     }
     // `minimal-terminal team ...`: bot teams (docs/bot-spec.md); never opens a window.
     if args.first().map(String::as_str) == Some("team") {
-        std::process::exit(team::run(&args[1..]));
+        std::process::exit(bot::team::run(&args[1..]));
     }
     // `minimal-terminal usage tee`: Claude Code statusLine command (src/usage.rs); never opens a window.
     if args.first().map(String::as_str) == Some("usage") {
-        std::process::exit(usage::run(&args[1..]));
+        std::process::exit(bot::usage::run(&args[1..]));
     }
     config::init();
     let cfg = config::get();
@@ -101,7 +87,7 @@ fn main() {
     // Write the user docs in the background; never delays the window.
     docs::spawn_write();
     // First-run sample bots (mt-pdm / mt-dev); once only (docs/bot-spec.md).
-    bot::spawn_seed_samples();
+    bot::bot::spawn_seed_samples();
     // config.schema.json next to config.yaml (editor completion / AI tooling); background too.
     let _ = std::thread::Builder::new().name("write-schema".into()).spawn(config::write_schema_file);
     gpui_kit::application().with_assets(agent_icons::IconAssets).run(|cx: &mut App| {

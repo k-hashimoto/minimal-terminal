@@ -11,10 +11,10 @@ use std::path::{Path, PathBuf};
 
 use serde_yaml_ng::{Mapping, Value};
 
-use crate::bot;
-use crate::profiles;
-use crate::shared;
-use crate::unit::{self, Grant, Manifest};
+use crate::bot::bot;
+use crate::bot::profiles;
+use crate::bot::shared;
+use crate::bot::unit::{self, Grant, Manifest};
 
 pub const AGENT_KINDS: [&str; 2] = ["claude", "agy"];
 
@@ -743,8 +743,8 @@ mod tests {
         m.grants = vec![Grant { path: "locks/**".into(), verbs: vec![unit::Verb::Lock] }];
         std::fs::write(manifest_path(&fx.0, "a"), manifest_yaml(&m)).unwrap();
         let base = read_manifest(&manifest_path(&fx.0, "a")).unwrap();
-        let v = crate::botedit::EditValues { agent_kind: "agy".into(), model: Some("fast".into()), profiles: vec!["base".into(), "git-write".into()], links: vec!["b".into(), "owner".into()], grants: base.grants.clone() };
-        let new = crate::botedit::manifest_from_form(&base, &v);
+        let v = crate::bot::botedit::EditValues { agent_kind: "agy".into(), model: Some("fast".into()), profiles: vec!["base".into(), "git-write".into()], links: vec!["b".into(), "owner".into()], grants: base.grants.clone() };
+        let new = crate::bot::botedit::manifest_from_form(&base, &v);
         let saved = save_manifest(&fx.0, Some(Path::new("/Users/me")), "a", &new).unwrap();
         // `fs.shared` on a bot is a doctor error of its own (only the system unit owns it): it was there before this
         // save, so the save goes through, and the value is kept as it was.
@@ -762,16 +762,16 @@ mod tests {
         let fx = Fx::new();
         let base = bot_with_extras(&fx, "a", false);
         let before = fx.read("bots/a/bot.yaml");
-        let mut ghost = crate::botedit::values_of(&base);
+        let mut ghost = crate::bot::botedit::values_of(&base);
         ghost.profiles.push("ghost".into());
-        let e = save_manifest(&fx.0, Some(Path::new("/Users/me")), "a", &crate::botedit::manifest_from_form(&base, &ghost)).unwrap_err();
+        let e = save_manifest(&fx.0, Some(Path::new("/Users/me")), "a", &crate::bot::botedit::manifest_from_form(&base, &ghost)).unwrap_err();
         assert!(e.contains("ghost") && e.contains("nothing was changed"), "{e}");
-        let mut unknown_link = crate::botedit::values_of(&base);
+        let mut unknown_link = crate::bot::botedit::values_of(&base);
         unknown_link.links.push("nobody".into());
-        assert!(save_manifest(&fx.0, Some(Path::new("/Users/me")), "a", &crate::botedit::manifest_from_form(&base, &unknown_link)).is_err());
-        let mut bad_agent = crate::botedit::values_of(&base);
+        assert!(save_manifest(&fx.0, Some(Path::new("/Users/me")), "a", &crate::bot::botedit::manifest_from_form(&base, &unknown_link)).is_err());
+        let mut bad_agent = crate::bot::botedit::values_of(&base);
         bad_agent.agent_kind = "gemini".into();
-        assert!(save_manifest(&fx.0, Some(Path::new("/Users/me")), "a", &crate::botedit::manifest_from_form(&base, &bad_agent)).is_err());
+        assert!(save_manifest(&fx.0, Some(Path::new("/Users/me")), "a", &crate::bot::botedit::manifest_from_form(&base, &bad_agent)).is_err());
         assert_eq!(fx.read("bots/a/bot.yaml"), before, "a refused save leaves the file as it was");
         // A manifest that names another bot is not written over this one.
         let mut other = base.clone();
@@ -784,31 +784,31 @@ mod tests {
         let fx = Fx::new();
         fx.create("b");
         let base = bot_with_extras(&fx, "a", false);
-        crate::unit::regenerate(&fx.0, Some(Path::new("/Users/me"))).unwrap();
-        let mut v = crate::botedit::values_of(&base);
+        crate::bot::unit::regenerate(&fx.0, Some(Path::new("/Users/me"))).unwrap();
+        let mut v = crate::bot::botedit::values_of(&base);
         v.links = vec!["b".into()];
-        let s = save_manifest(&fx.0, Some(Path::new("/Users/me")), "a", &crate::botedit::manifest_from_form(&base, &v)).unwrap();
+        let s = save_manifest(&fx.0, Some(Path::new("/Users/me")), "a", &crate::bot::botedit::manifest_from_form(&base, &v)).unwrap();
         let a = s.changes.iter().find(|c| c.unit == "a").expect("links changed");
-        assert!(!a.needs_restart && crate::profiles::restart_notice(&s.changes, &|_| true).is_none(), "{:?}", s.changes);
+        assert!(!a.needs_restart && crate::bot::profiles::restart_notice(&s.changes, &|_| true).is_none(), "{:?}", s.changes);
         assert!(read_manifest(&manifest_path(&fx.0, "b")).unwrap().links.contains(&"a".to_string()), "the other side is linked too");
         // Unchecking removes both sides.
         let base = read_manifest(&manifest_path(&fx.0, "a")).unwrap();
-        let mut v = crate::botedit::values_of(&base);
+        let mut v = crate::bot::botedit::values_of(&base);
         v.links.clear();
-        save_manifest(&fx.0, Some(Path::new("/Users/me")), "a", &crate::botedit::manifest_from_form(&base, &v)).unwrap();
+        save_manifest(&fx.0, Some(Path::new("/Users/me")), "a", &crate::bot::botedit::manifest_from_form(&base, &v)).unwrap();
         assert!(read_manifest(&manifest_path(&fx.0, "b")).unwrap().links.is_empty());
         let base = read_manifest(&manifest_path(&fx.0, "a")).unwrap();
-        let mut v = crate::botedit::values_of(&base);
+        let mut v = crate::bot::botedit::values_of(&base);
         v.links = vec!["b".into()];
-        save_manifest(&fx.0, Some(Path::new("/Users/me")), "a", &crate::botedit::manifest_from_form(&base, &v)).unwrap();
+        save_manifest(&fx.0, Some(Path::new("/Users/me")), "a", &crate::bot::botedit::manifest_from_form(&base, &v)).unwrap();
         let base = read_manifest(&manifest_path(&fx.0, "a")).unwrap();
-        let mut v = crate::botedit::values_of(&base);
+        let mut v = crate::bot::botedit::values_of(&base);
         v.profiles.push("git-write".into());
-        let s = save_manifest(&fx.0, Some(Path::new("/Users/me")), "a", &crate::botedit::manifest_from_form(&base, &v)).unwrap();
+        let s = save_manifest(&fx.0, Some(Path::new("/Users/me")), "a", &crate::bot::botedit::manifest_from_form(&base, &v)).unwrap();
         assert!(s.changes.iter().any(|c| c.unit == "a" && c.needs_restart), "{:?}", s.changes);
-        let n = crate::profiles::restart_notice(&s.changes, &|b| b == "a").unwrap();
+        let n = crate::bot::profiles::restart_notice(&s.changes, &|b| b == "a").unwrap();
         assert!(n.contains("再起動"), "{n}");
-        assert!(crate::profiles::restart_notice(&s.changes, &|_| false).is_none(), "no session is open");
+        assert!(crate::bot::profiles::restart_notice(&s.changes, &|_| false).is_none(), "no session is open");
     }
 
     #[test]

@@ -4,10 +4,10 @@
 
 use std::path::Path;
 
-use crate::bot::Agent;
-use crate::botpanel::{model_options, NbField, AGENTS};
+use crate::bot::bot::Agent;
+use crate::bot::botpanel::{model_options, NbField, AGENTS};
 use crate::prompt::LineInput;
-use crate::unit::{self, AgentSpec, EffGrant, Grant, Manifest, Profile, ProfileGrant, Verb};
+use crate::bot::unit::{self, AgentSpec, EffGrant, Grant, Manifest, Profile, ProfileGrant, Verb};
 
 /// One check box of a list (profiles, links).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -98,7 +98,7 @@ pub fn load_catalog(root: &Path) -> Catalog {
     }
     profiles.sort_by(|a, b| a.name.cmp(&b.name));
     let mut link_targets = vec![unit::OWNER.to_string()];
-    link_targets.extend(crate::unit_ops::bot_names(root));
+    link_targets.extend(crate::bot::unit_ops::bot_names(root));
     Catalog { profiles, link_targets }
 }
 
@@ -265,7 +265,7 @@ pub fn credential_reads_added(before: &[EffGrant], after: &[EffGrant], home: &Pa
 /// What the check says about `draft` as the manifest of bot `name`, and what saving it changes. The check is
 /// `unit_ops::check_draft` (`unit::check_with`), the one the save uses too.
 pub fn preview(root: &Path, home: Option<&Path>, name: &str, draft: &Manifest) -> Preview {
-    let d = crate::unit_ops::check_draft(root, home, name, draft);
+    let d = crate::bot::unit_ops::check_draft(root, home, name, draft);
     let mut row_errors: Vec<Vec<unit::Diag>> = vec![Vec::new(); draft.grants.len()];
     let mut other_errors = Vec::new();
     for e in d.new_errors {
@@ -285,7 +285,7 @@ pub fn preview(root: &Path, home: Option<&Path>, name: &str, draft: &Manifest) -
     }
     let unit_of = |r: &unit::Report| r.effective.units.get(name).map(|u| u.grants.clone()).unwrap_or_default();
     let effective = unit_of(&d.after);
-    let changes = crate::profiles::diff_effective(Some(&d.before.effective.to_yaml()), &d.after.effective)
+    let changes = crate::bot::profiles::diff_effective(Some(&d.before.effective.to_yaml()), &d.after.effective)
         .into_iter()
         .filter(|c| c.unit == name)
         .flat_map(|c| c.lines)
@@ -558,7 +558,7 @@ impl EditForm {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::unit::{Fs, Grant, Verb};
+    use crate::bot::unit::{Fs, Grant, Verb};
 
     fn base() -> Manifest {
         Manifest {
@@ -604,7 +604,7 @@ mod tests {
         // Untouched: name, fs (workdir, shared), grants, repo, version.
         assert_eq!((&n.name, &n.fs, &n.grants, &n.repo, n.version), (&m.name, &m.fs, &m.grants, &m.repo, m.version));
         // The text written and read again is the same manifest.
-        let back: Manifest = serde_yaml_ng::from_str(&crate::unit_ops::manifest_yaml(&n)).unwrap();
+        let back: Manifest = serde_yaml_ng::from_str(&crate::bot::unit_ops::manifest_yaml(&n)).unwrap();
         assert_eq!(back, n);
         assert_eq!(back.repo.as_deref(), Some("https://h/o/r.git"));
         assert_eq!(back.fs.shared, vec!["tasks"]);
@@ -637,7 +637,7 @@ mod tests {
 
     #[test]
     fn profile_descriptions_and_warnings() {
-        let p = crate::profiles::standard("git-push").unwrap();
+        let p = crate::bot::profiles::standard("git-push").unwrap();
         let (allows, denies) = describe_profile(&p);
         assert!(allows.iter().any(|l| l.starts_with("git push")), "{allows:?}");
         assert!(allows.iter().any(|l| l.contains("Keychains")), "{allows:?}");
@@ -659,7 +659,7 @@ mod tests {
     #[test]
     fn the_form_is_clean_until_something_changes() {
         let root = tmp("dirty");
-        std::fs::write(root.join("bots/a/bot.yaml"), crate::unit_ops::manifest_yaml(&base())).unwrap();
+        std::fs::write(root.join("bots/a/bot.yaml"), crate::bot::unit_ops::manifest_yaml(&base())).unwrap();
         let cat = Catalog { profiles: vec![], link_targets: vec!["owner".into(), "b".into()] };
         let mut f = EditForm::load(&root, "a", &cat);
         assert!(!f.is_dirty());
@@ -679,7 +679,7 @@ mod tests {
     #[test]
     fn model_and_provider_are_drop_downs_that_start_on_the_saved_values() {
         let root = tmp("select");
-        std::fs::write(root.join("bots/a/bot.yaml"), crate::unit_ops::manifest_yaml(&base())).unwrap();
+        std::fs::write(root.join("bots/a/bot.yaml"), crate::bot::unit_ops::manifest_yaml(&base())).unwrap();
         let f = EditForm::load(&root, "a", &Catalog::default());
         let EditState::Form(mut b) = f.state else { panic!() };
         assert_eq!((b.agent, b.model.as_str()), (Agent::Claude, "opus"));
@@ -705,7 +705,7 @@ mod tests {
         let cat = Catalog::default();
         let mut f = EditForm::load(&root, "a", &cat);
         assert!(matches!(&f.state, EditState::Broken { error } if error.contains("bot.yaml")));
-        std::fs::write(root.join("bots/a/bot.yaml"), crate::unit_ops::manifest_yaml(&base())).unwrap();
+        std::fs::write(root.join("bots/a/bot.yaml"), crate::bot::unit_ops::manifest_yaml(&base())).unwrap();
         assert!(f.follow_disk(&root, &cat));
         assert!(matches!(f.state, EditState::Form(_)));
         let _ = std::fs::remove_dir_all(&root);
@@ -715,21 +715,21 @@ mod tests {
     fn an_outside_change_is_read_when_clean_and_only_flagged_when_there_are_unsaved_changes() {
         let root = tmp("follow");
         let path = root.join("bots/a/bot.yaml");
-        std::fs::write(&path, crate::unit_ops::manifest_yaml(&base())).unwrap();
+        std::fs::write(&path, crate::bot::unit_ops::manifest_yaml(&base())).unwrap();
         let cat = Catalog { profiles: vec![], link_targets: vec!["b".into(), "c".into()] };
         let mut f = EditForm::load(&root, "a", &cat);
         assert!(!f.follow_disk(&root, &cat), "nothing changed");
         let mut other = base();
         other.links = vec!["c".into()];
         std::thread::sleep(std::time::Duration::from_millis(1100));
-        std::fs::write(&path, crate::unit_ops::manifest_yaml(&other)).unwrap();
+        std::fs::write(&path, crate::bot::unit_ops::manifest_yaml(&other)).unwrap();
         assert!(f.follow_disk(&root, &cat));
         let EditState::Form(b) = &mut f.state else { panic!() };
         assert_eq!(picked(&b.links), vec!["c"], "read again");
         // Now with an unsaved change: the form keeps it and raises the banner.
         b.select(NbField::Model, 1);
         std::thread::sleep(std::time::Duration::from_millis(1100));
-        std::fs::write(&path, crate::unit_ops::manifest_yaml(&base())).unwrap();
+        std::fs::write(&path, crate::bot::unit_ops::manifest_yaml(&base())).unwrap();
         assert!(f.follow_disk(&root, &cat));
         let EditState::Form(b) = &f.state else { panic!() };
         assert!(b.external);
@@ -746,7 +746,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         for n in ["a", "b"] {
-            crate::unit_ops::create(&root, Some(Path::new("/Users/me")), &crate::unit_ops::CreateOpts { name: n.into(), ..Default::default() }).unwrap();
+            crate::bot::unit_ops::create(&root, Some(Path::new("/Users/me")), &crate::bot::unit_ops::CreateOpts { name: n.into(), ..Default::default() }).unwrap();
         }
         root
     }
@@ -762,7 +762,7 @@ mod tests {
         let root = fixture("rows");
         let mut m = load_manifest(&root, "a").unwrap();
         m.grants = vec![row("locks/**", &[Verb::Lock, Verb::Read]), row("tasks/todo", &[Verb::Exec, Verb::Read])];
-        std::fs::write(root.join("bots/a/bot.yaml"), crate::unit_ops::manifest_yaml(&m)).unwrap();
+        std::fs::write(root.join("bots/a/bot.yaml"), crate::bot::unit_ops::manifest_yaml(&m)).unwrap();
         let mut f = EditForm::load(&root, "a", &load_catalog(&root));
         let EditState::Form(b) = &mut f.state else { panic!() };
         assert!(!b.is_dirty());
@@ -810,7 +810,7 @@ mod tests {
         assert!(p.row_errors[7].is_empty(), "the good row has no error: {:?}", p.row_errors[7]);
         assert!(p.other_errors.is_empty(), "{:?}", p.other_errors);
         // The form and `bot doctor` say the same: write the draft, run the check of the disk, compare (row, code).
-        std::fs::write(root.join("bots/a/bot.yaml"), crate::unit_ops::manifest_yaml(&draft)).unwrap();
+        std::fs::write(root.join("bots/a/bot.yaml"), crate::bot::unit_ops::manifest_yaml(&draft)).unwrap();
         let doctor = unit::check(&root, Some(Path::new(HOME)));
         let mut from_doctor: Vec<(usize, &str, String)> =
             doctor.diags.iter().filter(|d| d.code.starts_with("grant-")).map(|d| (d.row.unwrap(), d.code, d.message.clone())).collect();
@@ -831,7 +831,7 @@ mod tests {
         bad.grants = vec![row("nowhere/x", &[Verb::Read])];
         let p = preview(&root, Some(Path::new(HOME)), "a", &bad);
         let msg = p.row_errors[0][0].to_string();
-        let e = crate::unit_ops::save_manifest(&root, Some(Path::new(HOME)), "a", &bad).unwrap_err();
+        let e = crate::bot::unit_ops::save_manifest(&root, Some(Path::new(HOME)), "a", &bad).unwrap_err();
         assert!(e.contains(&msg), "{e} / {msg}");
         assert_eq!(load_manifest(&root, "a").unwrap(), base, "nothing was written");
         let mut good = base.clone();
@@ -840,7 +840,7 @@ mod tests {
         assert!(!p.blocked(), "{p:?}");
         assert!(p.effective.iter().any(|g| g.path.ends_with("locks/**") && g.verbs == vec![Verb::Lock] && g.source == "manifest"), "{:?}", p.effective);
         assert!(p.changes.iter().any(|l| l.starts_with("+ grants:") && l.contains("lock") && l.contains("(manifest)")), "{:?}", p.changes);
-        crate::unit_ops::save_manifest(&root, Some(Path::new(HOME)), "a", &good).unwrap();
+        crate::bot::unit_ops::save_manifest(&root, Some(Path::new(HOME)), "a", &good).unwrap();
         assert_eq!(load_manifest(&root, "a").unwrap().grants, good.grants);
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -80,7 +80,7 @@ impl AgyOpts {
 
 /// The directory of the bot homes: `<root>/bots` of the unit root (`$MINIMAL_TERMINAL_ROOT`, else `~/.minimal-terminal`).
 pub fn default_root() -> Option<PathBuf> {
-    crate::unit::default_root().map(|r| r.join("bots"))
+    crate::bot::unit::default_root().map(|r| r.join("bots"))
 }
 
 /// The unit root a bots directory belongs to (`<root>/bots`).
@@ -197,7 +197,7 @@ pub struct NewOpts {
 fn create_unit(root: &Path, name: &str, workdir: &Path, model: Option<String>, agent: Agent, links: &[String], profiles: Option<Vec<String>>) -> Result<PathBuf, String> {
     let unit_root = unit_root_of(root)?;
     let user_home = std::env::var_os("HOME").map(PathBuf::from);
-    let o = crate::unit_ops::CreateOpts {
+    let o = crate::bot::unit_ops::CreateOpts {
         name: name.to_string(),
         agent_kind: agent.name().to_string(),
         model,
@@ -205,7 +205,7 @@ fn create_unit(root: &Path, name: &str, workdir: &Path, model: Option<String>, a
         profiles,
         links: links.to_vec(),
     };
-    Ok(crate::unit_ops::create(unit_root, user_home.as_deref(), &o)?.home)
+    Ok(crate::bot::unit_ops::create(unit_root, user_home.as_deref(), &o)?.home)
 }
 
 /// Right panel "new bot" (#172): make a standalone bot named by `input` with the given agent, model, profiles and links. Its
@@ -340,16 +340,16 @@ fn copy_bot_in(root: &Path, src: &str, new_name: &str, opts: &CopyOpts, workdirs
     let built = (|| -> Result<(), String> {
         // The copy is a unit of its own: same agent, model, profiles and grants, no links (the owner decides who may
         // message it), its own workdir, home, outbox and mailbox.
-        let src_manifest: crate::unit::Manifest = {
+        let src_manifest: crate::bot::unit::Manifest = {
             let p = src_home.join("bot.yaml");
             serde_yaml_ng::from_str(&std::fs::read_to_string(&p).map_err(|e| format!("cannot read {}: {e}", p.display()))?).map_err(|e| format!("{}: {e}", p.display()))?
         };
         let unit_root = unit_root_of(root)?;
         let user_home = std::env::var_os("HOME").map(PathBuf::from);
-        let created = crate::unit_ops::create(
+        let created = crate::bot::unit_ops::create(
             unit_root,
             user_home.as_deref(),
-            &crate::unit_ops::CreateOpts {
+            &crate::bot::unit_ops::CreateOpts {
                 name: new_name.to_string(),
                 agent_kind: cfg.agent.name().to_string(),
                 model: cfg.claude.model.clone(),
@@ -360,9 +360,9 @@ fn copy_bot_in(root: &Path, src: &str, new_name: &str, opts: &CopyOpts, workdirs
         )?;
         let home = created.home;
         let mpath = home.join("bot.yaml");
-        let mut m: crate::unit::Manifest = serde_yaml_ng::from_str(&std::fs::read_to_string(&mpath).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        let mut m: crate::bot::unit::Manifest = serde_yaml_ng::from_str(&std::fs::read_to_string(&mpath).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
         m.grants = src_manifest.grants.clone();
-        std::fs::write(&mpath, crate::unit_ops::manifest_yaml(&m)).map_err(|e| format!("cannot write {}: {e}", mpath.display()))?;
+        std::fs::write(&mpath, crate::bot::unit_ops::manifest_yaml(&m)).map_err(|e| format!("cannot write {}: {e}", mpath.display()))?;
         let io = |e: std::io::Error| format!("cannot write {}: {e}", home.display());
         let role = std::fs::read_to_string(src_home.join("ROLE.md")).unwrap_or_default();
         let role_head = format!("> {src} のコピー\n> あなたは {new_name} であり {src} ではない。`bot send` の `--from` には {new_name} を使う。\n\n");
@@ -545,14 +545,14 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
 fn set_workdir(root: &Path, name: &str, workdir: &Path) -> Result<(), String> {
     let p = root.join(name).join("bot.yaml");
     let text = std::fs::read_to_string(&p).map_err(|e| format!("cannot read {}: {e}", p.display()))?;
-    let mut m: crate::unit::Manifest = serde_yaml_ng::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))?;
+    let mut m: crate::bot::unit::Manifest = serde_yaml_ng::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))?;
     m.fs.workdir = Some(workdir.to_string_lossy().into_owned());
-    std::fs::write(&p, crate::unit_ops::manifest_yaml(&m)).map_err(|e| format!("cannot write {}: {e}", p.display()))
+    std::fs::write(&p, crate::bot::unit_ops::manifest_yaml(&m)).map_err(|e| format!("cannot write {}: {e}", p.display()))
 }
 
 /// The sample bots may commit, push and open PRs (`profiles::SAMPLE_PROFILES`).
 fn sample_profiles() -> Vec<String> {
-    crate::profiles::SAMPLE_PROFILES.iter().map(|p| p.to_string()).collect()
+    crate::bot::profiles::SAMPLE_PROFILES.iter().map(|p| p.to_string()).collect()
 }
 
 /// First-run sample bots `mt-pdm` / `mt-dev` (messaging pre-wired). Does nothing if the marker exists.
@@ -595,8 +595,8 @@ pub fn seed_first_run(root: &Path, workdir_base: &Path) -> Result<Vec<String>, S
     let first = !root.join(SAMPLES_MARKER).exists();
     let mut made = seed_samples(root, workdir_base)?;
     if first {
-        let team = crate::team::teams_root(root).ok_or_else(|| "cannot place the teams folder".to_string());
-        match team.and_then(|t| crate::team::seed_issue_team(root, &t, workdir_base)) {
+        let team = crate::bot::team::teams_root(root).ok_or_else(|| "cannot place the teams folder".to_string());
+        match team.and_then(|t| crate::bot::team::seed_issue_team(root, &t, workdir_base)) {
             Ok(Some(cfg)) => made.extend([cfg.lead, cfg.worker]),
             Ok(None) => {}
             Err(e) => eprintln!("minimal-terminal: bots: cannot seed the default team: {e}"),
@@ -620,7 +620,7 @@ pub fn load(root: &Path, name: &str) -> Result<BotConfig, String> {
     validate_name(name)?;
     let p = root.join(name).join("bot.yaml");
     let text = std::fs::read_to_string(&p).map_err(|_| format!("no such bot `{name}` ({})", p.display()))?;
-    let m: crate::unit::Manifest = serde_yaml_ng::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))?;
+    let m: crate::bot::unit::Manifest = serde_yaml_ng::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))?;
     if m.name != name {
         return Err(format!("{}: name `{}` does not match the directory", p.display(), m.name));
     }
@@ -739,10 +739,10 @@ pub fn delete(root: &Path, name: &str, trash: Option<&Path>) -> Result<Deleted, 
     validate_name(name)?;
     let user_home = std::env::var_os("HOME").map(PathBuf::from);
     // Home, outbox and mailbox go together; links to the bot in other manifests are removed with it.
-    let r = crate::unit_ops::delete(unit_root_of(root)?, user_home.as_deref(), name, trash, true)?;
+    let r = crate::bot::unit_ops::delete(unit_root_of(root)?, user_home.as_deref(), name, trash, true)?;
     Ok(match r.deleted {
-        crate::unit_ops::Deleted::Trashed(p) => Deleted::Trashed(p),
-        crate::unit_ops::Deleted::Removed => Deleted::Removed,
+        crate::bot::unit_ops::Deleted::Trashed(p) => Deleted::Trashed(p),
+        crate::bot::unit_ops::Deleted::Removed => Deleted::Removed,
     })
 }
 
@@ -1200,7 +1200,7 @@ fn reserved_names(home: &Path) -> Vec<String> {
 /// the same time (before either claude has written its session file) cannot get the same number: the loser sees
 /// `AlreadyExists` and takes the next one. If `.run/` cannot be written the pick is unreserved (best effort).
 pub fn pick_session_name(cfg: &BotConfig, home: &Path, resume: Resume, open: &[String]) -> String {
-    use crate::bot_sessions as bs;
+    use crate::bot::bot_sessions as bs;
     let on_disk = bs::projects_dir()
         .map(|p| bs::list(&p, Path::new(&cfg.workdir), &cfg.name, bs::SCAN_MAX))
         .unwrap_or_default();
@@ -1266,7 +1266,7 @@ fn agy_context(home: &Path, session: &str) -> String {
 /// to `delivered/` as they are listed. Empty when there are none.
 fn unread_text(home: &Path) -> String {
     let (Some(name), Some(root)) = (home.file_name().and_then(|n| n.to_str()), home.parent().and_then(Path::parent)) else { return String::new() };
-    let got = crate::delivery::take_unread(root, name);
+    let got = crate::bot::delivery::take_unread(root, name);
     if got.is_empty() {
         return String::new();
     }
@@ -1335,7 +1335,7 @@ pub fn run_command(cfg: &BotConfig, home: &Path, exe: &Path, resume: Resume, ses
     // (`bot doctor`) stops the run instead of starting a session without its limits.
     let unit_root = unit_root_of(home.parent().ok_or("bot home has no parent")?)?;
     let user_home = std::env::var_os("HOME").map(PathBuf::from);
-    let settings = crate::unit_settings::build_for(unit_root, user_home.as_deref(), exe, &cfg.name, session_name)?.to_string();
+    let settings = crate::bot::unit_settings::build_for(unit_root, user_home.as_deref(), exe, &cfg.name, session_name)?.to_string();
     let dir = home.join(".run");
     let intro_file = dir.join(format!("{session_name}.intro.md"));
     let settings_file = dir.join(format!("{session_name}.settings.json"));
@@ -1701,7 +1701,7 @@ mod tests {
                 assert!(h.join(f).is_file(), "{n}/{f}");
             }
             assert!(h.join("memory/journal").is_dir());
-            let m: crate::unit::Manifest = serde_yaml_ng::from_str(&std::fs::read_to_string(h.join("bot.yaml")).unwrap()).unwrap();
+            let m: crate::bot::unit::Manifest = serde_yaml_ng::from_str(&std::fs::read_to_string(h.join("bot.yaml")).unwrap()).unwrap();
             for p in ["git-write", "git-push", "gh-write"] {
                 assert!(m.profiles.contains(&p.to_string()), "{n}: {p}");
             }
@@ -1718,11 +1718,11 @@ mod tests {
             assert!(n.len() == 8 && n.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()), "{n}");
         }
         let links = |n: &str| -> Vec<String> {
-            let m: crate::unit::Manifest = serde_yaml_ng::from_str(&std::fs::read_to_string(root.join(n).join("bot.yaml")).unwrap()).unwrap();
+            let m: crate::bot::unit::Manifest = serde_yaml_ng::from_str(&std::fs::read_to_string(root.join(n).join("bot.yaml")).unwrap()).unwrap();
             m.links
         };
         assert_eq!((links("mt-pdm"), links("mt-dev")), (vec!["mt-dev".to_string()], vec!["mt-pdm".to_string()]), "linked both ways");
-        assert!(crate::unit::check(root.parent().unwrap(), None).errors() == 0 || true);
+        assert!(crate::bot::unit::check(root.parent().unwrap(), None).errors() == 0 || true);
         // deleted by the user: not resurrected
         std::fs::remove_dir_all(root.join("mt-dev")).unwrap();
         assert!(seed_samples(&root, &wd).unwrap().is_empty());
@@ -1737,10 +1737,10 @@ mod tests {
         let wd = tmp("seed-team-wd");
         let made = seed_first_run(&root, &wd).unwrap();
         assert_eq!(made, ["mt-pdm", "mt-dev", "issue-team-lead", "issue-team-w1"]);
-        let teams = crate::team::teams_root(&root).unwrap();
-        assert_eq!(crate::team::list(&teams).into_iter().map(|t| t.name).collect::<Vec<_>>(), ["issue-team"]);
+        let teams = crate::bot::team::teams_root(&root).unwrap();
+        assert_eq!(crate::bot::team::list(&teams).into_iter().map(|t| t.name).collect::<Vec<_>>(), ["issue-team"]);
         assert_eq!(list(&root).len(), 4);
-        let rep = crate::unit::check(root.parent().unwrap(), Some(root.parent().unwrap()));
+        let rep = crate::bot::unit::check(root.parent().unwrap(), Some(root.parent().unwrap()));
         assert_eq!(rep.errors(), 0, "bot doctor: {:?}", rep.diags.iter().map(|d| format!("{d:?}")).collect::<Vec<_>>());
         // second launch: nothing; deleting a team bot does not bring it back
         assert!(seed_first_run(&root, &wd).unwrap().is_empty());
@@ -1756,7 +1756,7 @@ mod tests {
     fn seed_first_run_keeps_an_existing_team_and_still_seeds_the_samples() {
         let root = tmp("seed-team-keep");
         let wd = tmp("seed-team-keep-wd");
-        let teams = crate::team::teams_root(&root).unwrap();
+        let teams = crate::bot::team::teams_root(&root).unwrap();
         std::fs::create_dir_all(&teams).unwrap();
         std::fs::write(teams.join("issue-team.yaml"), "mine").unwrap();
         assert_eq!(seed_first_run(&root, &wd).unwrap(), ["mt-pdm", "mt-dev"]);

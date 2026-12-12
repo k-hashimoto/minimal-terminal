@@ -16,8 +16,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use crate::bot;
-use crate::unit::{self, EffExec, EffUnit, Effective, Verb};
+use crate::bot::bot;
+use crate::bot::unit::{self, EffExec, EffUnit, Effective, Verb};
 
 /// Paths every session needs to write (claude's own state, temp dirs).
 const ALWAYS_WRITABLE: [&str; 4] = ["~/.claude", "/tmp", "/private/tmp", "/private/var/folders"];
@@ -269,7 +269,7 @@ fn scan_shell(cmd: &str) -> (Vec<String>, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::unit::{EffGrant, EffPlace};
+    use crate::bot::unit::{EffGrant, EffPlace};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     const HOME: &str = "/Users/me";

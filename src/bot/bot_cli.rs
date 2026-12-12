@@ -4,13 +4,13 @@
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
-use crate::bot;
-use crate::delivery;
-use crate::profiles;
-use crate::shared;
-use crate::unit;
-use crate::unit_ops;
-use crate::unit_settings;
+use crate::bot::bot;
+use crate::bot::delivery;
+use crate::bot::profiles;
+use crate::bot::shared;
+use crate::bot::unit;
+use crate::bot::unit_ops;
+use crate::bot::unit_settings;
 use crate::ipc_proto::{send_request, Request, ENV_IPC, ENV_PANE};
 
 const USAGE: &str = "\
@@ -259,7 +259,7 @@ fn copy_cmd(root: &Path, args: &[String]) -> Result<(), String> {
 }
 
 fn cleanup_cmd(root: &Path, args: &[String]) -> Result<(), String> {
-    use crate::bot_cleanup as cl;
+    use crate::bot::bot_cleanup as cl;
     const USAGE: &str = "usage: bot cleanup <name> [--dry-run] [--older-than 30d] [--clear-learned] [--permanent] [--yes]";
     let (mut name, mut older, mut dry, mut yes, mut permanent, mut learned) = (None, cl::DEFAULT_AGE, false, false, false, false);
     let mut it = args.iter();
@@ -277,7 +277,7 @@ fn cleanup_cmd(root: &Path, args: &[String]) -> Result<(), String> {
     }
     let name = name.ok_or(USAGE)?;
     let cfg = bot::load(root, &name)?;
-    let projects = crate::bot_sessions::projects_dir().ok_or("$HOME is not set")?;
+    let projects = crate::bot::bot_sessions::projects_dir().ok_or("$HOME is not set")?;
     let claude_dir = projects.parent().map(Path::to_path_buf).unwrap_or_default();
     let (home, workdir) = (root.join(&name), PathBuf::from(&cfg.workdir));
     let live = cl::live_session_ids(&claude_dir);
@@ -341,7 +341,7 @@ fn run_cmd(root: &Path, args: &[String]) -> Result<(), String> {
         return Err("--continue and --resume cannot be combined".into());
     }
     if let Some(id) = &resume_id {
-        if !crate::bot_sessions::valid_id(id) {
+        if !crate::bot::bot_sessions::valid_id(id) {
             return Err(format!("invalid session id `{id}`"));
         }
     }
@@ -367,14 +367,14 @@ fn run_cmd(root: &Path, args: &[String]) -> Result<(), String> {
 fn sessions_cmd(root: &Path, args: &[String]) -> Result<(), String> {
     let [name] = args else { return Err("usage: bot sessions <name>".into()) };
     let cfg = bot::load(root, name)?;
-    let projects = crate::bot_sessions::projects_dir().ok_or("$HOME is not set")?;
-    let list = crate::bot_sessions::list(&projects, Path::new(&cfg.workdir), name, crate::bot_sessions::LIST_MAX);
+    let projects = crate::bot::bot_sessions::projects_dir().ok_or("$HOME is not set")?;
+    let list = crate::bot::bot_sessions::list(&projects, Path::new(&cfg.workdir), name, crate::bot::bot_sessions::LIST_MAX);
     if list.is_empty() {
         println!("no sessions yet for bot `{name}` (start one: minimal-terminal bot run {name})");
     }
     let now = std::time::SystemTime::now();
     for s in list {
-        println!("{}\t{}\t{}\t{}", s.id, s.name, crate::bot_sessions::ago(s.modified, now), s.summary);
+        println!("{}\t{}\t{}\t{}", s.id, s.name, crate::bot::bot_sessions::ago(s.modified, now), s.summary);
     }
     Ok(())
 }
@@ -618,10 +618,10 @@ fn create_cmd(args: &[String]) -> Result<(), String> {
     // Refuse a clone that cannot happen before anything is made (same rules as the new-bot dialog).
     let planned = match &repo {
         Some(url) => {
-            if opts.workdir.as_deref().is_some_and(|w| !crate::repo_clone::is_empty_or_missing(w)) {
+            if opts.workdir.as_deref().is_some_and(|w| !crate::bot::repo_clone::is_empty_or_missing(w)) {
                 return Err("--repo needs an empty workdir (the given one is not empty)".into());
             }
-            let name = crate::repo_clone::repo_name(url).ok_or_else(|| format!("cannot get a repository name from `{url}`"))?;
+            let name = crate::bot::repo_clone::repo_name(url).ok_or_else(|| format!("cannot get a repository name from `{url}`"))?;
             Some((url.trim().to_string(), name))
         }
         None => None,
@@ -638,10 +638,10 @@ fn create_cmd(args: &[String]) -> Result<(), String> {
     // The bot is made first and stays when the clone fails (only a successful clone records `repo:`).
     let mut clone_err = None;
     if let Some((url, name)) = planned {
-        let o = crate::repo_clone::CloneOpts { url, branch, shallow, dest: c.workdir.join(name) };
+        let o = crate::bot::repo_clone::CloneOpts { url, branch, shallow, dest: c.workdir.join(name) };
         println!("cloning {} into {}", o.url, o.dest.display());
         let no_cancel = std::sync::atomic::AtomicBool::new(false);
-        match crate::repo_clone::clone_into_bot(&c.home, &o, &no_cancel, |l| eprintln!("{l}")) {
+        match crate::bot::repo_clone::clone_into_bot(&c.home, &o, &no_cancel, |l| eprintln!("{l}")) {
             Ok(()) => println!("repo recorded in {}", c.home.join("bot.yaml").display()),
             Err(e) => clone_err = Some(format!("clone failed (the bot was created without it): {e}")),
         }
@@ -810,7 +810,7 @@ fn shared_cmd(group: &str, args: &[String]) -> i32 {
 }
 
 fn shared_run(group: &str, args: &[String]) -> Result<i32, String> {
-    use crate::unit::Verb;
+    use crate::bot::unit::Verb;
     let (mut pos, mut root, mut who, mut ttl, mut token, mut state, mut tail) = (Vec::new(), None, None, shared::DEFAULT_TTL_SECS, None, None, None);
     let mut it = args.iter();
     while let Some(a) = it.next() {

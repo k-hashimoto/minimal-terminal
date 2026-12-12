@@ -3,8 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::bot::Agent;
-use crate::botedit::{self, Catalog, Choice};
+use crate::bot::bot::Agent;
+use crate::bot::botedit::{self, Catalog, Choice};
 use crate::prompt::{self, LineInput};
 
 /// A field of the form.
@@ -75,7 +75,7 @@ pub enum ClonePhase {
     Edit,
     Running { progress: String, cancel: std::sync::Arc<std::sync::atomic::AtomicBool> },
     /// git's error as is; "再試行" or "clone なしで続行".
-    Failed { error: String, home: PathBuf, opts: crate::repo_clone::CloneOpts },
+    Failed { error: String, home: PathBuf, opts: crate::bot::repo_clone::CloneOpts },
 }
 
 pub struct NewBotForm {
@@ -133,7 +133,7 @@ impl Default for NewBotForm {
 impl NewBotForm {
     /// An empty form offering the profile files and bots of `catalog`; the default profiles are on.
     pub fn with_catalog(catalog: &Catalog) -> Self {
-        let defaults: Vec<String> = crate::profiles::DEFAULT_PROFILES.iter().map(|p| p.to_string()).collect();
+        let defaults: Vec<String> = crate::bot::profiles::DEFAULT_PROFILES.iter().map(|p| p.to_string()).collect();
         Self {
             profiles: botedit::choices(&catalog.profile_names(), &defaults.iter().filter(|d| catalog.info(d).is_some()).cloned().collect::<Vec<_>>()),
             links: botedit::choices(&catalog.link_targets, &[]),
@@ -273,13 +273,13 @@ pub struct ClonePlan {
 }
 
 impl ClonePlan {
-    pub fn clone_opts(&self, workdir: &Path) -> crate::repo_clone::CloneOpts {
+    pub fn clone_opts(&self, workdir: &Path) -> crate::bot::repo_clone::CloneOpts {
         let dest = match &self.dest {
             Some(d) if d.is_absolute() => d.clone(),
             Some(d) => workdir.join(d),
             None => workdir.join(&self.repo_name),
         };
-        crate::repo_clone::CloneOpts { url: self.url.clone(), branch: self.branch.clone(), shallow: self.shallow, dest }
+        crate::bot::repo_clone::CloneOpts { url: self.url.clone(), branch: self.branch.clone(), shallow: self.shallow, dest }
     }
 }
 
@@ -289,7 +289,7 @@ pub enum NewBotPlan {
     /// Same as `team create <name>`.
     Team { name: String, profiles: Vec<String>, links: Vec<String> },
     /// Same as `bot create` (+ `--repo` with a `clone`). The bot is made first, the clone runs after it.
-    Bot { name: String, opts: crate::bot::NewOpts, existing: Option<PathBuf>, clone: Option<ClonePlan> },
+    Bot { name: String, opts: crate::bot::bot::NewOpts, existing: Option<PathBuf>, clone: Option<ClonePlan> },
 }
 
 /// Validate the clone part of the form before anything is created: URL, a workdir that is empty when it is an
@@ -302,10 +302,10 @@ pub fn plan_new_bot_clone(name: &str, f: &NewBotForm) -> Result<ClonePlan, Strin
     if url.is_empty() {
         return Err("リポジトリの URL を入力してください".into());
     }
-    let repo_name = crate::repo_clone::repo_name(&url).ok_or_else(|| format!("URL からリポジトリ名を取れません: {url}"))?;
+    let repo_name = crate::bot::repo_clone::repo_name(&url).ok_or_else(|| format!("URL からリポジトリ名を取れません: {url}"))?;
     let existing = if f.use_existing {
         let w = existing_workdir(f)?;
-        if !crate::repo_clone::is_empty_or_missing(&w) {
+        if !crate::bot::repo_clone::is_empty_or_missing(&w) {
             return Err(format!("{} は空でないため clone できません(clone をオフにするか、空のディレクトリを指定してください)", w.display()));
         }
         Some(w)
@@ -322,7 +322,7 @@ pub fn plan_new_bot_clone(name: &str, f: &NewBotForm) -> Result<ClonePlan, Strin
         _ => None,
     };
     if let Some(d) = known {
-        crate::repo_clone::check_dest(&d)?;
+        crate::bot::repo_clone::check_dest(&d)?;
     }
     Ok(plan)
 }
@@ -348,7 +348,7 @@ pub fn plan_new_bot(f: &NewBotForm) -> Result<NewBotPlan, String> {
     if name.is_empty() {
         return Err("Enter a bot name".into());
     }
-    let opts = crate::bot::NewOpts {
+    let opts = crate::bot::bot::NewOpts {
         agent: f.agent,
         model: Some(f.model.clone()).filter(|m| !m.is_empty()),
         profiles: Some(botedit::picked(&f.profiles)),

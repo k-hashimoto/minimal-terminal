@@ -20,7 +20,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::unit;
+use crate::bot::unit;
 
 /// Largest message (header + body) that is delivered.
 pub const MAX_BYTES: u64 = 256 * 1024;

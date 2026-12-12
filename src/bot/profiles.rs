@@ -15,8 +15,8 @@ use std::path::Path;
 
 use serde_yaml_ng::{Mapping, Value};
 
-use crate::unit::{ExecRule, Grant, Profile, ProfileGrant, Verb};
-use crate::unit::Effective;
+use crate::bot::unit::{ExecRule, Grant, Profile, ProfileGrant, Verb};
+use crate::bot::unit::Effective;
 
 /// Every standard profile, in the order they are listed.
 pub const STANDARD: [&str; 6] = ["base", "git-read", "git-write", "git-push", "gh-read", "gh-write"];
@@ -324,7 +324,7 @@ pub fn units_using(eff: &Effective, source: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::unit::{self, EffUnit};
+    use crate::bot::unit::{self, EffUnit};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct Fx(std::path::PathBuf);
@@ -458,7 +458,7 @@ mod tests {
         assert!(writer.exec.iter().any(|e| e.exec == "git" && e.args.contains(&"status*".to_string()) && e.source == "profile:git-read"));
         assert!(writer.deny.iter().filter(|d| d.exec == "gh" && d.args.contains(&"pr merge*".to_string())).count() >= 4);
         // That reaches the sandbox: the reader keeps every credential store closed, the writer opens exactly those.
-        let sb = |u: &EffUnit| crate::unit_settings::deny_read(Path::new("/r"), Some(Path::new("/Users/me")), u);
+        let sb = |u: &EffUnit| crate::bot::unit_settings::deny_read(Path::new("/r"), Some(Path::new("/Users/me")), u);
         assert_eq!(sb(&effective_of(&fx, "reader")).len(), 6);
         assert_eq!(sb(&effective_of(&fx, "writer")), vec!["~/.ssh", "~/.aws", "~/.gnupg", "~/.netrc"]);
         assert_eq!(units_using(&r.effective, "profile:gh-write"), vec!["writer"]);
@@ -568,7 +568,7 @@ mod tests {
     /// The permission rules (`allow`, `deny`) generated for `bot`.
     fn sb_rules(fx: &Fx, bot: &str) -> (Vec<String>, Vec<String>) {
         let u = effective_of(fx, bot);
-        (crate::unit_settings::exec_rules(&u.exec), crate::unit_settings::exec_rules(&u.deny))
+        (crate::bot::unit_settings::exec_rules(&u.exec), crate::bot::unit_settings::exec_rules(&u.deny))
     }
 
     #[test]

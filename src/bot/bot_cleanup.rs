@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use crate::bot::MEMORY_MD;
+use crate::bot::bot::MEMORY_MD;
 
 /// "Old" when `--older-than` is not given.
 pub const DEFAULT_AGE: Duration = Duration::from_secs(30 * 86400);
@@ -127,7 +127,7 @@ pub fn build_plan(i: &PlanInput) -> Plan {
     let mut plan = Plan::default();
 
     // 1. Sessions of this bot (not the other sessions that share the workdir).
-    let files = crate::bot_sessions::own_files(i.projects, i.workdir, i.bot);
+    let files = crate::bot::bot_sessions::own_files(i.projects, i.workdir, i.bot);
     let live_names: Vec<&str> = files.iter().filter(|f| i.live_ids.contains(&f.id)).map(|f| f.name.as_str()).collect();
     for f in &files {
         if !is_old(f.modified, i.now, i.older_than) {
@@ -215,7 +215,7 @@ pub fn render(plan: &Plan, now: SystemTime, home_dir: Option<&Path>) -> String {
             "{:>3}. [{}] {:>5}  {:>9}  {}{}\n",
             n + 1,
             it.kind.label(),
-            crate::bot_sessions::ago(it.modified, now),
+            crate::bot::bot_sessions::ago(it.modified, now),
             human_bytes(it.bytes),
             shown,
             if it.note.is_empty() { String::new() } else { format!("  ({})", it.note) }
@@ -335,7 +335,7 @@ mod tests {
         let (home, work, projects) = (d.join("b"), d.join("work"), d.join("projects"));
         std::fs::create_dir_all(home.join("memory/journal")).unwrap();
         std::fs::create_dir_all(&work).unwrap();
-        let pd = projects.join(crate::bot_sessions::project_dir_name(&work));
+        let pd = projects.join(crate::bot::bot_sessions::project_dir_name(&work));
         std::fs::create_dir_all(&pd).unwrap();
         let sess = |id: &str, name: &str, days: u64| {
             let p = pd.join(format!("{id}.jsonl"));
