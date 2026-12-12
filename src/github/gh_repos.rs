@@ -12,7 +12,7 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
 
-use crate::gh_issues::RepoId;
+use crate::github::gh_issues::RepoId;
 
 /// The GitHub repository a remote URL points at: `https://github.com/o/r(.git)`, `git@github.com:o/r.git`,
 /// `ssh://git@github.com/o/r`. Other hosts give `None`.

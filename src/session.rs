@@ -498,9 +498,9 @@ impl Session {
         self.filetree_expanded.retain(|p| p.is_absolute());
         self.filetree_expanded.truncate(crate::filetree::MAX_PERSISTED_EXPANDED);
         // Only a well-formed `owner/name` is kept; anything else means "first candidate".
-        self.github_repo = self.github_repo.take().and_then(|s| crate::gh_issues::RepoId::parse(&s)).map(|r| r.to_string());
-        let added: Vec<crate::gh_issues::RepoId> = self.github_repos.iter().filter_map(|s| crate::gh_issues::RepoId::parse(s)).collect();
-        self.github_repos = crate::gh_repos::merge_candidates(&added, &[]).into_iter().take(crate::config::GITHUB_REPOS_MAX).map(|r| r.to_string()).collect();
+        self.github_repo = self.github_repo.take().and_then(|s| crate::github::gh_issues::RepoId::parse(&s)).map(|r| r.to_string());
+        let added: Vec<crate::github::gh_issues::RepoId> = self.github_repos.iter().filter_map(|s| crate::github::gh_issues::RepoId::parse(s)).collect();
+        self.github_repos = crate::github::gh_repos::merge_candidates(&added, &[]).into_iter().take(crate::config::GITHUB_REPOS_MAX).map(|r| r.to_string()).collect();
         Ok(())
     }
 }

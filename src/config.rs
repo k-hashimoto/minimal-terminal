@@ -388,7 +388,7 @@ pub const FILETREE_MAX_ENTRIES_LIMIT: usize = 1_000_000;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GithubConfig {
     /// `github.repos`: repositories always offered to the Issue screens (invalid entries are dropped with a warning).
-    pub repos: Vec<crate::gh_issues::RepoId>,
+    pub repos: Vec<crate::github::gh_issues::RepoId>,
 }
 
 pub const GITHUB_REPOS_MAX: usize = 50;
@@ -1179,9 +1179,9 @@ fn read_ai(m: &Mapping, out: &mut AiConfig) {
 fn read_github(m: &Mapping, out: &mut GithubConfig) {
     check_keys(m, "github.", &["repos"]);
     if let Some(v) = field::<Vec<String>>(m, "github", "repos") {
-        let mut repos: Vec<crate::gh_issues::RepoId> = Vec::new();
+        let mut repos: Vec<crate::github::gh_issues::RepoId> = Vec::new();
         for s in v {
-            match crate::gh_issues::RepoId::parse(&s) {
+            match crate::github::gh_issues::RepoId::parse(&s) {
                 Some(r) if repos.iter().any(|o| o.key() == r.key()) => {} // a repeat is harmless
                 Some(r) if repos.len() >= GITHUB_REPOS_MAX => {
                     warn(format!("`github.repos`: more than {GITHUB_REPOS_MAX} entries; `{r}` and the rest are ignored"));

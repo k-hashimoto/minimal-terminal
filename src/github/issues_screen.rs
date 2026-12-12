@@ -5,8 +5,8 @@
 //! slow `gh` never blocks the UI; `poll()` picks up the result. A result that belongs to an older request
 //! (another repository or filter was chosen meanwhile) is dropped.
 
-use crate::gh_issues::{GhClient, GhError, IssueSummary, Request, Response, StateFilter, DEFAULT_LIMIT};
-use crate::gh_repos::RepoSelection;
+use crate::github::gh_issues::{GhClient, GhError, IssueSummary, Request, Response, StateFilter, DEFAULT_LIMIT};
+use crate::github::gh_repos::RepoSelection;
 
 /// What the list area shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,14 +54,14 @@ pub struct IssuesState {
     /// The repository drop-down is open.
     pub menu_open: bool,
     /// Repositories added on the screen (saved with the session), in the order they were added.
-    pub added: Vec<crate::gh_issues::RepoId>,
+    pub added: Vec<crate::github::gh_issues::RepoId>,
     /// `Some` while the "add a repository" input is open: what has been typed.
     pub adding: Option<String>,
     /// Why the last add was refused.
     pub add_error: Option<String>,
     /// The `github.repos` setting and the `origin`s found behind open directories (the other two sources).
-    configured: Vec<crate::gh_issues::RepoId>,
-    discovered: Vec<crate::gh_issues::RepoId>,
+    configured: Vec<crate::github::gh_issues::RepoId>,
+    discovered: Vec<crate::github::gh_issues::RepoId>,
     client: GhClient,
     /// Id of the request whose answer is wanted.
     inflight: Option<u64>,
@@ -124,22 +124,22 @@ impl IssuesState {
     fn recompute(&mut self) -> bool {
         let mut mine = self.configured.clone();
         mine.extend(self.added.iter().cloned());
-        self.set_candidates(crate::gh_repos::merge_candidates(&mine, &self.discovered))
+        self.set_candidates(crate::github::gh_repos::merge_candidates(&mine, &self.discovered))
     }
 
-    pub fn set_configured(&mut self, repos: Vec<crate::gh_issues::RepoId>) -> bool {
+    pub fn set_configured(&mut self, repos: Vec<crate::github::gh_issues::RepoId>) -> bool {
         self.configured = repos;
         self.recompute()
     }
 
-    pub fn set_discovered(&mut self, repos: Vec<crate::gh_issues::RepoId>) -> bool {
+    pub fn set_discovered(&mut self, repos: Vec<crate::github::gh_issues::RepoId>) -> bool {
         self.discovered = repos;
         self.recompute()
     }
 
     /// Repositories restored from the session file.
-    pub fn restore_added(&mut self, repos: Vec<crate::gh_issues::RepoId>) {
-        self.added = crate::gh_repos::merge_candidates(&repos, &[]);
+    pub fn restore_added(&mut self, repos: Vec<crate::github::gh_issues::RepoId>) {
+        self.added = crate::github::gh_repos::merge_candidates(&repos, &[]);
         self.recompute();
     }
 
@@ -170,16 +170,16 @@ impl IssuesState {
     }
 
     /// What was typed -> a repository: `owner/name`, or a GitHub URL (`https://github.com/o/r`, `git@github.com:o/r.git`).
-    pub fn parse_typed(text: &str) -> Option<crate::gh_issues::RepoId> {
+    pub fn parse_typed(text: &str) -> Option<crate::github::gh_issues::RepoId> {
         let t = text.trim();
-        crate::gh_issues::RepoId::parse(t).or_else(|| crate::gh_repos::parse_remote_url(t)).or_else(|| {
+        crate::github::gh_issues::RepoId::parse(t).or_else(|| crate::github::gh_repos::parse_remote_url(t)).or_else(|| {
             // `github.com/o/r` without a scheme
-            t.strip_prefix("github.com/").and_then(|r| crate::gh_issues::RepoId::parse(r.trim_end_matches('/').trim_end_matches(".git")))
+            t.strip_prefix("github.com/").and_then(|r| crate::github::gh_issues::RepoId::parse(r.trim_end_matches('/').trim_end_matches(".git")))
         })
     }
 
     /// Add the typed repository and select it. On refusal the input stays open with the reason in `add_error`.
-    pub fn commit_add(&mut self) -> Result<crate::gh_issues::RepoId, String> {
+    pub fn commit_add(&mut self) -> Result<crate::github::gh_issues::RepoId, String> {
         let typed = self.adding.clone().unwrap_or_default();
         let Some(repo) = Self::parse_typed(&typed) else {
             let e = if typed.trim().is_empty() { "リポジトリ名を入力してください (owner/name)" } else { "owner/name か GitHub の URL で入力してください" };
@@ -204,7 +204,7 @@ impl IssuesState {
 
     /// Forget a repository that was added here. (Ones from the setting or an `origin` cannot be removed here.)
     /// The selection moves to the first candidate when it was the removed one.
-    pub fn remove_added(&mut self, repo: &crate::gh_issues::RepoId) -> bool {
+    pub fn remove_added(&mut self, repo: &crate::github::gh_issues::RepoId) -> bool {
         let before = self.added.len();
         self.added.retain(|a| a.key() != repo.key());
         if self.added.len() == before {
@@ -215,14 +215,14 @@ impl IssuesState {
     }
 
     /// Whether `repo` can be removed from the drop-down: added here and not also given by the setting / an `origin`.
-    pub fn is_removable(&self, repo: &crate::gh_issues::RepoId) -> bool {
+    pub fn is_removable(&self, repo: &crate::github::gh_issues::RepoId) -> bool {
         self.added.iter().any(|a| a.key() == repo.key())
             && !self.configured.iter().chain(&self.discovered).any(|c| c.key() == repo.key())
     }
 
     /// New candidates (settings + discovered `origin`s). Reloads when the selected repository changed.
     /// Returns whether anything visible changed.
-    fn set_candidates(&mut self, candidates: Vec<crate::gh_issues::RepoId>) -> bool {
+    fn set_candidates(&mut self, candidates: Vec<crate::github::gh_issues::RepoId>) -> bool {
         let (before_sel, before_cands) = (self.repos.selected().cloned(), self.repos.candidates().to_vec());
         self.repos.set_candidates(candidates);
         let changed = before_sel != self.repos.selected().cloned();
@@ -233,7 +233,7 @@ impl IssuesState {
     }
 
     /// Choose a repository from the drop-down and reload it.
-    pub fn select_repo(&mut self, repo: &crate::gh_issues::RepoId) {
+    pub fn select_repo(&mut self, repo: &crate::github::gh_issues::RepoId) {
         self.menu_open = false;
         if self.repos.selected().is_some_and(|s| s.key() == repo.key()) {
             return;
@@ -329,7 +329,7 @@ impl IssuesState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gh_issues::{Exec, Invocation, IssueState, RepoId};
+    use crate::github::gh_issues::{Exec, Invocation, IssueState, RepoId};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 

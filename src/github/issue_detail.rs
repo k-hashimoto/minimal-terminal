@@ -8,7 +8,7 @@
 
 use std::collections::VecDeque;
 
-use crate::gh_issues::{EditOpts, GhClient, GhError, IssueDetail, IssueState, RepoId, Request, Response};
+use crate::github::gh_issues::{EditOpts, GhClient, GhError, IssueDetail, IssueState, RepoId, Request, Response};
 
 /// What an issue screen is bound to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -323,7 +323,7 @@ impl DetailState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gh_issues::{Exec, Invocation, Label};
+    use crate::github::gh_issues::{Exec, Invocation, Label};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 

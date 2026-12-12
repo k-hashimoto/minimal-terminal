@@ -1161,14 +1161,14 @@ pub struct Workspace {
     /// Fold state of the Bot button (saved with the session).
     bot_side: Option<session::SideState>,
     /// The Issue list screen (#206): state, and whether it replaces the tab area.
-    issues: crate::issues_screen::IssuesState,
+    issues: crate::github::issues_screen::IssuesState,
     issues_open: bool,
     issues_scroll: UniformListScrollHandle,
     /// GitHub repositories found behind the open directories (the `origin` lookup runs off the UI thread).
-    origin_scan: crate::gh_repos::OriginScan,
-    issue_discovered: Vec<crate::gh_issues::RepoId>,
+    origin_scan: crate::github::gh_repos::OriginScan,
+    issue_discovered: Vec<crate::github::gh_issues::RepoId>,
     /// The Issue detail / edit screen (#207) bound to the issue it was opened with, and its body editor (edit mode).
-    detail: Option<crate::issue_detail::DetailState>,
+    detail: Option<crate::github::issue_detail::DetailState>,
     detail_body: Option<Entity<EditorPane>>,
     /// The sidebar's FILE TREE section is unfolded (memory only, like `bots_open`).
     tree_open: bool,
@@ -1292,10 +1292,10 @@ impl Workspace {
             bots_open: true,
             side_owner: None,
             bot_side: None,
-            issues: crate::issues_screen::IssuesState::new(crate::gh_issues::GhClient::with_real_gh()),
+            issues: crate::github::issues_screen::IssuesState::new(crate::github::gh_issues::GhClient::with_real_gh()),
             issues_open: false,
             issues_scroll: UniformListScrollHandle::default(),
-            origin_scan: crate::gh_repos::OriginScan::with_git(),
+            origin_scan: crate::github::gh_repos::OriginScan::with_git(),
             issue_discovered: Vec::new(),
             detail: None,
             detail_body: None,
@@ -1984,8 +1984,8 @@ impl Workspace {
         self.sidebar_width = s.sidebar_width;
         self.tree.set_expanded(s.filetree_expanded.clone());
         self.bot_side = s.bot_side.clone();
-        self.issues.repos = crate::gh_repos::RepoSelection::restored(s.github_repo.as_deref());
-        self.issues.restore_added(s.github_repos.iter().filter_map(|r| crate::gh_issues::RepoId::parse(r)).collect());
+        self.issues.repos = crate::github::gh_repos::RepoSelection::restored(s.github_repo.as_deref());
+        self.issues.restore_added(s.github_repos.iter().filter_map(|r| crate::github::gh_issues::RepoId::parse(r)).collect());
         self.tree_rows = None;
         if !missing.is_empty() {
             for m in &missing {
@@ -5819,9 +5819,9 @@ impl Workspace {
     fn open_issue_detail(&mut self, number: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(repo) = self.issues.repos.selected().cloned() else { return };
         self.detail_body = None;
-        self.detail = Some(crate::issue_detail::DetailState::open(
-            crate::issue_detail::Target { repo, number },
-            crate::gh_issues::GhClient::with_real_gh(),
+        self.detail = Some(crate::github::issue_detail::DetailState::open(
+            crate::github::issue_detail::Target { repo, number },
+            crate::github::gh_issues::GhClient::with_real_gh(),
         ));
         window.focus(&self.focus_handle, cx);
         cx.notify();
@@ -5910,7 +5910,7 @@ impl Workspace {
 
     /// Keys of the detail / edit screen while the workspace holds the focus.
     fn on_detail_key(&mut self, ks: &gpui_kit::Keystroke, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::issue_detail::{Field, Save};
+        use crate::github::issue_detail::{Field, Save};
         let m = &ks.modifiers;
         let Some(d) = self.detail.as_mut() else { return };
         let (asking, conflict, editing, field) = (d.leave_ask, matches!(d.save, Save::Conflict(_)), d.draft.is_some(), d.draft.as_ref().map(|x| x.field));
@@ -7357,8 +7357,8 @@ impl Workspace {
         if self.detail.is_some() {
             return self.render_issue_detail(cx);
         }
-        use crate::gh_issues::{IssueState, StateFilter};
-        use crate::issues_screen::{describe_error, short_time, Load};
+        use crate::github::gh_issues::{IssueState, StateFilter};
+        use crate::github::issues_screen::{describe_error, short_time, Load};
         let th = &config::get().theme;
         let towards = surface_towards(th);
         let (sel_text, dim_text) = sidebar_text(th);
@@ -7533,7 +7533,7 @@ impl Workspace {
             Load::Failed(e) => {
                 let (head, hint) = describe_error(e);
                 let detail = e.to_string();
-                message(head.into(), hint.into(), (!detail.trim().is_empty() && !matches!(e, crate::gh_issues::GhError::NotInstalled)).then_some(detail))
+                message(head.into(), hint.into(), (!detail.trim().is_empty() && !matches!(e, crate::github::gh_issues::GhError::NotInstalled)).then_some(detail))
             }
             Load::Loading if st.list.is_empty() => message("読み込み中…".into(), String::new(), None),
             _ if visible.is_empty() => {
@@ -7769,9 +7769,9 @@ impl Workspace {
 
     /// The Issue detail screen and, once "edit" is pressed, the edit form (#207).
     fn render_issue_detail(&self, cx: &mut Context<Self>) -> AnyElement {
-        use crate::gh_issues::IssueState;
-        use crate::issue_detail::{Field, Save, View};
-        use crate::issues_screen::{describe_error, short_time};
+        use crate::github::gh_issues::IssueState;
+        use crate::github::issue_detail::{Field, Save, View};
+        use crate::github::issues_screen::{describe_error, short_time};
         let Some(d) = self.detail.as_ref() else { return div().into_any_element() };
         let th = &config::get().theme;
         let towards = surface_towards(th);
@@ -7961,7 +7961,7 @@ impl Workspace {
                 Save::Failed(e) => {
                     let (head, _) = describe_error(e);
                     let msg = e.to_string();
-                    let text = if matches!(e, crate::gh_issues::GhError::Invalid(_)) { msg } else { format!("保存に失敗しました: {head} — {msg} (入力は残してあります)") };
+                    let text = if matches!(e, crate::github::gh_issues::GhError::Invalid(_)) { msg } else { format!("保存に失敗しました: {head} — {msg} (入力は残してあります)") };
                     Some(bar(err_c, text, vec![]))
                 }
                 Save::Idle => None,
@@ -9155,7 +9155,7 @@ impl EntityInputHandler for Workspace {
             t.extend(text.chars().filter(|c| !c.is_control()));
         } else if self.issues_open {
             if let Some(d) = self.detail.as_mut() {
-                use crate::issue_detail::Field;
+                use crate::github::issue_detail::Field;
                 let saving = d.saving();
                 if let Some(x) = d.draft.as_mut().filter(|_| !saving) {
                     let clean: String = text.chars().filter(|c| !c.is_control()).collect();

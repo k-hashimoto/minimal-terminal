@@ -22,10 +22,6 @@ mod docs;
 mod editor;
 mod filetabs;
 mod filetree;
-mod gh_issues;
-mod gh_repos;
-mod issue_detail;
-mod issues_screen;
 mod gitstatus;
 mod ipc;
 mod keymap;
@@ -50,6 +46,7 @@ mod tab_meta;
 mod startup;
 mod terminal;
 mod themes;
+mod github;
 mod workspace;
 
 use std::borrow::Cow;
