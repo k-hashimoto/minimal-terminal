@@ -595,6 +595,7 @@ pub fn effective_json(cfg: &Config, raw_startup: Option<&Value>) -> Value {
             "accent": t.accent.map(hex),
             "sidebar_text": t.sidebar_text.map(hex),
             "sidebar_text_dim": t.sidebar_text_dim.map(hex),
+            "sidebar_selected": t.sidebar_selected.map(hex),
             "minimized": { "background": hex(t.minimized.background), "foreground": hex(t.minimized.foreground) },
         },
         "theme_dirs": cfg.theme_dirs.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),

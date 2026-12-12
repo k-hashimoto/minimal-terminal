@@ -573,6 +573,8 @@ pub struct ThemeColors {
     pub sidebar_text: Option<Color>,
     /// Text colour of unselected sidebar rows, counts and meta lines (not the terminal or editor text). Unset => `foreground` mixed toward `background`.
     pub sidebar_text_dim: Option<Color>,
+    /// Background of the selected row in the sidebar (groups and AGENTS). The row also gets a thin border, the bar and the tab-count badge in `accent`. Unset => the sidebar surface blended toward `surface_tint`.
+    pub sidebar_selected: Option<Color>,
 }
 
 /// `theme.minimized`: colors of the bar a minimized pane is folded into. Unset values are derived from the

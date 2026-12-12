@@ -179,6 +179,17 @@
                   "examples": [
                     "#1e1e1e"
                   ]
+                },
+                "sidebar_selected": {
+                  "description": "Background of the selected row in the sidebar (groups and AGENTS). The row also gets a thin border, the bar and the tab-count badge in `accent`. Unset => the sidebar surface blended toward `surface_tint`.",
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^#[0-9a-fA-F]{6}$",
+                  "examples": [
+                    "#1e1e1e"
+                  ]
                 }
               },
               "additionalProperties": false

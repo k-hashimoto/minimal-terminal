@@ -237,6 +237,8 @@ theme:
   # cyan for the rest instead of the foreground mixed toward the dark background, which reads as grey-blue.
   sidebar_text: "#e0ffff"
   sidebar_text_dim: "#5ee6f2"
+  # Selected sidebar row: a violet-blue lift with a cyan (`accent`) border, bar and count badge.
+  sidebar_selected: "#221b4d"
   attention: "#fce300"
   attention_done: "#01cdfe"
   usage: "#b967ff"
