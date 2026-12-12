@@ -1,21 +1,23 @@
 # src/
 
-| 場所 | 役割 |
+English | [日本語](README.ja.md)
+
+| Path | Role |
 |---|---|
-| `main.rs` | エントリポイント。サブコマンドの振り分けとウィンドウの起動 |
-| `cli.rs` | `config validate` などの設定まわりの CLI |
-| `workspace.rs` | アプリ本体。グループ・タブ・ペイン・サイドバーの状態、描画、キー処理 |
-| `bin/` | 補助バイナリ (`mt-edit`: ターミナルからファイルをエディタで開く) |
-| `bot/` | bot (unit) の定義・管理・メッセージ配送・CLI。仕様は `docs/bot-spec.md` |
-| `editing/` | 組み込みエディタ。バッファ、シンタックスハイライト、検索、Markdown プレビュー |
-| `github/` | GitHub Issues の一覧・詳細画面 (`gh` コマンド経由) |
-| `pane/` | ペインの実体。ターミナル、`mt-edit` 用の IPC、セッションの保存・復元、パス入力プロンプト |
-| `settings/` | `config.yaml`、スキーマ、テーマ、キーマップ、起動レイアウト、ユーザー向けドキュメントの書き出し |
-| `skills/` | Claude Code 用スキルの同梱とインストール |
-| `ui/` | 小さな UI 部品。エージェントアイコン、ファイルツリー、git 状態、タブのメタ情報 |
+| `main.rs` | Entry point. Dispatches subcommands and opens the window |
+| `cli.rs` | Config-related CLI such as `config validate` |
+| `workspace.rs` | The app itself: groups, tabs, panes and sidebar state, rendering, key handling |
+| `bin/` | Helper binaries (`mt-edit`: open a file in the editor from a terminal) |
+| `bot/` | Bot (unit) definitions, management, message delivery and CLI. Spec: `docs/bot-spec.md` |
+| `editing/` | Built-in editor: buffer, syntax highlighting, search, Markdown preview |
+| `github/` | GitHub Issues list and detail screens (via the `gh` command) |
+| `pane/` | What lives in a pane: the terminal, IPC for `mt-edit`, session save/restore, the path prompt |
+| `settings/` | `config.yaml`, schema, themes, keymap, startup layout, writing out the user docs |
+| `skills/` | Bundled Claude Code skills and their installer |
+| `ui/` | Small UI parts: agent icons, file tree, git status, tab metadata |
 
-## 置き場所の目安
+## Where things go
 
-- GUI に依存しない判断ロジックは、各フォルダの中に分けて置く (単体テストしやすくするため)。
-- 設定項目の定義は `settings/schema.rs` だけ。生成ファイルの再生成手順は `docs/contributing.md`。
-- `pane/ipc_proto.rs` は `mt-edit` と共有するため、`#[path]` で読み込まれている。移動するときは `src/bin/mt-edit.rs` と `tests/mt_edit.rs` も直す。
+- Keep GUI-independent decision logic separate inside each folder, so it can be unit tested.
+- Config items are defined only in `settings/schema.rs`. For regenerating generated files, see `docs/contributing.md`.
+- `pane/ipc_proto.rs` is shared with `mt-edit` through `#[path]`. If you move it, also fix `src/bin/mt-edit.rs` and `tests/mt_edit.rs`.
