@@ -158,7 +158,7 @@ fn tee() {
     let mut buf = String::new();
     // A payload is a few KB; bound it anyway.
     let _ = std::io::stdin().lock().take(1 << 20).read_to_string(&mut buf);
-    let now = crate::bot::bot::unix_secs();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let Some(new) = parse_statusline(&buf, now) else { return };
     let merged = match file() {
         Some(path) => {
