@@ -2007,7 +2007,7 @@
           "default": true
         },
         "show_agent_sessions": {
-          "description": "List, in an AGENTS section of the group sidebar, every Claude Code / Antigravity (`agy`) session running in\nany tab of any normal group (bot groups are not listed; they have their own BOTS section). A row shows the\nagent icon and `group · tab`; clicking it switches to that group and tab and focuses the pane. Which processes\ncount as these agents follows the `claude` / `antigravity` rules of `ui.group_icons`. Needs the group list\nto be visible (the foreground processes are polled about once a second only then). Hidden while there are none.",
+          "description": "List, in an AGENTS section of the group sidebar, every Claude Code / Antigravity (`agy`) session running in\nany tab of any normal group (bot groups are not listed; they have their own BOTS section). A row shows the\nagent icon and `group · tab`, with a state dot (working / permission prompt / finished; Claude Code only, read from its screen), and with `ui.show_tab_meta` a second line with the agent tag and the state in words; clicking it switches to that group and tab and focuses the pane. The GROUPS and AGENTS headings fold on click and show a count; with this on, a group's second line reads `⎇ branch · N agents` (or `shell`). Which processes\ncount as these agents follows the `claude` / `antigravity` rules of `ui.group_icons`. Needs the group list\nto be visible (the foreground processes are polled about once a second only then). Hidden while there are none.",
           "type": [
             "boolean",
             "null"

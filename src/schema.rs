@@ -175,7 +175,7 @@ pub struct UiSection {
     pub show_bot_activity: Option<bool>,
     /// List, in an AGENTS section of the group sidebar, every Claude Code / Antigravity (`agy`) session running in
     /// any tab of any normal group (bot groups are not listed; they have their own BOTS section). A row shows the
-    /// agent icon and `group · tab`; clicking it switches to that group and tab and focuses the pane. Which processes
+    /// agent icon and `group · tab`, with a state dot (working / permission prompt / finished; Claude Code only, read from its screen), and with `ui.show_tab_meta` a second line with the agent tag and the state in words; clicking it switches to that group and tab and focuses the pane. The GROUPS and AGENTS headings fold on click and show a count; with this on, a group's second line reads `⎇ branch · N agents` (or `shell`). Which processes
     /// count as these agents follows the `claude` / `antigravity` rules of `ui.group_icons`. Needs the group list
     /// to be visible (the foreground processes are polled about once a second only then). Hidden while there are none.
     #[schemars(extend("x-apply" = "immediate", "default" = false))]
