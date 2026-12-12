@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=../config.schema.json
-# minimal-terminal theme: cyberpunk  (Cyberpunk: 深い紺黒の背景 + ネオンシアン / マゼンタ / イエロー; all other settings equal dark's)
-# Based on dark.yaml: only ui.corner_radius (4) / ui.pane_border (highlight), window.opacity (0.93) / window.titlebar_style (hidden)
-# and the theme: colors differ.
+# minimal-terminal theme: cyberpunk  (Neo Cypher HUD: 深い藍黒の背景 + エレクトリックシアン / サイバーバイオレット / ローズマゼンタ / ミント; design/sidebar-mockup.html)
+# Based on dark.yaml: ui density (corner_radius 3 / sidebar_padding 10 / tab_bar_height 38), show_tab_meta / show_agent_sessions,
+# window.opacity (0.95) / window.titlebar_style (hidden) and the theme: colors differ.
 # This file accepts every setting that config.yaml accepts (ui / font / window / terminal / theme).
 # Precedence: built-in defaults < this theme file < keys explicitly written in config.yaml.
 # Omitted or invalid items fall back to the built-in (dark) values with a warning.
@@ -23,20 +23,21 @@ ui:
   # Mark bots that are working (pulsing dot) or waiting for a permission (steady dot) in the BOTS list.
   show_bot_activity: true
   notify_on_done: true
-  show_tab_meta: false
+  show_tab_meta: true
+  show_agent_sessions: true
   # Look and density (px). corner_radius: rounding of rows, buttons, menus and tabs (0 = square; 0-16).
   # pane_padding: space around each pane's content (0-24). sidebar_padding: inner padding of the sidebar (0-24).
   # tab_bar_height: height of the tab bar (30-56). All apply immediately on reload.
-  corner_radius: 4
+  corner_radius: 3
   pane_padding: 6
-  sidebar_padding: 12
-  tab_bar_height: 42
+  sidebar_padding: 10
+  tab_bar_height: 38
   # Show Claude Code's 5-hour (5h) / weekly (週) plan usage in the status bar once `usage tee` has recorded it.
   show_claude_usage: true
   # Show the current time (HH:MM, local) at the right end of the status bar.
   show_clock: true
   # Dividers between split panes: normal (default thin line) | highlight (always a solid grey line).
-  pane_border: highlight
+  pane_border: normal
   # Detection rules, first match wins (the foreground processes of the group's terminal panes are checked,
   # the active pane first). `match`: plain text = part of the executable name, `args:text` = part of the
   # arguments (e.g. node scripts), `re:pattern` = regex on the full command line. `icon`: a built-in name
@@ -92,7 +93,7 @@ filetree:
 window:
   columns: 129            # restart required
   rows: 31                # restart required
-  opacity: 0.93           # 0.0-1.0; alpha of the background (text stays opaque). Changes are immediate, except crossing 1.0 (restart required)
+  opacity: 0.95           # 0.0-1.0; alpha of the background (text stays opaque). Changes are immediate, except crossing 1.0 (restart required)
   blur: false             # blur behind the window (macOS; only when opacity < 1.0). Restart required
   titlebar_style: hidden  # transparent | hidden. hidden: no traffic-light buttons; the top row still moves the window. Immediate (macOS)
   # background_image:     # drawn behind everything; only visible when opacity < 1.0 (immediate)
@@ -189,62 +190,87 @@ keybindings:
 # --- theme (colors) ---
 theme:
   mode: dark
-  foreground: "#c9f4ff"
-  background: "#0c0d1c"
+  foreground: "#e4ebf5"
+  background: "#080912"
   ansi:
-    normal: ["#1a1030", "#ff2a6d", "#05ffa1", "#f9f002", "#2d7bff", "#b967ff", "#01cdfe", "#d1f7ff"]
-    bright: ["#4a4670", "#ff5c8d", "#7dffc8", "#fff75e", "#6ea3ff", "#d49bff", "#7ae8ff", "#ffffff"]
+    # black, red, green, yellow, blue, magenta, cyan, white
+    normal:
+      - "#16172b"  # black:   HUD top/bottom bar midnight indigo
+      - "#e05288"  # red:     crimson-rose ("STATUS: TARGET ACQUIRED")
+      - "#78d9a4"  # green:   frosted cyber mint ("ACCESS_GRANTED" / "[SAFE]")
+      - "#f0c665"  # yellow:  tactical amber-gold
+      - "#62a0ea"  # blue:    HUD sky-steel blue (section headers / folders)
+      - "#b378f0"  # magenta: cyber violet (hex ASCII / waveforms / file icons)
+      - "#5cd3f8"  # cyan:    electric HUD cyan (terminal bezel / radar)
+      - "#d5e0f0"  # white:   cool ice silver
+    bright:
+      - "#5a638f"  # bright black:   muted HUD indigo-slate
+      - "#ff66a3"  # bright red:     neon alert pink
+      - "#a3edb8"  # bright green:   luminous prompt mint ("[neuro@shinjuku-node:~$]")
+      - "#ffe08a"  # bright yellow:  pale cyber gold
+      - "#8cc4ff"  # bright blue:    luminous sky blue
+      - "#e879c8"  # bright magenta: hot spectrum / bar pink
+      - "#8fe8ff"  # bright cyan:    ice-cyan glow
+      - "#f5f7ff"  # bright white:   crisp HUD white
   editor:
-    line_number: "#4b5a8a"
-    current_line: "#131a33"
-    selection: "#3a1a5e"
-    cursor: "#ff2a6d"
-    search_match: "#5e1a4a"
-    search_current: "#a8007a"
+    line_number: "#545d87"
+    current_line: "#121428"
+    selection: "#2a2459"
+    cursor: "#5cd3f8"
+    search_match: "#3d2254"
+    search_current: "#7a2468"
     syntax:
-      keyword: "#ff2a6d"
-      string: "#f9f002"
-      escape: "#ff9f1c"
-      comment: "#5a6a9a"
-      function: "#01cdfe"
-      type: "#b967ff"
-      number: "#05ffa1"
-      constant: "#ff9f1c"
-      variable: "#c9f4ff"
-      property: "#7ae8ff"
-      operator: "#ff2a6d"
-      punctuation: "#7a88b8"
-      tag: "#ff2a6d"
-      attribute: "#01cdfe"
-      heading: "#01cdfe"
-      link: "#05ffa1"
-      emphasis: "#b967ff"
-      strong: "#f9f002"
-      code: "#f9f002"
+      keyword: "#e85da8"
+      string: "#8de2b2"
+      escape: "#f0c665"
+      comment: "#6f79a8"
+      function: "#5cd3f8"
+      type: "#b384f5"
+      number: "#f0c665"
+      constant: "#ff72ab"
+      variable: "#e4ebf5"
+      property: "#90c4e8"
+      operator: "#c98af5"
+      punctuation: "#7d87b2"
+      tag: "#e85da8"
+      attribute: "#5cd3f8"
+      heading: "#5cd3f8"
+      link: "#78d9a4"
+      emphasis: "#c98af5"
+      strong: "#f0c665"
+      code: "#90c4e8"
   filetree:
-    foreground: "#c9f4ff"
-    directory: "#00f0ff"
-    selection: "#241d5e"
-    active_file: "#e0ffff"
-    muted: "#4b5a8a"
-    git_modified: "#ff9f1c"
-    git_added: "#39ff14"
-  # Sidebar, top bar, hover / selected rows and borders are blended toward this violet-blue (not white), so they stay
-  # indigo instead of turning grey; the bar beside a selected row and the focus ring are neon cyan.
-  surface_tint: "#6c4bff"
+    foreground: "#d8e3f2"
+    directory: "#5cd3f8"
+    selection: "#21204a"
+    active_file: "#8fe8ff"
+    muted: "#6f79a8"
+    git_modified: "#f0c665"
+    git_added: "#78d9a4"
+  # Sidebar, top bar, hover/selected rows and borders blend toward indigo-violet
+  # (#0f1022 sidebar, #14162d top/bottom bar, #191b39 borders — matching the HUD chrome)
+  surface_tint: "#6d74f5"
+  # Electric HUD cyan for the selected-row bar, active tab indicator and focus ring
   accent: "#00f0ff"
-  # Sidebar text only (the terminal and editor keep `foreground`): a near-white cyan core for the selected row, a bright
-  # cyan for the rest instead of the foreground mixed toward the dark background, which reads as grey-blue.
+  # Sidebar text: ice-white for the selected row, steel-blue for the rest (sidebar-mockup.html)
   sidebar_text: "#e0ffff"
   sidebar_text_dim: "#5ee6f2"
-  # Selected sidebar row: a violet-blue lift with a cyan (`accent`) border, bar and count badge.
+  # Second lines / idle status / unselected count badge (sampled from the mockup screenshot).
+  sidebar_faint: "#4b5a8a"
+  # Selected sidebar row (mockup --surface-3), with the cyan accent border / bar / count badge.
   sidebar_selected: "#221b4d"
+  # Working agents (dot / status / AGENTS badge): frosted cyber mint; section headings: muted HUD indigo-steel.
+  working: "#05ffa1"
+  sidebar_header: "#7ae8ff"
+  # Warm cyber-amber for permission prompts and unsaved-file indicator
   attention: "#fce300"
+  # Electric HUD cyan for unseen completion notices (distinct from working green)
   attention_done: "#01cdfe"
-  usage: "#b967ff"
+  # Cyber lavender-violet for Claude plan usage in the status bar
+  usage: "#b084f5"
   minimized:
-    background: "#150f2e"
-    foreground: "#7ae8ff"
+    background: "#14152a"
+    foreground: "#90c4e8"
 
 # --- startup --- (applied at launch only; changes need a restart. See docs/startup-spec.md)
 # Default layout: group "標準" (a terminal in ~, selected at launch) and group "設定" (left: a terminal in

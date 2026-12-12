@@ -190,6 +190,39 @@
                   "examples": [
                     "#1e1e1e"
                   ]
+                },
+                "working": {
+                  "description": "Colour of a working agent in the sidebar: the pulsing dot, the status text and the AGENTS count badge. Unset => the built-in green `#3fb950`.",
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^#[0-9a-fA-F]{6}$",
+                  "examples": [
+                    "#1e1e1e"
+                  ]
+                },
+                "sidebar_header": {
+                  "description": "Text colour of the sidebar section headings (GROUPS / AGENTS / BOTS). Unset => `sidebar_text_dim`.",
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^#[0-9a-fA-F]{6}$",
+                  "examples": [
+                    "#1e1e1e"
+                  ]
+                },
+                "sidebar_faint": {
+                  "description": "Colour of the faint sidebar text: the second line of a row (branch / agent count, agent tag line), the unselected count badge and the idle status. Unset => `sidebar_text_dim`.",
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^#[0-9a-fA-F]{6}$",
+                  "examples": [
+                    "#1e1e1e"
+                  ]
                 }
               },
               "additionalProperties": false

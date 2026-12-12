@@ -576,6 +576,12 @@ pub struct ThemeColors {
     pub sidebar_text_dim: Option<Color>,
     /// Background of the selected row in the sidebar (groups and AGENTS). The row also gets a thin border, the bar and the tab-count badge in `accent`. Unset => the sidebar surface blended toward `surface_tint`.
     pub sidebar_selected: Option<Color>,
+    /// Colour of a working agent in the sidebar: the pulsing dot, the status text and the AGENTS count badge. Unset => the built-in green `#3fb950`.
+    pub working: Option<Color>,
+    /// Text colour of the sidebar section headings (GROUPS / AGENTS / BOTS). Unset => `sidebar_text_dim`.
+    pub sidebar_header: Option<Color>,
+    /// Colour of the faint sidebar text: the second line of a row (branch / agent count, agent tag line), the unselected count badge and the idle status. Unset => `sidebar_text_dim`.
+    pub sidebar_faint: Option<Color>,
 }
 
 /// `theme.minimized`: colors of the bar a minimized pane is folded into. Unset values are derived from the

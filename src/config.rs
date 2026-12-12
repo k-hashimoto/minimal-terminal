@@ -124,6 +124,12 @@ pub struct ThemeConfig {
     pub sidebar_text_dim: Option<u32>,
     /// Background of the selected sidebar row (`theme.sidebar_selected`); `None` = the surface tint blend.
     pub sidebar_selected: Option<u32>,
+    /// Colour of a working agent: the pulsing dot, its status text and the live count badge (`theme.working`); `None` = the built-in green.
+    pub working: Option<u32>,
+    /// Colour of the sidebar section headings (GROUPS / AGENTS / BOTS) (`theme.sidebar_header`); `None` = the dim sidebar text.
+    pub sidebar_header: Option<u32>,
+    /// Colour of the faint sidebar text: the second line of a row, the unselected count badge and idle status (`theme.sidebar_faint`); `None` = the dim sidebar text.
+    pub sidebar_faint: Option<u32>,
 }
 
 /// Colors of a minimized pane's bar (`theme.minimized`).
@@ -479,6 +485,9 @@ fn blank() -> Config {
             sidebar_text: None,
             sidebar_text_dim: None,
             sidebar_selected: None,
+            working: None,
+            sidebar_header: None,
+            sidebar_faint: None,
         },
         theme_source: None,
         theme_dirs: Vec::new(),
@@ -1521,7 +1530,7 @@ fn load_theme_layer(spec: &str, dir: Option<&std::path::Path>, theme_dirs: &[Pat
 }
 
 fn read_theme(m: &Mapping, sec: &str, out: &mut ThemeConfig) {
-    check_keys(m, &format!("{sec}."), &["mode", "foreground", "background", "ansi", "editor", "filetree", "attention", "attention_done", "usage", "minimized", "surface_tint", "accent", "sidebar_text", "sidebar_text_dim", "sidebar_selected"]);
+    check_keys(m, &format!("{sec}."), &["mode", "foreground", "background", "ansi", "editor", "filetree", "attention", "attention_done", "usage", "minimized", "surface_tint", "accent", "sidebar_text", "sidebar_text_dim", "sidebar_selected", "working", "sidebar_header", "sidebar_faint"]);
     if let Some(s) = field::<String>(m, sec, "mode") {
         match s.as_str() {
             "dark" => out.mode = ThemeModeSetting::Dark,
@@ -1576,6 +1585,15 @@ fn read_theme(m: &Mapping, sec: &str, out: &mut ThemeConfig) {
     }
     if let Some(c) = color_field(m, sec, "sidebar_selected") {
         out.sidebar_selected = Some(c);
+    }
+    if let Some(c) = color_field(m, sec, "working") {
+        out.working = Some(c);
+    }
+    if let Some(c) = color_field(m, sec, "sidebar_header") {
+        out.sidebar_header = Some(c);
+    }
+    if let Some(c) = color_field(m, sec, "sidebar_faint") {
+        out.sidebar_faint = Some(c);
     }
     match m.get("ansi") {
         None | Some(Value::Null) => {}
@@ -2392,14 +2410,14 @@ mod tests {
         let u = parse("ui:\n  corner_radius: 7\n", "t").ui; // no theme = dark
         assert_eq!((u.corner_radius, u.pane_padding), (7.0, 6.0));
         // The roomy density (12 / 6 / 12 / 42) is the default of dark, solarized-dark, solarized-light and
-        // modern-roomy; cyberpunk is roomy except for its own corner_radius (4); the other nine themes keep the
+        // modern-roomy; cyberpunk has its own density (3 / 6 / 10 / 38); the other nine themes keep the
         // previous one (7 / 1 / 8 / 38).
         for name in crate::themes::embedded_names() {
             let u = parse(&format!("theme: {name}\n"), "t").ui;
             let got = (u.corner_radius, u.pane_padding, u.sidebar_padding, u.tab_bar_height);
             let roomy = ["dark", "solarized-dark", "solarized-light", "modern-roomy"].contains(&name.as_str());
             let want = if name == "cyberpunk" {
-                (4.0, 6.0, 12.0, 42.0)
+                (3.0, 6.0, 10.0, 38.0)
             } else if roomy {
                 (12.0, 6.0, 12.0, 42.0)
             } else {
@@ -2419,7 +2437,7 @@ mod tests {
         for name in crate::themes::embedded_names() {
             let t = parse(&format!("theme: {name}\n"), "t").theme;
             if name == "cyberpunk" {
-                assert_eq!((t.surface_tint, t.accent), (Some(0x6c4bff), Some(0x00f0ff)));
+                assert_eq!((t.surface_tint, t.accent), (Some(0x6d74f5), Some(0x00f0ff)));
             } else {
                 assert_eq!((t.surface_tint, t.accent), (None, None), "{name}");
             }
@@ -2478,10 +2496,10 @@ mod tests {
         assert_eq!((c.ui.tab_layout, c.ui.group_tabs, c.ui.mascot), (TabLayout::Titlebar, true, true));
         let c = parse("theme: modern-roomy\nui:\n  tab_layout: titlebar\n  show_tab_meta: false\neditor:\n  wrap: false\n", "t");
         assert_eq!((c.ui.tab_layout, c.ui.show_tab_meta, c.editor.wrap), (TabLayout::Titlebar, false, false));
-        // Every other built-in theme keeps the old defaults.
+        // Every other built-in theme keeps the old defaults (cyberpunk also shows the tab meta line, for its HUD rows).
         for name in crate::themes::embedded_names().into_iter().filter(|n| n != "modern-roomy") {
             let c = parse(&format!("theme: {name}\n"), "t");
-            assert_eq!((c.ui.tab_layout, c.ui.show_tab_meta, c.editor.wrap), (TabLayout::Sidebar, false, false), "{name}");
+            assert_eq!((c.ui.tab_layout, c.ui.show_tab_meta, c.editor.wrap), (TabLayout::Sidebar, name == "cyberpunk", false), "{name}");
         }
     }
 
