@@ -5,7 +5,7 @@
 //! (protocol: `src/ipc_proto.rs`). Exit codes: 0 ok, 1 cannot reach the app /
 //! request rejected, 2 usage error, 3 connection lost while waiting.
 
-#[path = "../ipc_proto.rs"]
+#[path = "../pane/ipc_proto.rs"]
 #[allow(dead_code)]
 mod ipc_proto;
 

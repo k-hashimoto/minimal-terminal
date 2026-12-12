@@ -11,7 +11,7 @@ use crate::bot::shared;
 use crate::bot::unit;
 use crate::bot::unit_ops;
 use crate::bot::unit_settings;
-use crate::ipc_proto::{send_request, Request, ENV_IPC, ENV_PANE};
+use crate::pane::ipc_proto::{send_request, Request, ENV_IPC, ENV_PANE};
 
 const USAGE: &str = "\
 usage: minimal-terminal bot <command>

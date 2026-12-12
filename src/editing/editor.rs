@@ -18,9 +18,9 @@ use crate::settings::config;
 use crate::editing::diskwatch::{self, Action, Change, DiskRecord};
 use crate::editing::largefile;
 use crate::editing::search::{Field, SearchModel};
-use crate::session::{EditorTab, EditorView};
+use crate::pane::session::{EditorTab, EditorView};
 use crate::editing::syntax::{Highlights, Lang, Syntax, CATS};
-use crate::terminal::{bg_alpha, hsla, PaneEvent};
+use crate::pane::terminal::{bg_alpha, hsla, PaneEvent};
 
 actions!(
     editor_pane,
@@ -513,7 +513,7 @@ impl EditorPane {
             .right_0()
             .bottom(bottom)
             .when(split, |d| {
-                d.bg(crate::terminal::bg_alpha(th.background))
+                d.bg(crate::pane::terminal::bg_alpha(th.background))
                     .border_l_1()
                     .border_color(hsla(crate::settings::config::mix_rgb(th.background, th.foreground, 0.2)))
             })
@@ -676,14 +676,14 @@ impl EditorPane {
     fn doc_with(&self, key: &Path) -> Option<usize> {
         (0..self.docs.len()).find(|&i| {
             let path = if i == self.active { self.path.as_deref() } else { self.docs[i].state.as_ref().and_then(|d| d.path.as_deref()) };
-            path.is_some_and(|p| crate::ipc_proto::canon_key(p) == key)
+            path.is_some_and(|p| crate::pane::ipc_proto::canon_key(p) == key)
         })
     }
 
     /// Show `path` in a file tab: the tab that already holds it is activated, otherwise `buf` opens as a new tab
     /// next to the active one. Returns whether a new tab was added.
     pub fn open_tab(&mut self, buf: Buffer, path: PathBuf, cx: &mut Context<Self>) -> bool {
-        if let Some(ix) = self.doc_with(&crate::ipc_proto::canon_key(&path)) {
+        if let Some(ix) = self.doc_with(&crate::pane::ipc_proto::canon_key(&path)) {
             self.activate_ix(ix, cx);
             return false;
         }
@@ -1530,7 +1530,7 @@ impl EditorPane {
 
     // --- search bar --------------------------------------------------------------
 
-    fn field_input(&mut self, f: Field) -> &mut crate::prompt::LineInput {
+    fn field_input(&mut self, f: Field) -> &mut crate::pane::prompt::LineInput {
         match f {
             Field::Find => &mut self.search.find,
             Field::Replace => &mut self.search.replace,
@@ -2096,7 +2096,7 @@ impl EntityInputHandler for EditorPane {
                 Field::Find => self.search.find.before(),
                 Field::Replace => self.search.replace.before(),
             };
-            cols += before.chars().map(crate::terminal::char_cols).sum::<usize>();
+            cols += before.chars().map(crate::pane::terminal::char_cols).sum::<usize>();
             if let Some(m) = &self.marked {
                 let mut n = 0;
                 for c in m.chars() {
@@ -2104,7 +2104,7 @@ impl EntityInputHandler for EditorPane {
                         break;
                     }
                     n += c.len_utf16();
-                    cols += crate::terminal::char_cols(c);
+                    cols += crate::pane::terminal::char_cols(c);
                 }
             }
             let row = if f == Field::Replace { 1.0 } else { 0.0 };
@@ -2129,7 +2129,7 @@ impl EntityInputHandler for EditorPane {
                         break;
                     }
                     n += c.len_utf16();
-                    cols += crate::terminal::char_cols(c);
+                    cols += crate::pane::terminal::char_cols(c);
                 }
                 cols
             })
@@ -2284,7 +2284,7 @@ impl Render for EditorPane {
                     for c in m.chars() {
                         el = el.child(
                             div()
-                                .w(cw * crate::terminal::char_cols(c) as f32)
+                                .w(cw * crate::pane::terminal::char_cols(c) as f32)
                                 .flex_none()
                                 .h(lh)
                                 .child(SharedString::from(c.to_string())),

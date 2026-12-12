@@ -6,7 +6,7 @@ use std::path::Path;
 
 use crate::bot::bot::Agent;
 use crate::bot::botpanel::{model_options, NbField, AGENTS};
-use crate::prompt::LineInput;
+use crate::pane::prompt::LineInput;
 use crate::bot::unit::{self, AgentSpec, EffGrant, Grant, Manifest, Profile, ProfileGrant, Verb};
 
 /// One check box of a list (profiles, links).

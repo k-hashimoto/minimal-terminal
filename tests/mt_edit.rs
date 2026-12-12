@@ -1,11 +1,11 @@
 //! End-to-end: the real `mt-edit` binary against the app's real IPC server code
-//! (`src/ipc.rs`), with a thread standing in for the GUI. Needs no window.
+//! (`src/pane/ipc.rs`), with a thread standing in for the GUI. Needs no window.
 
 #[allow(dead_code)]
-#[path = "../src/ipc_proto.rs"]
+#[path = "../src/pane/ipc_proto.rs"]
 mod ipc_proto;
 #[allow(dead_code)]
-#[path = "../src/ipc.rs"]
+#[path = "../src/pane/ipc.rs"]
 mod ipc;
 
 use std::{

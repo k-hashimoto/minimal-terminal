@@ -2,21 +2,17 @@ mod agent_icons;
 mod cli;
 mod filetree;
 mod gitstatus;
-mod ipc;
 mod mascot;
 // Shared with the `mt-edit` binary; its client half is unused here.
 #[allow(dead_code)]
-mod ipc_proto;
 mod openplan;
-mod prompt;
-mod session;
 mod tab_meta;
-mod terminal;
 mod github;
 mod bot;
 mod editing;
 mod settings;
 mod skills;
+mod pane;
 mod workspace;
 
 use std::borrow::Cow;
@@ -67,7 +63,7 @@ fn main() {
     settings::config::init();
     let cfg = settings::config::get();
     // Socket for `mt-edit`; must exist before the first terminal pane starts.
-    ipc::start();
+    pane::ipc::start();
     // Write the user docs in the background; never delays the window.
     settings::docs::spawn_write();
     // First-run sample bots (mt-pdm / mt-dev); once only (docs/bot-spec.md).
@@ -83,17 +79,17 @@ fn main() {
         workspace::bind_keys(cx);
 
         // Size the window so the grid is columns x rows cells.
-        let cell_w = f32::from(terminal::cell_width_for(cx));
-        let line_h = f32::from(terminal::line_height());
+        let cell_w = f32::from(pane::terminal::cell_width_for(cx));
+        let line_h = f32::from(pane::terminal::line_height());
         // ceil so float error never loses a column; the pane border eats 2px per axis.
         let top = workspace::topbar_height();
         let window_size = size(
             px((cfg.window.columns as f32 * cell_w).ceil() + workspace::pane_padding() * 2.0),
             px(cfg.window.rows as f32 * line_h + chrome_height() + top),
         );
-        let window_bounds = match session::saved_window() {
+        let window_bounds = match pane::session::saved_window() {
             Some(saved) => {
-                session::WINDOW_RESTORED.store(true, std::sync::atomic::Ordering::Relaxed);
+                pane::session::WINDOW_RESTORED.store(true, std::sync::atomic::Ordering::Relaxed);
                 restored_bounds(&saved, cx)
             }
             None => WindowBounds::Windowed(Bounds::centered(None, window_size, cx)),
@@ -127,7 +123,7 @@ fn main() {
             .expect("apply window background");
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
-                ipc::cleanup();
+                pane::ipc::cleanup();
                 cx.quit();
             }
         })
@@ -137,14 +133,14 @@ fn main() {
 }
 
 /// Bounds for a saved window state, fitted to the screens that exist now (see
-/// `session::fit_window`). Maximized / fullscreen keep the fitted size as their restore size.
-fn restored_bounds(saved: &session::WindowState, cx: &mut App) -> WindowBounds {
+/// `pane::session::fit_window`). Maximized / fullscreen keep the fitted size as their restore size.
+fn restored_bounds(saved: &pane::session::WindowState, cx: &mut App) -> WindowBounds {
     use gpui_kit::{point, Pixels};
     let rect = |b: Bounds<Pixels>| {
         (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height))
     };
     // main display first
-    let mut displays: Vec<session::Rect> = Vec::new();
+    let mut displays: Vec<pane::session::Rect> = Vec::new();
     if let Some(d) = cx.primary_display() {
         displays.push(rect(d.visible_bounds()));
     }
@@ -154,15 +150,15 @@ fn restored_bounds(saved: &session::WindowState, cx: &mut App) -> WindowBounds {
             displays.push(r);
         }
     }
-    let p = session::fit_window(saved, &displays);
+    let p = pane::session::fit_window(saved, &displays);
     let sz = size(px(p.width), px(p.height));
     let bounds = match p.origin {
         Some((x, y)) => Bounds::new(point(px(x), px(y)), sz),
         None => Bounds::centered(None, sz, cx),
     };
     match saved.mode {
-        session::WindowMode::Windowed => WindowBounds::Windowed(bounds),
-        session::WindowMode::Maximized => WindowBounds::Maximized(bounds),
-        session::WindowMode::Fullscreen => WindowBounds::Fullscreen(bounds),
+        pane::session::WindowMode::Windowed => WindowBounds::Windowed(bounds),
+        pane::session::WindowMode::Maximized => WindowBounds::Maximized(bounds),
+        pane::session::WindowMode::Fullscreen => WindowBounds::Fullscreen(bounds),
     }
 }

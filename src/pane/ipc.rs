@@ -225,7 +225,7 @@ pub fn shell_env(user: &HashMap<String, String>, c: &ShellEnv) -> HashMap<String
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ipc_proto::{send_request, ClientError, FileSpec};
+    use super::super::ipc_proto::{send_request, ClientError, FileSpec};
 
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("mt-ipc-{}-{name}", std::process::id()));

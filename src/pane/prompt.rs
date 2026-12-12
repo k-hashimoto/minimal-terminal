@@ -171,7 +171,7 @@ pub fn check_save_target(path: &Path, current: Option<&Path>) -> Result<SaveTarg
         }
         _ => {}
     }
-    if current.is_some_and(|c| crate::ipc_proto::canon_key(c) == crate::ipc_proto::canon_key(path)) {
+    if current.is_some_and(|c| crate::pane::ipc_proto::canon_key(c) == crate::pane::ipc_proto::canon_key(path)) {
         return Ok(SaveTarget::Same);
     }
     Ok(if path.exists() { SaveTarget::Overwrite } else { SaveTarget::New })

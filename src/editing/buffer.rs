@@ -10,7 +10,7 @@ use std::ops::Range;
 use ropey::Rope;
 
 use crate::editing::syntax::CommentStyle;
-use crate::terminal::char_cols;
+use crate::pane::terminal::char_cols;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Eol {

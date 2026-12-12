@@ -12,7 +12,7 @@ use std::ops::Range;
 use regex::{Regex, RegexBuilder};
 
 use crate::editing::buffer::Buffer;
-use crate::prompt::LineInput;
+use crate::pane::prompt::LineInput;
 
 /// Matches counted/listed at most; more is shown as `1000+`.
 pub const MATCH_LIMIT: usize = 1000;

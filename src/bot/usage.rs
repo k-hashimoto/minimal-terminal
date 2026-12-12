@@ -39,7 +39,7 @@ const NO_RESET_TRUST_SECS: u64 = 3600;
 pub const HIGH_PCT: f64 = 90.0;
 
 pub fn file() -> Option<PathBuf> {
-    crate::session::state_dir().map(|d| d.join("claude-usage.json"))
+    crate::pane::session::state_dir().map(|d| d.join("claude-usage.json"))
 }
 
 fn parse_window(v: &Value) -> Option<Window> {

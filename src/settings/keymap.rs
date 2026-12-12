@@ -17,7 +17,7 @@ use gpui_kit::{Action, App, KeyBinding, KeyBindingContextPredicate, KeyBindingMe
 use serde_yaml_ng::Value;
 
 use crate::settings::config::{self, warn};
-use crate::{editing::editor, terminal, workspace as w};
+use crate::{editing::editor, pane::terminal, workspace as w};
 
 /// Where a binding is active.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

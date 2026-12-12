@@ -20,15 +20,15 @@ use crate::bot::botpanel::{self, ClonePhase, NbField, NewBotForm, NewBotPlan};
 use crate::settings::config::{self, PaneBorder};
 use crate::editing::editor::{self, EditorPane};
 use crate::filetree::{self, Nav, Row, RowKind};
-use crate::ipc::{self, Incoming};
-use crate::ipc_proto::{canon_key, Reply, Request};
+use crate::pane::ipc::{self, Incoming};
+use crate::pane::ipc_proto::{canon_key, Reply, Request};
 use crate::openplan::{self, Dest, Waiters};
 use crate::editing::largefile;
-use crate::prompt::{self, LineInput, SaveTarget};
-use crate::session;
+use crate::pane::prompt::{self, LineInput, SaveTarget};
+use crate::pane::session;
 use crate::settings::ui_tokens;
 use crate::settings::startup::{Layout, SplitDir};
-use crate::terminal::{bg_alpha, hsla, PaneEvent, TerminalPane};
+use crate::pane::terminal::{bg_alpha, hsla, PaneEvent, TerminalPane};
 
 /// Height of the tab bar (shown only with 2+ tabs); the window height excludes it.
 /// Linear blend of two 0xRRGGBB colors (`t` = weight of `b`).
@@ -1672,7 +1672,7 @@ impl Workspace {
                             .map(|(uid, pid, probe)| {
                                 let procs = scanned.iter().find(|(p, _)| std::sync::Arc::ptr_eq(p, &probe)).map(|(_, r)| r.as_slice()).unwrap_or(&[]);
                                 let meta = crate::tab_meta::TabMeta {
-                                    branch: crate::terminal::shell_cwd(pid).and_then(|d| crate::tab_meta::git_branch(&d)),
+                                    branch: crate::pane::terminal::shell_cwd(pid).and_then(|d| crate::tab_meta::git_branch(&d)),
                                     command: crate::tab_meta::foreground_command(procs),
                                 };
                                 (uid, meta)
@@ -1766,7 +1766,7 @@ impl Workspace {
                 );
             }
         }
-        let cell = (f32::from(crate::terminal::cell_width(window)), f32::from(crate::terminal::line_height()));
+        let cell = (f32::from(crate::pane::terminal::cell_width(window)), f32::from(crate::pane::terminal::line_height()));
         (cfg.window.columns as f32 * cell.0, cfg.window.rows as f32 * cell.1)
     }
 
@@ -2254,7 +2254,7 @@ impl Workspace {
     fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.issues_open = false;
         // `inherit`: the active pane's directory (None, e.g. unknown: configured default).
-        let cwd = crate::session::new_tab_cwd(config::get().terminal.new_tab_cwd, self.pane_cwd(cx), self.pane_claude_cwd(cx));
+        let cwd = crate::pane::session::new_tab_cwd(config::get().terminal.new_tab_cwd, self.pane_cwd(cx), self.pane_claude_cwd(cx));
         let pane = Pane::Term(self.new_pane(window, cx, cwd, None));
         self.new_tab_with(pane, window, cx);
     }
@@ -9210,8 +9210,8 @@ impl EntityInputHandler for Workspace {
                 _ => f.name.before(),
             };
             let row = f.fields().iter().position(|x| *x == f.focus).unwrap_or(0);
-            let cols: usize = before.chars().map(crate::terminal::char_cols).sum::<usize>()
-                + self.rename_marked.as_ref().map_or(0, |(m, _)| m.chars().map(crate::terminal::char_cols).sum());
+            let cols: usize = before.chars().map(crate::pane::terminal::char_cols).sum::<usize>()
+                + self.rename_marked.as_ref().map_or(0, |(m, _)| m.chars().map(crate::pane::terminal::char_cols).sum());
             let left = f32::from(element_bounds.size.width) - self.panel_width;
             let x = left + 12.0 + 8.0 + PROMPT_LABEL_W + 8.0 + cols as f32 * PROMPT_COL_PX;
             let y = topbar_height() + 40.0 + 12.0 + row as f32 * 34.0;
@@ -9226,8 +9226,8 @@ impl EntityInputHandler for Workspace {
                 NbField::GrantPath(i) => b.grants.get(i).map(|r| r.path.before()).unwrap_or_default(),
                 _ => Default::default(),
             };
-            let cols: usize = before.chars().map(crate::terminal::char_cols).sum::<usize>()
-                + self.rename_marked.as_ref().map_or(0, |(m, _)| m.chars().map(crate::terminal::char_cols).sum());
+            let cols: usize = before.chars().map(crate::pane::terminal::char_cols).sum::<usize>()
+                + self.rename_marked.as_ref().map_or(0, |(m, _)| m.chars().map(crate::pane::terminal::char_cols).sum());
             let left = f32::from(element_bounds.size.width) - self.panel_width;
             let x = left + 12.0 + 8.0 + PROMPT_LABEL_W + 8.0 + cols as f32 * PROMPT_COL_PX;
             let y = topbar_height() + 40.0 + 12.0 + 4.0 * 34.0;
@@ -9237,8 +9237,8 @@ impl EntityInputHandler for Workspace {
             ));
         }
         if let Some(p) = &self.prompt {
-            let cols: usize = p.input.before().chars().map(crate::terminal::char_cols).sum::<usize>()
-                + self.rename_marked.as_ref().map_or(0, |(m, _)| m.chars().map(crate::terminal::char_cols).sum());
+            let cols: usize = p.input.before().chars().map(crate::pane::terminal::char_cols).sum::<usize>()
+                + self.rename_marked.as_ref().map_or(0, |(m, _)| m.chars().map(crate::pane::terminal::char_cols).sum());
             let left = (f32::from(element_bounds.size.width) - PROMPT_WIDTH) / 2.0;
             let x = left + 12.0 + 8.0 + cols as f32 * PROMPT_COL_PX;
             let y = prompt_top() + 12.0 + 14.0 + 6.0;
@@ -9256,7 +9256,7 @@ impl EntityInputHandler for Workspace {
             ));
         }
         let (ix, text) = self.renaming.as_ref()?;
-        let cols: usize = text.chars().map(crate::terminal::char_cols).sum();
+        let cols: usize = text.chars().map(crate::pane::terminal::char_cols).sum();
         let (x, y) = if Self::group_tabs() {
             // Tab strip in the title bar row: at the tab as painted (scroll and its index included) when known.
             if let Some(b) = self.gtab_rename_bounds.get() {
@@ -9315,7 +9315,7 @@ mod waiting_tests {
 #[cfg(test)]
 mod side_tests {
     use super::side_to_apply;
-    use crate::session::SideState;
+    use crate::pane::session::SideState;
 
     #[test]
     fn a_tab_loads_its_saved_state_else_defaults_but_the_first_frame_keeps_the_restored_one() {

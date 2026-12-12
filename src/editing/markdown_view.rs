@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
 use crate::editing::syntax::{Cat, CATS};
-use crate::terminal::hsla;
+use crate::pane::terminal::hsla;
 
 /// Linear blend of two 0xRRGGBB colours (`t` = weight of `b`).
 fn blend(a: u32, b: u32, t: f32) -> u32 {

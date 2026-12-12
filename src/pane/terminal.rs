@@ -307,15 +307,15 @@ impl TerminalPane {
             shell: program_shell.or_else(|| {
                 cfg.terminal.shell.clone().map(|p| tty::Shell::new(p, cfg.terminal.args.clone()))
             }),
-            working_directory: crate::session::effective_cwd(cwd.as_deref(), cfg.terminal.working_directory.as_deref()),
+            working_directory: crate::pane::session::effective_cwd(cwd.as_deref(), cfg.terminal.working_directory.as_deref()),
             env: {
                 // terminal.env + MINIMAL_TERMINAL_IPC/PANE, PATH with mt-edit's directory, EDITOR/VISUAL.
                 let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()));
                 let process_path = std::env::var("PATH").ok();
-                let mut env = crate::ipc::shell_env(
+                let mut env = crate::pane::ipc::shell_env(
                     &cfg.terminal.env,
-                    &crate::ipc::ShellEnv {
-                        ipc: crate::ipc::socket(),
+                    &crate::pane::ipc::ShellEnv {
+                        ipc: crate::pane::ipc::socket(),
                         pane: cx.entity_id().as_u64(),
                         exe_dir: exe_dir.as_deref(),
                         process_path: process_path.as_deref(),

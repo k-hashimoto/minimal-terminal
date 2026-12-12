@@ -149,7 +149,7 @@ pub fn resolve_workdir(input: &str, home: Option<&Path>, cwd: &Path) -> Result<P
     } else {
         cwd.join(s)
     };
-    let p = crate::ipc_proto::lexical_clean(&p);
+    let p = crate::pane::ipc_proto::lexical_clean(&p);
     if !p.is_dir() {
         return Err(format!("not a directory: {}", p.display()));
     }
@@ -678,7 +678,7 @@ pub fn list(root: &Path) -> Vec<(BotConfig, String)> {
 /// `~/.config/minimal-terminal/state/bot_order.json`: the sidebar order the user dragged the bots into
 /// (a JSON array of bot names). Kept apart from session.json so it survives with `session.restore` off.
 pub fn order_path() -> Option<PathBuf> {
-    crate::session::state_dir().map(|d| d.join("bot_order.json"))
+    crate::pane::session::state_dir().map(|d| d.join("bot_order.json"))
 }
 
 pub fn load_order_from(path: &Path) -> Vec<String> {

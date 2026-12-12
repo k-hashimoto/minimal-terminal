@@ -3,7 +3,7 @@
 
 use std::{cell::Cell, collections::HashMap, hash::Hash, rc::Rc};
 
-use crate::{settings::config::OpenSplit, ipc_proto::Reply};
+use crate::{pane::ipc_proto::Reply, settings::config::OpenSplit};
 
 /// Direction of the split that makes room for a new editor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::bot::bot::Agent;
 use crate::bot::botedit::{self, Catalog, Choice};
-use crate::prompt::{self, LineInput};
+use crate::pane::prompt::{self, LineInput};
 
 /// A field of the form.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
