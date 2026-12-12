@@ -306,30 +306,98 @@ const SIDEBAR_GRAB: f32 = 6.0;
 fn tab_bar_height() -> f32 {
     config::get().ui.tab_bar_height
 }
-/// Chrome-style tab strip: padding left/right of the strip and above the tabs (tabs touch the bottom edge).
+/// Pill tab strip: padding left/right and above/below the pills (the pills are centred in the bar).
 const TAB_BAR_PAD_X: f32 = 8.0;
-const TAB_BAR_PAD_TOP: f32 = 6.0;
-/// Height of one tab (= bar - top padding); its top corners are rounded by `tab_radius()`.
+const TAB_BAR_PAD_Y: f32 = 6.0;
+/// Height of one pill tab (= bar - top and bottom padding).
 fn tab_height() -> f32 {
-    tab_bar_height() - TAB_BAR_PAD_TOP
+    tab_bar_height() - TAB_BAR_PAD_Y * 2.0
 }
 fn tab_radius() -> f32 {
-    ui_tokens::radius_md() * 8.0 / ui_tokens::RADIUS_MD
+    ui_tokens::radius_md()
 }
+/// Gap between pills, and the status dot of a tab.
+const TAB_GAP: f32 = 4.0;
+const TAB_DOT_SIZE: f32 = 6.0;
 /// Preferred / minimum tab width (tabs shrink evenly when the strip is full, like Chrome).
 const TAB_MAX_WIDTH: f32 = 200.0;
 const TAB_MIN_WIDTH: f32 = 56.0;
 /// Tab label font size and the padding around label and close button.
 const TAB_FONT_SIZE: f32 = 12.0;
 const TAB_PAD_X: f32 = 12.0;
+/// Inset of the accent underline of the selected pill from the pill's left/right edges.
+const TAB_UNDERLINE_INSET: f32 = 12.0;
 /// Close "×" button diameter.
 const TAB_CLOSE_SIZE: f32 = 16.0;
-/// Height of the divider between two inactive tabs.
-const TAB_DIVIDER_HEIGHT: f32 = 16.0;
 /// Diameter of the round "+" button and its gap from the last tab.
 const TAB_PLUS_SIZE: f32 = 28.0;
 const TAB_PLUS_FONT_SIZE: f32 = 15.0;
 const TAB_PLUS_GAP: f32 = 4.0;
+
+/// Display width of `s` in half-em units: ASCII 1, anything else 2.
+fn text_units(s: &str) -> usize {
+    s.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum()
+}
+
+/// `path` cut from the left to at most `max` units, marked with a leading "…" (cut at a `/` when one is left).
+fn fit_tail(path: &str, max: usize) -> String {
+    if text_units(path) <= max {
+        return path.to_string();
+    }
+    let mut tail: Vec<char> = Vec::new();
+    let mut used = 1; // the "…"
+    for c in path.chars().rev() {
+        let w = if c.is_ascii() { 1 } else { 2 };
+        if used + w > max {
+            break;
+        }
+        used += w;
+        tail.push(c);
+    }
+    tail.reverse();
+    let mut tail: String = tail.into_iter().collect();
+    if let Some(i) = tail.find('/').filter(|i| *i > 0) {
+        tail = tail[i..].to_string();
+    }
+    format!("…{tail}")
+}
+
+/// The shell's directory with `$HOME` shown as `~`.
+fn pretty_dir(dir: &std::path::Path) -> String {
+    let d = dir.display().to_string();
+    match std::env::var("HOME") {
+        Ok(h) if !h.is_empty() && (d == h || d.starts_with(&format!("{h}/"))) => format!("~{}", &d[h.len()..]),
+        _ => d,
+    }
+}
+
+/// Name of a tab for the tab bar, by its `name_mode` (`max_units`: room for the directory path).
+fn tab_name(t: &TabState, cx: &App, max_units: usize) -> String {
+    use session::TabNameMode as M;
+    let own = || t.title.clone().or_else(|| t.active.title(cx)).unwrap_or_else(|| t.active.fallback_title());
+    let capped = |s: String| s.chars().take(24).collect::<String>();
+    let term = match &t.active {
+        Pane::Term(p) => Some(p.clone()),
+        Pane::Edit(_) => None,
+    };
+    match t.name_mode {
+        None => capped(own()),
+        Some(M::Custom) => t.title.clone().filter(|x| !x.is_empty()).unwrap_or_else(|| "新しいタブ".into()),
+        Some(M::Program) => {
+            let procs = term.as_ref().and_then(|p| p.read(cx).probe.as_ref().map(|pr| pr.procs())).unwrap_or_default();
+            let agent = config::get().ui.group_icons.iter().find(|r| r.name == "claude" && r.matches_any(&procs));
+            match (agent, crate::agent_icons::program_name(&procs)) {
+                (Some(_), _) => "claude code".into(),
+                (None, Some(n)) => capped(n),
+                (None, None) => capped(own()),
+            }
+        }
+        Some(M::Dir) => match term.and_then(|p| p.read(cx).cwd()) {
+            Some(d) => fit_tail(&pretty_dir(&d), max_units),
+            None => capped(own()),
+        },
+    }
+}
 
 /// The `ui.mascot` cat: solid rectangles on whole-pixel dots (`mascot::SCALE`), eyes in the background colour.
 fn mascot_element(frame: usize, body: Hsla, eye: Hsla) -> impl IntoElement {
@@ -352,41 +420,6 @@ fn mascot_element(frame: usize, body: Hsla, eye: Hsla) -> impl IntoElement {
     .mx(px(8.))
     .w(px(WIDTH as f32 * SCALE))
     .h(px(HEIGHT as f32 * SCALE))
-}
-
-/// The concave "foot" of the selected tab (Chrome's inverted corner): a `tab_radius()` square whose
-/// quarter-circle cut-out faces away from the tab. `left`: the foot on the tab's left side.
-fn tab_foot(color: Hsla, left: bool) -> impl IntoElement {
-    gpui_kit::canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            use gpui_kit::{point, PathBuilder};
-            let r = bounds.size.width;
-            let (x0, y0) = (bounds.origin.x, bounds.origin.y);
-            let k = r * 0.5523;
-            let mut pb = PathBuilder::fill();
-            if left {
-                pb.move_to(point(x0, y0 + r));
-                pb.line_to(point(x0 + r, y0 + r));
-                pb.line_to(point(x0 + r, y0));
-                pb.cubic_bezier_to(point(x0, y0 + r), point(x0 + r, y0 + r - k), point(x0 + k, y0 + r));
-            } else {
-                pb.move_to(point(x0 + r, y0 + r));
-                pb.line_to(point(x0, y0 + r));
-                pb.line_to(point(x0, y0));
-                pb.cubic_bezier_to(point(x0 + r, y0 + r), point(x0, y0 + r - k), point(x0 + r - k, y0 + r));
-            }
-            pb.close();
-            if let Ok(path) = pb.build() {
-                window.paint_path(path, color);
-            }
-        },
-    )
-    .absolute()
-    .bottom_0()
-    .size(px(tab_radius()))
-    .when(left, |d| d.left(px(-tab_radius())))
-    .when(!left, |d| d.right(px(-tab_radius())))
 }
 
 actions!(
@@ -861,8 +894,10 @@ fn reorder_index(ix: usize, from: usize, to: usize) -> usize {
 }
 
 struct TabState {
-    /// Fixed title from `startup` (never replaced by the shell's OSC title).
+    /// Fixed title from `startup`, or the name typed for `TabNameMode::Custom` (never replaced by the shell's OSC title).
     title: Option<String>,
+    /// What the tab's name shows; None = original behaviour (see `session::Tab::name_mode`).
+    name_mode: Option<session::TabNameMode>,
     root: Node,
     active: Pane,
 }
@@ -940,6 +975,8 @@ enum PromptKind {
     SaveAs { pane: EntityId, then: Option<Closing> },
     /// Name of the copy of bot `src` (BOTS row "⧉").
     CopyBot { src: String },
+    /// Typed name of the tab whose active pane is `pane` (double click on the tab).
+    RenameTab { pane: EntityId },
 }
 
 /// The in-window mini prompt (path input). IME composition text lives in `rename_marked`.
@@ -1759,6 +1796,7 @@ impl Workspace {
                         t.root.leaves(&mut leaves);
                         session::Tab {
                             title: t.title.clone(),
+                            name_mode: t.name_mode,
                             active_pane: leaves.iter().position(|p| p.id() == t.active.id()).unwrap_or(0),
                             layout: self.node_state(&t.root, cx),
                         }
@@ -1909,7 +1947,7 @@ impl Workspace {
                 let mut panes = Vec::new();
                 let root = self.build_restored(&t.layout, area, &mut panes, window, cx);
                 let active = panes.get(t.active_pane).or(panes.first()).cloned().expect("a tab has a pane");
-                tabs.push(TabState { title: t.title.clone(), root, active });
+                tabs.push(TabState { title: t.title.clone(), name_mode: t.name_mode, root, active });
             }
             self.groups.push(Group { name: g.name.clone(), tabs, active_tab: g.active_tab, bot: None, uid: next_group_uid(), side: g.side.clone() });
         }
@@ -2029,7 +2067,7 @@ impl Workspace {
                 let mut panes = Vec::new();
                 let root = self.build_layout(&t.layout, area, &mut panes, window, cx);
                 let active = panes.get(t.layout.focus_index()).or(panes.first()).cloned().expect("a tab has a pane");
-                tabs.push(TabState { title: t.title.clone(), root, active });
+                tabs.push(TabState { title: t.title.clone(), name_mode: None, root, active });
             }
             self.groups.push(Group {
                 name: g.name.clone().unwrap_or_else(|| format!("Group {}", gi + 1)),
@@ -2200,6 +2238,7 @@ impl Workspace {
         let g = self.group_mut();
         g.tabs.push(TabState {
             title: None,
+            name_mode: None,
             root: Node::Leaf(pane.clone()),
             active: pane,
         });
@@ -2319,14 +2358,14 @@ impl Workspace {
             };
             let folded = self.minimized.clone();
             let tab = self.groups[gi].tabs.remove(ti);
-            let TabState { title, root, active } = tab;
+            let TabState { title, name_mode, root, active } = tab;
             // At least `target` is left, so the tree is never empty here.
             let Some(mut root) = root.remove(src, &folded, cx) else {
                 return;
             };
             let state = cx.new(|_| ResizableState::default());
             root.split(target, axis, &ps, before, &state);
-            self.groups[gi].tabs.insert(ti, TabState { title, root, active });
+            self.groups[gi].tabs.insert(ti, TabState { title, name_mode, root, active });
         }
         self.groups[gi].tabs[ti].active = ps;
         self.focus_active(window, cx);
@@ -2376,7 +2415,7 @@ impl Workspace {
         match to {
             MoveTo::NewTab => {
                 let g = &mut self.groups[dg];
-                g.tabs.push(TabState { title: None, root: Node::Leaf(pane.clone()), active: pane });
+                g.tabs.push(TabState { title: None, name_mode: None, root: Node::Leaf(pane.clone()), active: pane });
                 g.active_tab = g.tabs.len() - 1;
             }
             MoveTo::Tab(leaf) => {
@@ -2462,7 +2501,7 @@ impl Workspace {
                     tab.active
                 };
                 self.minimized.remove(&active.id());
-                g.tabs.insert(ti, TabState { title: tab.title, root, active });
+                g.tabs.insert(ti, TabState { title: tab.title, name_mode: tab.name_mode, root, active });
             }
             None => {
                 if g.tabs.is_empty() {
@@ -2752,6 +2791,11 @@ impl Workspace {
         self.rename_marked = None;
         // "Save as" starts from the buffer's current path.
         let mut input = LineInput::new();
+        if let PromptKind::RenameTab { pane } = &kind {
+            if let Some(t) = self.group().tabs.iter().find(|t| t.active.id() == *pane).and_then(|t| t.title.clone()) {
+                input.set(&t);
+            }
+        }
         if let PromptKind::SaveAs { pane, .. } = &kind {
             if let Some(p) = self.find_editor(*pane).and_then(|e| e.read(cx).path().map(|p| p.display().to_string())) {
                 input.set(&p);
@@ -2761,6 +2805,17 @@ impl Workspace {
         // Keystrokes (and IME) go to the workspace while the prompt is open.
         window.focus(&self.focus_handle, cx);
         cx.notify();
+    }
+
+    /// Right click on a tab: typed name -> program -> directory -> typed name. A tab still on the original
+    /// behaviour counts as its typed title (if any) or the program (the shell's own title).
+    fn rotate_tab_name(&mut self, pane: EntityId, cx: &mut Context<Self>) {
+        use session::TabNameMode as M;
+        if let Some(t) = self.group_mut().tabs.iter_mut().find(|t| t.active.id() == pane) {
+            let cur = t.name_mode.unwrap_or(if t.title.is_some() { M::Custom } else { M::Program });
+            t.name_mode = Some(cur.next());
+            cx.notify();
+        }
     }
 
     fn cancel_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3295,11 +3350,21 @@ impl Workspace {
         self.rename_marked = None;
         match p.kind {
             PromptKind::CopyBot { .. } => return self.commit_copy_bot(p, window, cx),
+            PromptKind::RenameTab { pane } => {
+                let name: String = p.input.text().trim().chars().take(40).collect();
+                if let Some(t) = self.group_mut().tabs.iter_mut().find(|t| t.active.id() == pane) {
+                    t.title = (!name.is_empty()).then_some(name);
+                    t.name_mode = Some(session::TabNameMode::Custom);
+                }
+                self.focus_active(window, cx);
+                cx.notify();
+                return;
+            }
             _ => {}
         }
         let path = prompt::resolve_input_path(&p.input.text(), &prompt::default_base());
         match &p.kind {
-            PromptKind::CopyBot { .. } => {}
+            PromptKind::CopyBot { .. } | PromptKind::RenameTab { .. } => {}
             PromptKind::Open(target) => {
                 let target = *target;
                 if let Some((path, size)) = path.as_ref().and_then(|f| Some((f.clone(), self.large_size(f)?))) {
@@ -4087,6 +4152,10 @@ impl Workspace {
                 PromptKind::CopyBot { src } => (
                     format!("Copy bot {src} (new workdir, no links; ROLE.md opens after copying)"),
                     "Enter: コピー  ·  Esc: 中止".to_string(),
+                ),
+                PromptKind::RenameTab { .. } => (
+                    "Tab name (empty: 新しいタブ)".to_string(),
+                    "Enter: 決定 (右クリックで 名前 / プログラム / ディレクトリ を切替)  ·  Esc: 中止".to_string(),
                 ),
                 PromptKind::SaveAs { .. } => (
                     format!("Save as (relative paths: {})", prompt::default_base().display()),
@@ -4891,7 +4960,7 @@ impl Workspace {
         }
         self.commit_rename();
         let pane = Pane::Term(pane);
-        let tab = TabState { title: None, root: Node::Leaf(pane.clone()), active: pane };
+        let tab = TabState { title: None, name_mode: None, root: Node::Leaf(pane.clone()), active: pane };
         // One group per bot (created on first use, at the end); its sessions are that group's tabs.
         let gi = match self.groups.iter().position(|g| g.bot.as_deref() == Some(name)) {
             Some(gi) => gi,
@@ -5997,6 +6066,7 @@ impl Workspace {
             name: format!("Group {}", self.group_seq),
             tabs: vec![TabState {
                 title: None,
+                name_mode: None,
                 root: Node::Leaf(pane.clone()),
                 active: pane,
             }],
@@ -8448,14 +8518,16 @@ impl Render for Workspace {
         tab.root.leaves(&mut leaves);
         let multi = leaves.len() > 1;
 
+        // Room (half-em units) for a directory name: the tab's width less dot, padding and close button.
+        let strip_w = window_w - if self.sidebar { self.sidebar_px() } else { 0.0 } - 2.0 * TAB_BAR_PAD_X - TAB_PLUS_SIZE - TAB_PLUS_GAP;
+        let tab_w = (strip_w / group.tabs.len().max(1) as f32).clamp(TAB_MIN_WIDTH, TAB_MAX_WIDTH);
+        let name_units = (((tab_w - 62.0) / 6.5).floor().max(4.0)) as usize;
         let tab_labels: Vec<String> = group
             .tabs
             .iter()
             .enumerate()
             .map(|(i, t)| {
-                let title = t.title.clone().or_else(|| t.active.title(cx));
-                let title = title.unwrap_or_else(|| t.active.fallback_title());
-                let mut label: String = title.chars().take(24).collect();
+                let mut label = tab_name(t, cx, name_units);
                 // An unsaved editor anywhere in the tab marks the tab (the active one already shows it).
                 let mut leaves = Vec::new();
                 t.root.leaves(&mut leaves);
@@ -8466,9 +8538,20 @@ impl Render for Workspace {
             })
             .collect();
 
-        // Chrome-style tab strip: tabs with rounded top corners sit on a slightly shifted bar; the
-        // selected tab has the terminal's own background and flows into the content below (concave
-        // feet at its bottom corners). Only shown with two or more tabs.
+        // A tab whose pane has Claude Code working shows a green dot.
+        let tab_running: Vec<bool> = group
+            .tabs
+            .iter()
+            .map(|t| {
+                let mut leaves = Vec::new();
+                t.root.leaves(&mut leaves);
+                leaves.iter().any(|p| self.working_panes.contains(&p.id()))
+            })
+            .collect();
+
+        // Pill tab strip: rounded pills centred on a slightly shifted bar; the selected pill has a faint
+        // fill, an accent dot and an accent underline; the close button shows on hover / selected.
+        // Only shown with two or more tabs.
         // While a pane of a split tab is dragged the bar shows even for one tab: its free space / "+" take the drop.
         let dragging_pane = self.pane_drag.is_some() && cx.has_active_drag() && multi;
         let tab_bar = (group.tabs.len() > 1 || dragging_pane).then(|| {
@@ -8476,9 +8559,22 @@ impl Render for Workspace {
             let dark = luminance(th.background) < 0.5;
             let towards = surface_towards(th);
             let bar_bg = bg_alpha(mix(th.background, towards, ui_tokens::SURFACE_1));
-            let sel_bg = bg_alpha(th.background);
             let hover_bg = bg_alpha(mix(th.background, towards, ui_tokens::SURFACE_2));
-            let divider = hsla(mix(th.background, th.foreground, 0.25));
+            // Pill fills are translucent overlays of the foreground (hover 6%, selected 7.5%).
+            let overlay = |a: f32| {
+                let mut c = hsla(th.foreground);
+                c.a = a;
+                c
+            };
+            let pill_hover = overlay(0.06);
+            let sel_bg = overlay(0.075);
+            let dim_dot = {
+                let mut c = hsla(th.foreground);
+                c.a = 0.35;
+                c
+            };
+            let accent = hsla(accent_color());
+            let running = hsla(ui_tokens::STATE_OK);
             let fg = hsla(th.foreground);
             let fg_dim = hsla(mix(th.foreground, th.background, ui_tokens::TEXT_DIM));
             let close_hover = hsla(mix(th.background, towards, ui_tokens::SURFACE_4));
@@ -8492,12 +8588,11 @@ impl Render for Workspace {
             div()
                 .flex()
                 .flex_row()
-                .items_end()
+                .items_center()
                 .w_full()
                 .h(px(tab_bar_height()))
                 .flex_none()
                 .px(px(TAB_BAR_PAD_X))
-                .pt(px(TAB_BAR_PAD_TOP))
                 .bg(bar_bg)
                 // A pane dropped on the bar outside any tab becomes a new tab.
                 .drag_over::<PaneDrag>(move |s, _, _, _| s.bg(hover_bg))
@@ -8517,6 +8612,7 @@ impl Render for Workspace {
                         .flex_row()
                         .flex_shrink(1.)
                         .min_w(px(0.))
+                        .gap(px(TAB_GAP))
                         .h(px(tab_height()))
                         .children(tab_labels.into_iter().enumerate().map(|(i, label)| {
                             let selected = i == active;
@@ -8524,11 +8620,11 @@ impl Render for Workspace {
                             let close = this.clone();
                             let tab_drop = this.clone();
                             let tab_move = this.clone();
+                            let rotate = this.clone();
                             let drag_title = label.clone();
                             let pane_id = group.tabs[i].active.id();
-                            // A divider on the right of an inactive tab, unless the selected tab is next to it
-                            // (or it is the last one).
-                            let show_divider = !selected && i + 1 < n && i + 1 != active;
+                            let dot = if tab_running[i] { running } else if selected { accent } else { dim_dot };
+                            let glow = tab_running[i] || selected;
                             div()
                                 .id(ElementId::Integer(i as u64))
                                 .group("tab")
@@ -8539,15 +8635,14 @@ impl Render for Workspace {
                                 .flex()
                                 .flex_row()
                                 .items_center()
-                                .gap(px(4.))
+                                .gap(px(8.))
                                 .pl(px(TAB_PAD_X))
                                 .pr(px(8.))
-                                .rounded_tl(px(tab_radius()))
-                                .rounded_tr(px(tab_radius()))
+                                .rounded(px(tab_radius()))
                                 .text_size(px(TAB_FONT_SIZE))
                                 .text_color(if selected { fg } else { fg_dim })
                                 .when(selected, |d| d.bg(sel_bg))
-                                .when(!selected, |d| d.hover(|h| h.bg(hover_bg)))
+                                .when(!selected, |d| d.hover(|h| h.bg(pill_hover).text_color(fg)))
                                 // A pane dropped on a tab moves into that tab.
                                 .drag_over::<PaneDrag>(move |s, _, _, _| s.bg(sel_bg))
                                 .on_drop::<PaneDrag>(move |d, window, cx| {
@@ -8567,22 +8662,45 @@ impl Render for Workspace {
                                     let from = d.from;
                                     tab_move.update(cx, |this, cx| this.move_tab(from, i, window, cx));
                                 })
-                                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                                    select.update(cx, |this, cx| this.select_tab(i, window, cx));
+                                .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, window, cx| {
+                                    select.update(cx, |this, cx| {
+                                        this.select_tab(i, window, cx);
+                                        // Double click: type the tab's own name.
+                                        if e.click_count == 2 {
+                                            this.open_prompt(PromptKind::RenameTab { pane: pane_id }, window, cx);
+                                        }
+                                    });
                                 })
-                                .when(selected && tab_radius() > 0.0, |d| d.child(tab_foot(sel_bg, true)).child(tab_foot(sel_bg, false)))
+                                // Right click: rotate what the name shows (typed name / program / directory).
+                                .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+                                    rotate.update(cx, |this, cx| this.rotate_tab_name(pane_id, cx));
+                                })
                                 .when(selected && ui_tokens::ACCENT_BAR > 0.0, |d| {
                                     d.child(
                                         div()
                                             .absolute()
-                                            .top_0()
-                                            .left(px(tab_radius()))
-                                            .right(px(tab_radius()))
-                                            .h(px(ui_tokens::ACCENT_BAR))
+                                            .bottom_0()
+                                            .left(px(TAB_UNDERLINE_INSET))
+                                            .right(px(TAB_UNDERLINE_INSET))
+                                            .h(px(1.5))
                                             .rounded(px(1.))
-                                            .bg(hsla(accent_color())),
+                                            .bg(accent),
                                     )
                                 })
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .size(px(TAB_DOT_SIZE))
+                                        .rounded(px(TAB_DOT_SIZE / 2.))
+                                        .bg(dot)
+                                        .when(glow, |d| d.shadow(vec![gpui_kit::BoxShadow {
+                                            color: { let mut c = dot; c.a = 0.6; c },
+                                            offset: gpui_kit::point(px(0.), px(0.)),
+                                            blur_radius: px(8.),
+                                            spread_radius: px(0.),
+                                            inset: false,
+                                        }])),
+                                )
                                 .child(div().flex_1().min_w(px(0.)).truncate().child(label))
                                 .child(
                                     div()
@@ -8594,6 +8712,8 @@ impl Render for Workspace {
                                         .items_center()
                                         .justify_center()
                                         .text_color(fg_dim)
+                                        .when(!selected, |d| d.invisible())
+                                        .group_hover("tab", |h| h.visible())
                                         .hover(|h| h.bg(close_hover).text_color(fg))
                                         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                                             cx.stop_propagation();
@@ -8601,17 +8721,6 @@ impl Render for Workspace {
                                         })
                                         .child("×"),
                                 )
-                                .when(show_divider, |d| {
-                                    d.child(
-                                        div()
-                                            .absolute()
-                                            .right_0()
-                                            .top(px((tab_height() - TAB_DIVIDER_HEIGHT) / 2.))
-                                            .w(px(1.))
-                                            .h(px(TAB_DIVIDER_HEIGHT))
-                                            .bg(divider),
-                                    )
-                                })
                         })),
                 )
                 .child(
@@ -8619,7 +8728,6 @@ impl Render for Workspace {
                         .id("new-tab")
                         .flex_none()
                         .ml(px(TAB_PLUS_GAP))
-                        .mb(px((tab_height() - TAB_PLUS_SIZE) / 2.))
                         .size(px(TAB_PLUS_SIZE))
                         .rounded(px(TAB_PLUS_SIZE / 2.))
                         .flex()
@@ -9163,6 +9271,17 @@ mod side_tests {
 
 #[cfg(test)]
 mod tests {
+    use super::{fit_tail, text_units};
+
+    #[test]
+    fn fit_tail_keeps_the_end_of_a_long_path_and_cuts_at_a_slash() {
+        assert_eq!(fit_tail("~/a/b", 10), "~/a/b");
+        assert_eq!(fit_tail("~/projects/minimal-terminal/src", 16), "…/src");
+        assert_eq!(fit_tail("~/projects/minimal-terminal", 16), "…inimal-terminal");
+        assert!(text_units(&fit_tail("~/プロジェクト/テスト/作業ディレクトリ", 14)) <= 14);
+        assert_eq!(fit_tail("abcdefghij", 6), "…fghij");
+    }
+
     #[test]
     fn agent_activity_priority_is_waiting_then_done_then_working() {
         use crate::bot::Activity::*;
