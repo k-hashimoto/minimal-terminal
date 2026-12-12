@@ -488,9 +488,6 @@ pub struct IconAssets;
 
 impl gpui_kit::AssetSource for IconAssets {
     fn load(&self, path: &str) -> gpui_kit::Result<Option<std::borrow::Cow<'static, [u8]>>> {
-        if let Some(stem) = path.strip_prefix("icons/bots/").and_then(|p| p.strip_suffix(".svg")) {
-            return Ok(crate::bot::bot::BOT_ICONS.iter().find(|(n, _)| *n == stem).map(|(_, b)| std::borrow::Cow::Borrowed(*b)));
-        }
         if let Some(name) = path.strip_prefix("icons/").and_then(|p| p.strip_suffix(".svg")) {
             return Ok(BUILTIN_ICONS.iter().find(|(n, _)| *n == name).map(|(_, b)| std::borrow::Cow::Borrowed(*b)));
         }

@@ -36,8 +36,6 @@ commands:
   skill path                    where it is (or would be) installed
   skill status [--json]         installed / outdated / removed / foreign / absent, and the recorded answer
   skill decline [--never]       record a no-answer (asked again in 7 days); --never = never ask
-                                (all `skill` commands take --skill minimal-terminal-bot-send for the skill that lets a plain
-                                pane's Claude Code message a bot; default minimal-terminal-config)
 
 global option: --config PATH (or $MINIMAL_TERMINAL_CONFIG) selects the config file, as for the app.
 ";

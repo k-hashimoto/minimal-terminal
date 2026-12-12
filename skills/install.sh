@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installer for a Claude Code skill of minimal-terminal (`minimal-terminal-config` or `minimal-terminal-bot-send`).
+# Installer for a Claude Code skill of minimal-terminal (`minimal-terminal-config`).
 # Written by minimal-terminal to ~/.config/minimal-terminal/scripts/ and run in a terminal tab
 # (first launch, or menu "Install Claude Code Skill..."). Do not edit: it is rewritten by the app.
 #
@@ -47,18 +47,9 @@ fi
 
 echo "== Claude Code skill: $skill =="
 echo
-case $skill in
-    minimal-terminal-bot-send)
-        echo "Install a Claude Code skill that lets Claude Code in a normal pane send a message"
-        echo "to one of your minimal-terminal bots (send only; replies do not come back to the pane)."
-        hint='In Claude Code, ask e.g. "ask the mt-dev bot to ...".'
-        ;;
-    *)
-        echo "Install a Claude Code skill that lets Claude change minimal-terminal's settings"
-        echo "(config.yaml, themes, keybindings, startup layout, ...) for you."
-        hint='In Claude Code, ask e.g. "make minimal-terminal translucent".'
-        ;;
-esac
+echo "Install a Claude Code skill that lets Claude change minimal-terminal's settings"
+echo "(config.yaml, themes, keybindings, startup layout, ...) for you."
+hint='In Claude Code, ask e.g. "make minimal-terminal translucent".'
 echo
 echo "  skill      $skill"
 echo "  location   $dir"
