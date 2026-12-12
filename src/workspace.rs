@@ -74,9 +74,21 @@ fn accent_color() -> u32 {
     config::get().theme.accent.unwrap_or(ui_tokens::ACCENT)
 }
 
-/// Accent bar for a selected row / tab (absolute, so layout is unchanged).
+/// Soft neon glow around a small element (`colour` at `alpha`, `blur` px).
+fn glow(colour: Hsla, alpha: f32, blur: f32) -> Vec<gpui_kit::BoxShadow> {
+    let mut c = colour;
+    c.a = alpha;
+    vec![gpui_kit::BoxShadow { color: c, offset: gpui_kit::point(px(0.), px(0.)), blur_radius: px(blur), spread_radius: px(0.), inset: false }]
+}
+
+/// Colour of a working agent: `theme.working`, else the built-in green.
+fn working_color() -> u32 {
+    config::get().theme.working.unwrap_or(ui_tokens::STATE_OK)
+}
+
+/// Accent bar for a selected row / tab (absolute, so layout is unchanged), with a neon glow.
 fn accent_bar_v() -> gpui_kit::Div {
-    div().absolute().left(px(2.)).top(px(5.)).bottom(px(5.)).w(px(ui_tokens::ACCENT_BAR)).rounded(px(1.)).bg(hsla(accent_color()))
+    div().absolute().left(px(2.)).top(px(5.)).bottom(px(5.)).w(px(ui_tokens::ACCENT_BAR)).rounded(px(1.)).bg(hsla(accent_color())).shadow(glow(hsla(accent_color()), 0.35, 8.))
 }
 
 /// Inner accent ring for the keyboard-focused row (absolute overlay: layout and hit area unchanged).
@@ -175,9 +187,11 @@ fn section_head(
     action: Option<AnyElement>,
     on_toggle: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let mut badge_bg = if live { hsla(ui_tokens::STATE_OK) } else { fg_dim };
+    let th = &config::get().theme;
+    let mut badge_bg = if live { hsla(working_color()) } else { th.surface_tint.map(hsla).unwrap_or(fg_dim) };
     badge_bg.a = 0.14;
-    let badge_fg = if live { hsla(ui_tokens::STATE_OK) } else { fg_dim };
+    let badge_fg = if live { hsla(working_color()) } else { fg_dim };
+    let head_fg = th.sidebar_header.map(hsla).unwrap_or(fg_dim);
     div()
         .id(id)
         .flex_none()
@@ -189,7 +203,7 @@ fn section_head(
         .gap(px(6.))
         .text_size(px(ui_tokens::TEXT_SM))
         .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-        .text_color(fg_dim)
+        .text_color(head_fg)
         .rounded(px(ui_tokens::radius_md()))
         .hover(|h| h.bg(hover))
         .cursor_pointer()
@@ -258,14 +272,15 @@ fn group_icon_slot(rule: Option<&crate::agent_icons::IconRule>, color: Hsla) -> 
 fn activity_dot(a: Option<crate::bot::Activity>, id: impl Into<ElementId>, reduce_motion: bool, done_rgb: u32) -> AnyElement {
     use crate::bot::Activity;
     let slot = div().flex_none().size(px(8.)).flex().items_center().justify_center();
-    let dot = |rgb: u32| div().size(px(6.)).rounded(px(3.)).bg(gpui_kit::rgb(rgb));
+    let dot = |rgb: u32| div().size(px(6.)).rounded(px(3.)).bg(gpui_kit::rgb(rgb)).shadow(glow(gpui_kit::rgb(rgb).into(), 0.7, 6.));
+    let (warn, ok) = (config::get().theme.attention, working_color());
     match a {
         None => slot.into_any_element(),
-        Some(Activity::Waiting) => slot.child(dot(ui_tokens::STATE_WARN)).into_any_element(),
+        Some(Activity::Waiting) => slot.child(dot(warn)).into_any_element(),
         Some(Activity::Done) => slot.child(dot(done_rgb)).into_any_element(),
-        Some(Activity::Working) if reduce_motion => slot.child(dot(ui_tokens::STATE_OK)).into_any_element(),
+        Some(Activity::Working) if reduce_motion => slot.child(dot(ok)).into_any_element(),
         Some(Activity::Working) => slot
-            .child(dot(ui_tokens::STATE_OK).with_animation(
+            .child(dot(ok).with_animation(
                 id,
                 Animation::new(std::time::Duration::from_millis(1200)).repeat().with_max_fps(20.0).with_easing(gpui_kit::pulsating_between(0.3, 1.0)),
                 |d, v| d.opacity(v),
@@ -6270,6 +6285,7 @@ impl Workspace {
         let towards = surface_towards(th);
         let (sel_text, dim_text) = sidebar_text(th);
         let (fg, fg_dim) = (hsla(sel_text), hsla(dim_text));
+        let fg_faint = th.sidebar_faint.map(hsla).unwrap_or(fg_dim);
         let btn_bg = if ui_tokens::TOPBAR_BTN_SURFACE > 0.0 {
             hsla(mix(th.background, towards, ui_tokens::TOPBAR_BTN_SURFACE))
         } else {
@@ -6416,6 +6432,11 @@ impl Workspace {
             c.a = 0.11;
             c
         };
+        let attn_edge = {
+            let mut c = attn;
+            c.a = 0.22;
+            c
+        };
         let badge_dim = {
             let mut c = fg_dim;
             c.a = 0.12;
@@ -6456,8 +6477,8 @@ impl Workspace {
                 .text_size(px(12.))
                 .text_color(if selected { fg } else { fg_dim })
                 .when(selected, |d| d.bg(row_sel_bg).border_1().border_color(accent_edge).when(ui_tokens::ACCENT_BAR > 0.0, |d| d.child(accent_bar_v())))
-                .when(waiting, |d| d.bg(attn_soft))
-                .when(!selected, |d| d.hover(|h| h.bg(hover)))
+                .when(waiting, |d| d.bg(attn_soft).border_1().border_color(attn_edge))
+                .when(!selected && !waiting, |d| d.hover(|h| h.bg(hover)))
                 // A pane dropped on a group moves into it (its active tab).
                 .drag_over::<PaneDrag>(move |s, _, _, _| s.bg(sel_bg))
                 .on_drop::<PaneDrag>(move |d, window, cx| {
@@ -6477,7 +6498,7 @@ impl Workspace {
                 .on_mouse_down(MouseButton::Right, move |_, window, cx| {
                     ren.update(cx, |this, cx| this.start_rename(i, window, cx));
                 })
-                .when(any_icon, |d| d.child(group_icon_slot(agents[i], if selected { fg } else { fg_dim })))
+                .when(any_icon, |d| d.child(group_icon_slot(agents[i], if selected { fg } else { fg_faint })))
                 .child(match editing {
                     Some(t) => div()
                         .flex_1()
@@ -6498,11 +6519,11 @@ impl Workspace {
                         .flex()
                         .flex_col()
                         .child(div().truncate().when_some(name_color[i], |d, c| d.text_color(c)).child(g.name.clone()))
-                        .child(div().truncate().text_size(px(10.)).text_color(fg_dim).h(px(13.)).child(meta_line.unwrap_or_default())),
+                        .child(div().truncate().text_size(px(10.)).text_color(fg_faint).h(px(13.)).child(meta_line.unwrap_or_default())),
                     None => div().flex_1().min_w(px(0.)).truncate().when_some(name_color[i], |d, c| d.text_color(c)).child(g.name.clone()),
                 })
                 .when(meta_on, |d| d.child(activity_dot(badge, ElementId::from(("grp-badge", i as u64)), cx.reduce_motion(), th.attention_done)))
-                .child(div().flex_none().px(px(4.)).rounded(px(ui_tokens::radius_sm())).bg(if selected { accent_soft } else { badge_dim }).text_size(px(10.)).text_color(if selected { hsla(accent_color()) } else { fg_dim }).child(count.to_string()))
+                .child(div().flex_none().px(px(4.)).rounded(px(ui_tokens::radius_sm())).bg(if selected { accent_soft } else { badge_dim }).text_size(px(10.)).text_color(if selected { hsla(accent_color()) } else { fg_faint }).child(count.to_string()))
                 .when(can_delete, |d| {
                     d.child(
                         div()
@@ -6921,10 +6942,10 @@ impl Workspace {
                     _ => if focused { fg } else { fg_dim },
                 };
                 let status_color = match s.activity {
-                    Some(crate::bot::Activity::Working) => hsla(ui_tokens::STATE_OK),
+                    Some(crate::bot::Activity::Working) => hsla(working_color()),
                     Some(crate::bot::Activity::Waiting) => attn,
                     Some(crate::bot::Activity::Done) => done_c,
-                    None => fg_dim,
+                    None => fg_faint,
                 };
                 let tag = if s.rule.name == "antigravity" { "agy".to_string() } else { s.rule.name.clone() };
                 let brand = agent_brand_color(&s.rule.name).map(hsla).unwrap_or(fg_dim);
@@ -6943,7 +6964,7 @@ impl Workspace {
                     .text_size(px(ui_tokens::TEXT_MD))
                     .text_color(name_color)
                     .when(focused, |d| d.bg(row_sel_bg).border_1().border_color(accent_edge).when(ui_tokens::ACCENT_BAR > 0.0, |d| d.child(accent_bar_v())))
-                    .when(waiting, |d| d.bg(attn_soft))
+                    .when(waiting, |d| d.bg(attn_soft).border_1().border_color(attn_edge))
                     .when(!focused && !waiting, |d| d.hover(|h| h.bg(hover)))
                     .cursor_pointer()
                     .tooltip({
@@ -6970,7 +6991,7 @@ impl Workspace {
                                         .items_center()
                                         .gap(px(6.))
                                         .text_size(px(10.))
-                                        .child(div().flex_none().px(px(4.)).rounded(px(ui_tokens::radius_sm())).bg(badge_dim).text_color(brand).child(tag))
+                                        .child(div().flex_none().px(px(4.)).rounded(px(ui_tokens::radius_sm())).bg(badge_dim).border_1().border_color({ let mut c = brand; c.a = 0.28; c }).text_color(brand).child(tag))
                                         .child(div().min_w(px(0.)).truncate().text_color(status_color).child(activity_text(s.activity))),
                                 )
                             }),

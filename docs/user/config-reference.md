@@ -165,10 +165,10 @@ Claude Code に設定を変更させるスキルの自動インストール ([cl
 | `theme.ansi.normal` | `"#rrggbb"` のリスト (最大 8) | `["#000000", "#cd3131", "#0dbc79", "#e5e510", "#2472c8", "#bc3fbc", "#11a8cd", "#e5e5e5"]` | ANSI 色 0–7 (黒・赤・緑・黄・青・マゼンタ・シアン・白)。一部だけの指定可 (残りは既定) | 即時 |
 | `theme.ansi.bright` | `"#rrggbb"` のリスト (最大 8) | `["#666666", "#f14c4c", "#23d18b", "#f5f543", "#3b8eea", "#d670d6", "#29b8db", "#ffffff"]` | ANSI 色 8–15 (明るい版) | 即時 |
 | `theme.usage` | `"#rrggbb"` | `"#56b6c2"` | 下バーの Claude Code 使用率の色 (未指定なら背景の明暗から導出) | 即時 |
-| `theme.surface_tint` | `"#rrggbb"` | (未指定) | サイドバー・上部バー・hover / 選択行・境界線・パネルの面を、背景からこの色へ寄せて作る (未指定なら暗い背景は白、明るい背景は黒へ寄せる)。彩度のある色を指定すると、面が灰色にならず色味を保つ (`cyberpunk` は青紫) | 即時 |
+| `theme.surface_tint` | `"#rrggbb"` | (未指定) | サイドバー・上部バー・hover / 選択行・境界線・パネルの面を、背景からこの色へ寄せて作る (未指定なら暗い背景は白、明るい背景は黒へ寄せる)。彩度のある色を指定すると、面が灰色にならず色味を保つ (`cyberpunk` は青紫 `#6d74f5`) | 即時 |
 | `theme.accent` | `"#rrggbb"` | `"#3b8eea"` | 選択行・選択タブの左線 / 上線とキーボードフォーカスの枠の色 | 即時 |
-| `theme.sidebar_text` | `"#rrggbb"` | (未指定) | サイドバー (グループ行・bots 欄・ファイルツリーの見出しなど) の選択中の行の文字色。ターミナル・エディタの文字色 (`foreground`) は変わらない。未指定なら `foreground` (`cyberpunk` は `#e0ffff`) | 即時 |
-| `theme.sidebar_text_dim` | `"#rrggbb"` | (未指定) | サイドバーの非選択の行・件数・メタ情報の文字色。未指定なら `foreground` を背景へ寄せた色 (`cyberpunk` は明るいシアン `#5ee6f2`) | 即時 |
+| `theme.sidebar_text` | `"#rrggbb"` | (未指定) | サイドバー (グループ行・bots 欄・ファイルツリーの見出しなど) の選択中の行の文字色。ターミナル・エディタの文字色 (`foreground`) は変わらない。未指定なら `foreground` (`cyberpunk` は `#e4ebf5`) | 即時 |
+| `theme.sidebar_text_dim` | `"#rrggbb"` | (未指定) | サイドバーの非選択の行・件数・メタ情報の文字色。未指定なら `foreground` を背景へ寄せた色 (`cyberpunk` は鋼青 `#93a2c4`) | 即時 |
 | `theme.minimized.background` / `theme.minimized.foreground` | `"#rrggbb"` | `"#343434"` / `"#9d9d9d"` (dark) | 畳んだペインのバーの背景色 / 文字色 (未指定なら背景・前景から導出) | 即時 |
 | `theme.filetree.foreground` | `"#rrggbb"` | `"#d4d4d4"` | ファイルツリーの文字色 | 即時 |
 | `theme.filetree.directory` | `"#rrggbb"` | `"#569cd6"` | ディレクトリ名と `▸/▾` の色 | 即時 |
