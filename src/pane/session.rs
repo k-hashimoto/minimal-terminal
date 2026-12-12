@@ -43,9 +43,6 @@ pub struct Session {
     /// Expanded directories of the file tree (absolute paths).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub filetree_expanded: Vec<PathBuf>,
-    /// Sidebar fold state of the title bar's Bot button (all bot groups share it).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bot_side: Option<SideState>,
     /// Repository (`owner/name`) selected on the GitHub Issue screens (absent = the first candidate).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub github_repo: Option<String>,
@@ -59,22 +56,13 @@ fn yes() -> bool {
     true
 }
 
-/// Which sidebar items are unfolded, kept per group tab (and once for the Bot button), so switching
+/// Which sidebar items are unfolded, kept per group tab, so switching
 /// tabs brings back that tab's own layout of the sidebar. Only fold state: visibility and width are global.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SideState {
-    /// BOTS section unfolded.
-    #[serde(default = "yes")]
-    pub bots_open: bool,
     /// FILE TREE section unfolded.
     #[serde(default = "yes")]
     pub tree_open: bool,
-    /// Teams folded in the BOTS section.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub teams_folded: Vec<String>,
-    /// Bots whose session list is unfolded.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub bot_sessions_open: Vec<String>,
     /// Expanded directories of the file tree (absolute paths).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tree_expanded: Vec<PathBuf>,
@@ -83,16 +71,12 @@ pub struct SideState {
 impl Default for SideState {
     /// What a tab never visited starts with.
     fn default() -> Self {
-        SideState { bots_open: true, tree_open: true, teams_folded: Vec::new(), bot_sessions_open: Vec::new(), tree_expanded: Vec::new() }
+        SideState { tree_open: true, tree_expanded: Vec::new() }
     }
 }
 
-const MAX_SIDE_NAMES: usize = 200;
-
 impl SideState {
     fn sanitize(&mut self) {
-        self.teams_folded.truncate(MAX_SIDE_NAMES);
-        self.bot_sessions_open.truncate(MAX_SIDE_NAMES);
         self.tree_expanded.retain(|p| p.is_absolute());
         self.tree_expanded.truncate(crate::ui::filetree::MAX_PERSISTED_EXPANDED);
     }
@@ -492,9 +476,6 @@ impl Session {
             .sidebar_width
             .filter(|w| w.is_finite())
             .map(|w| w.clamp(crate::settings::config::SIDEBAR_WIDTH_MIN, crate::settings::config::SIDEBAR_WIDTH_MAX));
-        if let Some(side) = &mut self.bot_side {
-            side.sanitize();
-        }
         self.filetree_expanded.retain(|p| p.is_absolute());
         self.filetree_expanded.truncate(crate::ui::filetree::MAX_PERSISTED_EXPANDED);
         // Only a well-formed `owner/name` is kept; anything else means "first candidate".
@@ -670,14 +651,13 @@ mod tests {
             sidebar_width: Some(260.0),
             window: Some(WindowState { width: 1000.0, height: 700.0, x: Some(120.0), y: Some(80.0), mode: WindowMode::Maximized }),
             filetree_expanded: vec!["/tmp".into(), "/tmp/a".into()],
-            bot_side: Some(SideState { bots_open: false, ..Default::default() }),
             github_repo: Some("octo/hello".into()),
             github_repos: vec!["octo/hello".into(), "acme/tools.rs".into()],
             groups: vec![
                 Group {
                     name: "Dev".into(),
                     active_tab: 1,
-                    side: Some(SideState { tree_open: false, teams_folded: vec!["t".into()], bot_sessions_open: vec!["b".into()], tree_expanded: vec!["/tmp/x".into()], ..Default::default() }),
+                    side: Some(SideState { tree_open: false, tree_expanded: vec!["/tmp/x".into()], ..Default::default() }),
                     tabs: vec![
                         Tab { title: None, name_mode: None, active_pane: 0, layout: term("/tmp") },
                         Tab {
@@ -855,18 +835,20 @@ mod tests {
         let s = sample();
         let json = String::from_utf8(serde_json::to_vec(&s).unwrap()).unwrap();
         assert_eq!(parse(json.as_bytes()).unwrap(), s);
-        // absent = never set; an empty object = the defaults (both sections unfolded)
-        let src = r#"{"version":1,"bot_side":{},"groups":[{"name":"g","side":{"tree_expanded":["rel","/ok"]},"tabs":[{"layout":{"kind":"terminal"}}]}]}"#;
+        // absent = never set; missing fields = the defaults (unfolded)
+        let src = r#"{"version":1,"groups":[{"name":"g","side":{"tree_expanded":["rel","/ok"]},"tabs":[{"layout":{"kind":"terminal"}}]}]}"#;
         let p = parse(src.as_bytes()).unwrap();
-        assert_eq!(p.bot_side, Some(SideState::default()));
         let side = p.groups[0].side.clone().unwrap();
-        assert!(side.bots_open && side.tree_open);
+        assert!(side.tree_open);
         assert_eq!(side.tree_expanded, vec![PathBuf::from("/ok")], "relative paths are dropped");
         let old = br#"{"version":1,"groups":[{"name":"g","tabs":[{"layout":{"kind":"terminal"}}]}]}"#;
         let o = parse(old).unwrap();
-        assert!(o.bot_side.is_none() && o.groups[0].side.is_none());
+        assert!(o.groups[0].side.is_none());
         let json = String::from_utf8(serde_json::to_vec(&o).unwrap()).unwrap();
-        assert!(!json.contains("\"side\"") && !json.contains("bot_side"), "{json}");
+        assert!(!json.contains("\"side\""), "{json}");
+        // A session saved by an older version (with the removed BOTS fields) still loads.
+        let older = br#"{"version":1,"bot_side":{"bots_open":false},"groups":[{"name":"g","side":{"bots_open":false,"teams_folded":["t"],"tree_open":false},"tabs":[{"layout":{"kind":"terminal"}}]}]}"#;
+        assert!(!parse(older).unwrap().groups[0].side.clone().unwrap().tree_open);
     }
 
     #[test]
