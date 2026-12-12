@@ -216,11 +216,36 @@ pub struct Group {
     pub side: Option<SideState>,
 }
 
+/// What a tab's name shows (right-click on the tab rotates `Custom` -> `Program` -> `Dir`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TabNameMode {
+    /// The typed name (`Tab::title`; "新しいタブ" while empty).
+    Custom,
+    /// The program running in the foreground (e.g. `claude code`).
+    Program,
+    /// The shell's current directory, shortened to fit the tab.
+    Dir,
+}
+
+impl TabNameMode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Custom => Self::Program,
+            Self::Program => Self::Dir,
+            Self::Dir => Self::Custom,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Tab {
-    /// Fixed title only; a shell's own title is not stored.
+    /// The typed name (`Custom` mode) or a fixed title from `startup`; a shell's own title is not stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// Name mode; absent = the original behaviour (the typed title if any, else the shell's own title).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name_mode: Option<TabNameMode>,
     /// Index (leaf order) of the focused pane.
     #[serde(default)]
     pub active_pane: usize,
@@ -654,9 +679,10 @@ mod tests {
                     active_tab: 1,
                     side: Some(SideState { tree_open: false, teams_folded: vec!["t".into()], bot_sessions_open: vec!["b".into()], tree_expanded: vec!["/tmp/x".into()], ..Default::default() }),
                     tabs: vec![
-                        Tab { title: None, active_pane: 0, layout: term("/tmp") },
+                        Tab { title: None, name_mode: None, active_pane: 0, layout: term("/tmp") },
                         Tab {
                             title: Some("work".into()),
+                            name_mode: Some(TabNameMode::Dir),
                             active_pane: 2,
                             layout: Node::Split {
                                 dir: Dir::Right,
@@ -677,7 +703,7 @@ mod tests {
                         },
                     ],
                 },
-                Group { name: "Other".into(), active_tab: 0, side: None, tabs: vec![Tab { title: None, active_pane: 0, layout: term("/") }] },
+                Group { name: "Other".into(), active_tab: 0, side: None, tabs: vec![Tab { title: None, name_mode: None, active_pane: 0, layout: term("/") }] },
             ],
         }
     }
@@ -710,6 +736,8 @@ mod tests {
         // selection state survives
         assert_eq!((back.active_group, back.groups[0].active_tab, back.groups[0].tabs[1].active_pane), (1, 1, 2));
         assert_eq!(back.groups[0].tabs[1].title.as_deref(), Some("work"));
+        assert_eq!(back.groups[0].tabs[1].name_mode, Some(TabNameMode::Dir));
+        assert_eq!(back.groups[0].tabs[0].name_mode, None);
     }
 
     #[test]

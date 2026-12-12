@@ -26,6 +26,13 @@ fn basename(s: &str) -> &str {
     s.rsplit('/').next().unwrap_or(s)
 }
 
+/// Program name for a tab: the name of the foreground group's first process, minus a login shell's `-`.
+pub fn program_name(procs: &[ProcInfo]) -> Option<String> {
+    let n = procs.iter().find_map(|p| p.names().next())?;
+    let n = n.trim_start_matches('-');
+    (!n.is_empty()).then(|| n.to_string())
+}
+
 impl ProcInfo {
     /// Names the process goes by: basename of `argv[0]` and of the real executable.
     fn names(&self) -> impl Iterator<Item = &str> {
