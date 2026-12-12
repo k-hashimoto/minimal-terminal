@@ -10,7 +10,7 @@ use serde_json::{json, Map, Value};
 use crate::config::{self, Config, Layers};
 use crate::keymap;
 use crate::schema::{self, KeyInfo};
-use crate::syntax::CATS;
+use crate::editing::syntax::CATS;
 use crate::themes;
 
 const USAGE: &str = "\

@@ -4,11 +4,11 @@
 use gpui_kit::{img, div, prelude::*, px, AnyElement, FontStyle, FontWeight, HighlightStyle, Hsla, Pixels, Point, SharedString, StrikethroughStyle, StyledText, TextLayout, UnderlineStyle};
 
 use crate::config::Config;
-use crate::markdown_preview::{highlight_code, is_mermaid, mermaid_key, Align, Block, Item, Span};
+use crate::editing::markdown_preview::{highlight_code, is_mermaid, mermaid_key, Align, Block, Item, Span};
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
-use crate::syntax::{Cat, CATS};
+use crate::editing::syntax::{Cat, CATS};
 use crate::terminal::hsla;
 
 /// Linear blend of two 0xRRGGBB colours (`t` = weight of `b`).

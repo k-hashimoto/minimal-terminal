@@ -9,7 +9,7 @@ use std::ops::Range;
 
 use ropey::Rope;
 
-use crate::syntax::CommentStyle;
+use crate::editing::syntax::CommentStyle;
 use crate::terminal::char_cols;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1403,7 +1403,7 @@ mod tests {
 
     #[test]
     fn comment_symbols_add_and_remove() {
-        use crate::syntax::Lang;
+        use crate::editing::syntax::Lang;
         for (lang, mark) in [
             (Lang::Rust, "//"), (Lang::JavaScript, "//"), (Lang::TypeScript, "//"), (Lang::Tsx, "//"),
             (Lang::Go, "//"), (Lang::C, "//"), (Lang::Cpp, "//"), (Lang::Java, "//"),
@@ -1416,10 +1416,10 @@ mod tests {
             assert_eq!(on, format!("{mark} a\n{mark}   b"), "{lang:?}");
             assert_eq!(tc(&on, st), "a\n  b", "{lang:?}");
         }
-        assert_eq!(crate::syntax::Lang::Html.comment_style(), Some(CommentStyle::Block("<!--", "-->")));
-        assert_eq!(crate::syntax::Lang::Markdown.comment_style(), Some(CommentStyle::Block("<!--", "-->")));
-        assert_eq!(crate::syntax::Lang::Css.comment_style(), Some(CommentStyle::Block("/*", "*/")));
-        assert_eq!(crate::syntax::Lang::Json.comment_style(), None);
+        assert_eq!(crate::editing::syntax::Lang::Html.comment_style(), Some(CommentStyle::Block("<!--", "-->")));
+        assert_eq!(crate::editing::syntax::Lang::Markdown.comment_style(), Some(CommentStyle::Block("<!--", "-->")));
+        assert_eq!(crate::editing::syntax::Lang::Css.comment_style(), Some(CommentStyle::Block("/*", "*/")));
+        assert_eq!(crate::editing::syntax::Lang::Json.comment_style(), None);
     }
 
     #[test]

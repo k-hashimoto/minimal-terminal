@@ -18,12 +18,12 @@ use std::{ops::Range, path::PathBuf, rc::Rc};
 use crate::bot::botedit::{self, EditForm, EditState, Pending};
 use crate::bot::botpanel::{self, ClonePhase, NbField, NewBotForm, NewBotPlan};
 use crate::config::{self, PaneBorder};
-use crate::editor::{self, EditorPane};
+use crate::editing::editor::{self, EditorPane};
 use crate::filetree::{self, Nav, Row, RowKind};
 use crate::ipc::{self, Incoming};
 use crate::ipc_proto::{canon_key, Reply, Request};
 use crate::openplan::{self, Dest, Waiters};
-use crate::largefile;
+use crate::editing::largefile;
 use crate::prompt::{self, LineInput, SaveTarget};
 use crate::session;
 use crate::ui_tokens;
@@ -1057,7 +1057,7 @@ fn prompt_top() -> f32 {
 enum Plan {
     /// An editor pane already has it.
     Existing(Entity<EditorPane>, PathBuf),
-    New(crate::buffer::Buffer, PathBuf),
+    New(crate::editing::buffer::Buffer, PathBuf),
     /// Over `editor.large_file_warn_bytes` (size): not read yet; asked about when its turn comes.
     Large(PathBuf, u64),
 }
@@ -2191,7 +2191,7 @@ impl Workspace {
         pane
     }
 
-    fn new_editor_pane(&mut self, buf: crate::buffer::Buffer, path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Pane {
+    fn new_editor_pane(&mut self, buf: crate::editing::buffer::Buffer, path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Pane {
         let pane = cx.new(|cx| EditorPane::new(buf, path, window, cx));
         cx.subscribe_in(&pane, window, |this, p, ev, window, cx| {
             this.on_pane_event(Pane::Edit(p.clone()), ev, window, cx)
@@ -3469,7 +3469,7 @@ impl Workspace {
     }
 
     /// A buffer loaded by the open prompt becomes a new tab / split.
-    fn open_loaded(&mut self, buf: crate::buffer::Buffer, path: Option<PathBuf>, target: OpenTarget, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_loaded(&mut self, buf: crate::editing::buffer::Buffer, path: Option<PathBuf>, target: OpenTarget, window: &mut Window, cx: &mut Context<Self>) {
         let pane = self.new_editor_pane(buf, path, window, cx);
         match target {
             OpenTarget::Tab => self.new_tab_with(pane, window, cx),
@@ -5859,7 +5859,7 @@ impl Workspace {
             return;
         }
         let body = d.issue.as_ref().map(|i| i.body.clone()).unwrap_or_default();
-        let ed = cx.new(|cx| EditorPane::new(crate::buffer::Buffer::from_text(&body), None, window, cx));
+        let ed = cx.new(|cx| EditorPane::new(crate::editing::buffer::Buffer::from_text(&body), None, window, cx));
         cx.subscribe_in(&ed, window, |this, _, ev, window, cx| match ev {
             // Cmd+S in the body editor saves the issue (there is no file to save to).
             PaneEvent::NeedSavePath => this.save_issue(window, cx),
@@ -6594,7 +6594,7 @@ impl Workspace {
                                 .text_size(px(15.))
                                 .text_color(fg_dim)
                                 .hover(|h| h.bg(sel_bg).text_color(fg))
-                                .tooltip(|_, cx| cx.new(|_| crate::editor::PathTip("Bot / チームを作成".into())).into())
+                                .tooltip(|_, cx| cx.new(|_| crate::editing::editor::PathTip("Bot / チームを作成".into())).into())
                                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                                     cx.stop_propagation();
                                     new_team_btn.update(cx, |t, cx| t.open_bot_panel(window, cx));
@@ -6611,7 +6611,7 @@ impl Workspace {
                                 .justify_center()
                                 .text_color(fg_dim)
                                 .hover(|h| h.bg(sel_bg).text_color(fg))
-                                .tooltip(|_, cx| cx.new(|_| crate::editor::PathTip("Bot の設定を開く".into())).into())
+                                .tooltip(|_, cx| cx.new(|_| crate::editing::editor::PathTip("Bot の設定を開く".into())).into())
                                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                                     cx.stop_propagation();
                                     cfg_btn.update(cx, |t, cx| t.open_bot_config(window, cx));
@@ -6969,7 +6969,7 @@ impl Workspace {
                     .cursor_pointer()
                     .tooltip({
                         let full = format!("{label} — {}", activity_text(s.activity));
-                        move |_, cx| cx.new(|_| crate::editor::PathTip(full.clone().into())).into()
+                        move |_, cx| cx.new(|_| crate::editing::editor::PathTip(full.clone().into())).into()
                     })
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                         t.update(cx, |t, cx| t.activate_pane(id, window, cx));
@@ -7038,7 +7038,7 @@ impl Workspace {
                     .hover(|h| h.bg(hover))
                     .tooltip({
                         let full = self.waiting_label(id, cx);
-                        move |_, cx| cx.new(|_| crate::editor::PathTip(full.clone().into())).into()
+                        move |_, cx| cx.new(|_| crate::editing::editor::PathTip(full.clone().into())).into()
                     })
                     .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
@@ -7113,7 +7113,7 @@ impl Workspace {
                             .text_size(px(15.))
                             .text_color(fg_dim)
                             .hover(|h| h.bg(hover).text_color(fg))
-                            .tooltip(|_, cx| cx.new(|_| crate::editor::PathTip("新しいグループ".into())).into())
+                            .tooltip(|_, cx| cx.new(|_| crate::editing::editor::PathTip("新しいグループ".into())).into())
                             .cursor_pointer()
                             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                                 cx.stop_propagation();
@@ -7396,7 +7396,7 @@ impl Workspace {
                 .text_color(if selected.is_some() { fg } else { fg_dim })
                 .cursor_pointer()
                 .hover(|h| h.bg(hover))
-                .tooltip(|_, cx| cx.new(|_| crate::editor::PathTip("リポジトリの切り替え・追加".into())).into())
+                .tooltip(|_, cx| cx.new(|_| crate::editing::editor::PathTip("リポジトリの切り替え・追加".into())).into())
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     cx.stop_propagation();
                     t.update(cx, |t, cx| {
@@ -7477,7 +7477,7 @@ impl Workspace {
                 .text_size(px(13.))
                 .text_color(fg_dim)
                 .hover(|h| h.bg(hover).text_color(fg))
-                .tooltip(|_, cx| cx.new(|_| crate::editor::PathTip("再読み込み (⌘R)".into())).into())
+                .tooltip(|_, cx| cx.new(|_| crate::editing::editor::PathTip("再読み込み (⌘R)".into())).into())
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     cx.stop_propagation();
@@ -7683,7 +7683,7 @@ impl Workspace {
                                     .justify_center()
                                     .text_color(fg_dim)
                                     .hover(|h| h.bg(sel_bg).text_color(fg))
-                                    .tooltip(|_, cx| cx.new(|_| crate::editor::PathTip("一覧から外す".into())).into())
+                                    .tooltip(|_, cx| cx.new(|_| crate::editing::editor::PathTip("一覧から外す".into())).into())
                                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                         cx.stop_propagation();
                                         let repo = repo.clone();
@@ -7969,10 +7969,10 @@ impl Workspace {
         };
 
         let md = |text: &str| -> AnyElement {
-            let blocks = crate::markdown_preview::parse(text);
-            let lookup: std::rc::Rc<dyn Fn(u64, &str) -> crate::markdown_view::Diagram> = std::rc::Rc::new(|_, _| crate::markdown_view::Diagram::Pending);
-            let st = crate::markdown_view::Style::from_config(config::get(), lookup, Default::default());
-            crate::markdown_view::render(&blocks, &st)
+            let blocks = crate::editing::markdown_preview::parse(text);
+            let lookup: std::rc::Rc<dyn Fn(u64, &str) -> crate::editing::markdown_view::Diagram> = std::rc::Rc::new(|_, _| crate::editing::markdown_view::Diagram::Pending);
+            let st = crate::editing::markdown_view::Style::from_config(config::get(), lookup, Default::default());
+            crate::editing::markdown_view::render(&blocks, &st)
         };
         let chip = |name: String, color: Option<u32>, struck: bool| {
             div()
@@ -8119,7 +8119,7 @@ impl Workspace {
                                 .id(ElementId::Name(format!("lbl-{}", l.name).into()))
                                 .cursor_pointer()
                                 .hover(|h| h.bg(hover))
-                                .tooltip(move |_, cx| cx.new(|_| crate::editor::PathTip(if struck { "クリックで削除を取り消す" } else { "クリックで削除する" }.into())).into())
+                                .tooltip(move |_, cx| cx.new(|_| crate::editing::editor::PathTip(if struck { "クリックで削除を取り消す" } else { "クリックで削除する" }.into())).into())
                                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                     cx.stop_propagation();
                                     let name = name.clone();
@@ -8138,7 +8138,7 @@ impl Workspace {
                                 .id(ElementId::Name(format!("add-{a}").into()))
                                 .cursor_pointer()
                                 .hover(|h| h.bg(hover))
-                                .tooltip(|_, cx| cx.new(|_| crate::editor::PathTip("クリックで追加を取り消す".into())).into())
+                                .tooltip(|_, cx| cx.new(|_| crate::editing::editor::PathTip("クリックで追加を取り消す".into())).into())
                                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                     cx.stop_propagation();
                                     let name = name.clone();
@@ -8233,7 +8233,7 @@ impl Workspace {
                 .text_size(px(12.))
                 .text_color(fg_dim_t)
                 .hover(|h| h.bg(hover).text_color(colors.fg))
-                .tooltip(move |_, cx| cx.new(|_| crate::editor::PathTip(tip.into())).into())
+                .tooltip(move |_, cx| cx.new(|_| crate::editing::editor::PathTip(tip.into())).into())
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                     cx.stop_propagation();
@@ -8263,7 +8263,7 @@ impl Workspace {
                     .overflow_hidden()
                     .text_size(px(11.))
                     .text_color(colors.muted)
-                    .tooltip(move |_, cx| cx.new(|_| crate::editor::PathTip(root_full.clone().into())).into())
+                    .tooltip(move |_, cx| cx.new(|_| crate::editing::editor::PathTip(root_full.clone().into())).into())
                     .child(label),
             )
             .child(btn("ft-refresh", "↻", "再読み込み", |t, _, cx| t.tree_refresh(cx)))

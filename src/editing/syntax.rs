@@ -15,7 +15,7 @@ use std::{
 
 use tree_sitter::{InputEdit, Language, ParseOptions, Parser, Point, Query, QueryCursor, StreamingIterator, Tree};
 
-use crate::buffer::Buffer;
+use crate::editing::buffer::Buffer;
 
 /// Highlight categories (`theme.editor.syntax.<key>`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -443,7 +443,7 @@ pub struct Syntax {
 enum Engine {
     TreeSitter(TsEngine),
     /// Hand-written lexer (SQL): the whole text is lexed again when the revision changes.
-    Lexer { toks: Vec<crate::sqllex::Tok>, revision: Option<u64> },
+    Lexer { toks: Vec<crate::editing::sqllex::Tok>, revision: Option<u64> },
 }
 
 struct TsEngine {
@@ -627,7 +627,7 @@ impl Syntax {
         match &mut self.engine {
             Engine::Lexer { toks, revision } => {
                 if *revision != Some(buf.revision()) {
-                    *toks = crate::sqllex::lex(&buf.contents());
+                    *toks = crate::editing::sqllex::lex(&buf.contents());
                     *revision = Some(buf.revision());
                 }
             }
@@ -656,7 +656,7 @@ impl Syntax {
 }
 
 impl TsEngine {
-    fn update(&mut self, buf: &mut Buffer, edits: Vec<crate::buffer::TextEdit>) {
+    fn update(&mut self, buf: &mut Buffer, edits: Vec<crate::editing::buffer::TextEdit>) {
         if self.revision == Some(buf.revision()) && self.tree.is_some() {
             return;
         }

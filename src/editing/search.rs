@@ -11,7 +11,7 @@ use std::ops::Range;
 
 use regex::{Regex, RegexBuilder};
 
-use crate::buffer::Buffer;
+use crate::editing::buffer::Buffer;
 use crate::prompt::LineInput;
 
 /// Matches counted/listed at most; more is shown as `1000+`.

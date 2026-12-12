@@ -243,8 +243,8 @@ pub fn parse(text: &str) -> Vec<Block> {
 /// Source lines of a code block as `(text, category key)` runs, using the editor's highlighter; `None` when the
 /// fence names no known language. Capped so that a huge block stays cheap.
 pub fn highlight_code(code: &str, lang: Option<&str>) -> Option<Vec<Vec<(String, u8)>>> {
-    use crate::buffer::Buffer;
-    use crate::syntax::{Lang, Syntax};
+    use crate::editing::buffer::Buffer;
+    use crate::editing::syntax::{Lang, Syntax};
     const MAX_LINES: usize = 2000;
     let lang = Lang::from_fence_name(lang?)?;
     if code.lines().count() > MAX_LINES {

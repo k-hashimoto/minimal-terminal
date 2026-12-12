@@ -1,38 +1,29 @@
 mod agent_icons;
 mod builtin_skills;
 mod ui_tokens;
-mod buffer;
 mod claude_skill;
 mod cli;
 mod config;
-mod diskwatch;
 mod docs;
-mod editor;
-mod filetabs;
 mod filetree;
 mod gitstatus;
 mod ipc;
 mod keymap;
-mod markdown_preview;
-mod markdown_view;
 mod mascot;
 // Shared with the `mt-edit` binary; its client half is unused here.
 #[allow(dead_code)]
 mod ipc_proto;
-mod largefile;
 mod openplan;
 mod prompt;
-mod search;
 mod schema;
 mod session;
-mod sqllex;
-mod syntax;
 mod tab_meta;
 mod startup;
 mod terminal;
 mod themes;
 mod github;
 mod bot;
+mod editing;
 mod workspace;
 
 use std::borrow::Cow;

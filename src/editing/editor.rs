@@ -13,13 +13,13 @@ use gpui_kit::{
     ScrollEvent, SharedString, Size, UTF16Selection, Window,
 };
 
-use crate::buffer::{self, char_at_col, col_of, segments_keyed, wrap_chunks, Buffer};
+use crate::editing::buffer::{self, char_at_col, col_of, segments_keyed, wrap_chunks, Buffer};
 use crate::config;
-use crate::diskwatch::{self, Action, Change, DiskRecord};
-use crate::largefile;
-use crate::search::{Field, SearchModel};
+use crate::editing::diskwatch::{self, Action, Change, DiskRecord};
+use crate::editing::largefile;
+use crate::editing::search::{Field, SearchModel};
 use crate::session::{EditorTab, EditorView};
-use crate::syntax::{Highlights, Lang, Syntax, CATS};
+use crate::editing::syntax::{Highlights, Lang, Syntax, CATS};
 use crate::terminal::{bg_alpha, hsla, PaneEvent};
 
 actions!(
@@ -223,7 +223,7 @@ struct DocState {
     large_size: u64,
     preview: bool,
     split: bool,
-    preview_blocks: Option<(u64, std::rc::Rc<Vec<crate::markdown_preview::Block>>)>,
+    preview_blocks: Option<(u64, std::rc::Rc<Vec<crate::editing::markdown_preview::Block>>)>,
     sync_key: Option<(usize, usize, u64, i32)>,
     parsed_at: Option<std::time::Instant>,
 }
@@ -338,13 +338,13 @@ pub struct EditorPane {
     /// When the preview blocks were last parsed (large documents are re-parsed at most every `REPARSE_MS` while typing in split view).
     parsed_at: Option<std::time::Instant>,
     /// Selectable text of the preview and the selection over it (copy only: the preview is read-only).
-    preview_runs: std::rc::Rc<std::cell::RefCell<crate::markdown_view::Runs>>,
+    preview_runs: std::rc::Rc<std::cell::RefCell<crate::editing::markdown_view::Runs>>,
     /// The mouse button is down over the preview (a selection is being dragged).
     preview_drag: bool,
     /// Parsed document, per buffer revision.
-    preview_blocks: Option<(u64, std::rc::Rc<Vec<crate::markdown_preview::Block>>)>,
+    preview_blocks: Option<(u64, std::rc::Rc<Vec<crate::editing::markdown_preview::Block>>)>,
     /// Mermaid diagrams by source key; rendered on a background thread, kept while the pane lives.
-    diagrams: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<u64, crate::markdown_view::Diagram>>>,
+    diagrams: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<u64, crate::editing::markdown_view::Diagram>>>,
 }
 
 impl EventEmitter<PaneEvent> for EditorPane {}
@@ -467,7 +467,7 @@ impl EditorPane {
             .detach();
         } else if stale {
             self.parsed_at = Some(std::time::Instant::now());
-            self.preview_blocks = Some((rev, std::rc::Rc::new(crate::markdown_preview::parse(&self.buf.contents()))));
+            self.preview_blocks = Some((rev, std::rc::Rc::new(crate::editing::markdown_preview::parse(&self.buf.contents()))));
             // Run indices belong to the old document.
             self.preview_runs.borrow_mut().sel = None;
         }
@@ -477,7 +477,7 @@ impl EditorPane {
         let lookup = {
             let (diagrams, wanted) = (diagrams.clone(), wanted.clone());
             std::rc::Rc::new(move |key: u64, src: &str| {
-                use crate::markdown_view::Diagram;
+                use crate::editing::markdown_view::Diagram;
                 if let Some(d) = diagrams.borrow().get(&key) {
                     return d.clone();
                 }
@@ -486,14 +486,14 @@ impl EditorPane {
                 Diagram::Pending
             })
         };
-        let st = crate::markdown_view::Style::from_config(&config::get(), lookup, self.preview_runs.clone());
-        let body = crate::markdown_view::render(&blocks, &st);
+        let st = crate::editing::markdown_view::Style::from_config(&config::get(), lookup, self.preview_runs.clone());
+        let body = crate::editing::markdown_view::render(&blocks, &st);
         // Diagrams seen for the first time: render them off the UI thread, then repaint.
         for (key, src) in wanted.take() {
             let (this, diagrams) = (cx.entity().downgrade(), diagrams.clone());
             cx.spawn(async move |_, cx| {
-                use crate::markdown_view::Diagram;
-                let res = cx.background_executor().spawn(async move { crate::markdown_preview::render_mermaid(&src) }).await;
+                use crate::editing::markdown_view::Diagram;
+                let res = cx.background_executor().spawn(async move { crate::editing::markdown_preview::render_mermaid(&src) }).await;
                 let d = match res {
                     Ok(svg) => Diagram::Ready(std::sync::Arc::new(gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Svg, svg.into_bytes()))),
                     Err(e) => Diagram::Failed(e),
@@ -701,7 +701,7 @@ impl EditorPane {
         }
         let slot = self.docs.remove(f);
         self.docs.insert(t, slot);
-        self.active = crate::filetabs::active_after_move(self.active, f, t);
+        self.active = crate::editing::filetabs::active_after_move(self.active, f, t);
         self.changed(cx);
     }
 
@@ -713,7 +713,7 @@ impl EditorPane {
         }
         let was_active = ix == self.active;
         self.docs.remove(ix);
-        let new_active = crate::filetabs::active_after_close(self.active, ix, self.docs.len());
+        let new_active = crate::editing::filetabs::active_after_close(self.active, ix, self.docs.len());
         if was_active {
             let mut d = self.docs[new_active].state.take().expect("inactive tab has its state");
             self.swap_doc(&mut d); // the closed file's state ends up in `d` and is dropped
@@ -1616,7 +1616,7 @@ impl EditorPane {
         self.edited(cx);
     }
 
-    fn toggle_opt(&mut self, f: impl FnOnce(&mut crate::search::Opts), cx: &mut Context<Self>) {
+    fn toggle_opt(&mut self, f: impl FnOnce(&mut crate::editing::search::Opts), cx: &mut Context<Self>) {
         if !self.search.open {
             return;
         }

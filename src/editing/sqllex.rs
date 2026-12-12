@@ -12,7 +12,7 @@
 
 use std::{collections::HashMap, sync::OnceLock};
 
-use crate::syntax::Cat;
+use crate::editing::syntax::Cat;
 
 pub type Tok = (usize, usize, Cat);
 

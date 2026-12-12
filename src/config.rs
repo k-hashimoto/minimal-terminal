@@ -11,7 +11,7 @@
 //! warning with line/column; invalid single value => that item only falls back
 //! to its default + a warning; unknown keys => warning only.
 
-use crate::syntax::{Cat, CATS};
+use crate::editing::syntax::{Cat, CATS};
 use std::{
     collections::HashMap,
     path::PathBuf,
