@@ -2369,6 +2369,24 @@
           ],
           "default": "enter"
         },
+        "filetree_toggle_hidden": {
+          "description": "Toggle Hidden Files (filetree scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "cmd-shift-."
+        },
         "filetree_focus_pane": {
           "description": "Back to Pane (filetree scope).",
           "anyOf": [

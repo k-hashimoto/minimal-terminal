@@ -226,6 +226,7 @@ defs! {
     "filetree_first", FileTree, "Select First", key_shift;
     "filetree_last", FileTree, "Select Last", key_shift;
     "filetree_activate", FileTree, "Open / Toggle", key_shift;
+    "filetree_toggle_hidden", FileTree, "Toggle Hidden Files", key;
     "filetree_focus_pane", FileTree, "Back to Pane", key_shift;
 }
 

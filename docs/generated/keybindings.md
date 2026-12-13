@@ -116,4 +116,5 @@ Every action with its scope and default keys (override in `keybindings:`).
 | `filetree_first` | filetree | Select First | `home` |
 | `filetree_last` | filetree | Select Last | `end` |
 | `filetree_activate` | filetree | Open / Toggle | `enter` |
+| `filetree_toggle_hidden` | filetree | Toggle Hidden Files | `shift-cmd-.` |
 | `filetree_focus_pane` | filetree | Back to Pane | `escape` |
