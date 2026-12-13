@@ -127,8 +127,8 @@ keybindings:
   # -- tabs / panes --
   new_tab: "cmd-t"
   close_pane: "cmd-w"                 # last pane closes the tab, last tab closes the group
-  next_tab: ["cmd-shift-]", "ctrl-tab"]
-  prev_tab: ["cmd-shift-[", "ctrl-shift-tab"]
+  next_tab: ["cmd-shift-]", "alt-cmd-]", "ctrl-tab"]
+  prev_tab: ["cmd-shift-[", "alt-cmd-[", "ctrl-shift-tab"]
   select_tab_1: "cmd-1"
   select_tab_2: "cmd-2"
   select_tab_3: "cmd-3"
@@ -142,6 +142,10 @@ keybindings:
   split_down: "cmd-shift-d"
   next_pane: "cmd-]"
   prev_pane: "cmd-["
+  focus_pane_left: "alt-cmd-left"
+  focus_pane_right: "alt-cmd-right"
+  focus_pane_up: "alt-cmd-up"
+  focus_pane_down: "alt-cmd-down"
   toggle_minimize_pane: "cmd-shift-m"
   toggle_maximize_pane: "cmd-shift-enter"
   # -- sidebar / groups --
@@ -149,8 +153,17 @@ keybindings:
   toggle_file_tree: "cmd-shift-b"
   reveal_in_tree: []                  # no default key (menu only)
   new_group: "cmd-shift-n"
-  next_group: "alt-cmd-down"
-  prev_group: "alt-cmd-up"
+  next_group: "alt-cmd-."
+  prev_group: "alt-cmd-,"
+  select_group_1: "alt-cmd-1"
+  select_group_2: "alt-cmd-2"
+  select_group_3: "alt-cmd-3"
+  select_group_4: "alt-cmd-4"
+  select_group_5: "alt-cmd-5"
+  select_group_6: "alt-cmd-6"
+  select_group_7: "alt-cmd-7"
+  select_group_8: "alt-cmd-8"
+  select_group_9: "alt-cmd-9"
   # -- open an editor --
   new_editor_tab: "cmd-shift-e"
   split_editor_right: "alt-cmd-e"

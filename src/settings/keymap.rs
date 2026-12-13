@@ -141,6 +141,10 @@ defs! {
     "split_down", Global, "Split Down", w::SplitDown;
     "next_pane", Global, "Next Pane", w::NextPane;
     "prev_pane", Global, "Previous Pane", w::PrevPane;
+    "focus_pane_left", Global, "Focus Pane Left", w::FocusPaneLeft;
+    "focus_pane_right", Global, "Focus Pane Right", w::FocusPaneRight;
+    "focus_pane_up", Global, "Focus Pane Above", w::FocusPaneUp;
+    "focus_pane_down", Global, "Focus Pane Below", w::FocusPaneDown;
     "toggle_minimize_pane", Global, "Minimize / Restore Pane", w::ToggleMinimizePane;
     "toggle_maximize_pane", Global, "Maximize / Restore Pane", w::ToggleMaximizePane;
     "toggle_sidebar", Global, "Toggle Sidebar", w::ToggleSidebar;
@@ -149,6 +153,15 @@ defs! {
     "new_group", Global, "New Group", w::NewGroup;
     "next_group", Global, "Next Group", w::NextGroup;
     "prev_group", Global, "Previous Group", w::PrevGroup;
+    "select_group_1", Global, "Group 1", w::SelectGroup1;
+    "select_group_2", Global, "Group 2", w::SelectGroup2;
+    "select_group_3", Global, "Group 3", w::SelectGroup3;
+    "select_group_4", Global, "Group 4", w::SelectGroup4;
+    "select_group_5", Global, "Group 5", w::SelectGroup5;
+    "select_group_6", Global, "Group 6", w::SelectGroup6;
+    "select_group_7", Global, "Group 7", w::SelectGroup7;
+    "select_group_8", Global, "Group 8", w::SelectGroup8;
+    "select_group_9", Global, "Group 9", w::SelectGroup9;
     "new_editor_tab", Global, "New Editor Tab", w::NewEditorTab;
     "split_editor_right", Global, "Split Editor Right", w::SplitEditorRight;
     "split_editor_down", Global, "Split Editor Down", w::SplitEditorDown;

@@ -573,6 +573,7 @@
           ],
           "default": [
             "cmd-shift-]",
+            "alt-cmd-]",
             "ctrl-tab"
           ]
         },
@@ -594,6 +595,7 @@
           ],
           "default": [
             "cmd-shift-[",
+            "alt-cmd-[",
             "ctrl-shift-tab"
           ]
         },
@@ -831,6 +833,78 @@
           ],
           "default": "cmd-["
         },
+        "focus_pane_left": {
+          "description": "Focus Pane Left (global scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "alt-cmd-left"
+        },
+        "focus_pane_right": {
+          "description": "Focus Pane Right (global scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "alt-cmd-right"
+        },
+        "focus_pane_up": {
+          "description": "Focus Pane Above (global scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "alt-cmd-up"
+        },
+        "focus_pane_down": {
+          "description": "Focus Pane Below (global scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "alt-cmd-down"
+        },
         "toggle_minimize_pane": {
           "description": "Minimize / Restore Pane (global scope).",
           "anyOf": [
@@ -955,7 +1029,7 @@
               "type": "null"
             }
           ],
-          "default": "alt-cmd-down"
+          "default": "alt-cmd-."
         },
         "prev_group": {
           "description": "Previous Group (global scope).",
@@ -973,7 +1047,169 @@
               "type": "null"
             }
           ],
-          "default": "alt-cmd-up"
+          "default": "alt-cmd-,"
+        },
+        "select_group_1": {
+          "description": "Group 1 (global scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "alt-cmd-1"
+        },
+        "select_group_2": {
+          "description": "Group 2 (global scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "alt-cmd-2"
+        },
+        "select_group_3": {
+          "description": "Group 3 (global scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "alt-cmd-3"
+        },
+        "select_group_4": {
+          "description": "Group 4 (global scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "alt-cmd-4"
+        },
+        "select_group_5": {
+          "description": "Group 5 (global scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "alt-cmd-5"
+        },
+        "select_group_6": {
+          "description": "Group 6 (global scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "alt-cmd-6"
+        },
+        "select_group_7": {
+          "description": "Group 7 (global scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "alt-cmd-7"
+        },
+        "select_group_8": {
+          "description": "Group 8 (global scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "alt-cmd-8"
+        },
+        "select_group_9": {
+          "description": "Group 9 (global scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "alt-cmd-9"
         },
         "new_editor_tab": {
           "description": "New Editor Tab (global scope).",

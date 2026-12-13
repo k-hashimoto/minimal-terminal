@@ -1903,7 +1903,7 @@ mod tests {
         // the light theme ships the same keys
         assert_eq!(parse(LIGHT_THEME_YAML, "light").keybindings, d);
         assert_eq!(d.keys("new_tab"), ["cmd-t"]);
-        assert_eq!(d.keys("next_tab"), ["shift-cmd-]", "ctrl-tab"]);
+        assert_eq!(d.keys("next_tab"), ["shift-cmd-]", "alt-cmd-]", "ctrl-tab"]);
         assert!(d.keys("reveal_in_tree").is_empty());
 
         let c = parse(
