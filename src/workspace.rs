@@ -325,7 +325,8 @@ fn tab_height() -> f32 {
     tab_bar_height() - TAB_BAR_PAD_Y * 2.0
 }
 fn tab_radius() -> f32 {
-    ui_tokens::radius_md()
+    // Full pill (half the height); 0 (square) stays square.
+    if ui_tokens::radius_md() <= 0.0 { 0.0 } else { tab_height() / 2.0 }
 }
 /// Gap between pills, and the status dot of a tab.
 const TAB_GAP: f32 = 4.0;
