@@ -1138,6 +1138,11 @@ pub struct Workspace {
     detail_body: Option<Entity<EditorPane>>,
     /// The sidebar's FILE TREE section is unfolded (memory only).
     tree_open: bool,
+    /// Dotfile visibility toggled from the tree (memory only); wins over `filetree.show_hidden`
+    /// until that setting is changed in the config.
+    tree_hidden: Option<bool>,
+    /// `filetree.show_hidden` as last seen, to tell when a reload changed it.
+    tree_cfg_hidden: bool,
     /// Frame of the `ui.mascot` cat (`mascot::REST` except for a moment during a blink / tail flick).
     mascot_frame: usize,
     /// Terminal panes (of normal groups) whose screen shows a Claude Code permission prompt; refreshed by the poller.
@@ -1223,6 +1228,8 @@ impl Workspace {
             detail: None,
             detail_body: None,
             tree_open: true,
+            tree_hidden: None,
+            tree_cfg_hidden: config::get().filetree.show_hidden,
             mascot_frame: crate::ui::mascot::REST,
             attention_panes: Default::default(),
             done_panes: Default::default(),
@@ -1235,7 +1242,7 @@ impl Workspace {
             usage: None,
             usage_shown: Default::default(),
             clock_shown: String::new(),
-            tree: filetree::Tree::new(PathBuf::from("/"), Self::tree_opts()),
+            tree: filetree::Tree::new(PathBuf::from("/"), Self::tree_opts(None)),
             tree_rows: None,
             git: Rc::default(),
             git_watch: Default::default(),
@@ -3800,9 +3807,9 @@ impl Workspace {
 
     // ---- file tree ----------------------------------------------------
 
-    fn tree_opts() -> filetree::Opts {
+    fn tree_opts(hidden: Option<bool>) -> filetree::Opts {
         let c = &config::get().filetree;
-        filetree::Opts { show_hidden: c.show_hidden, respect_gitignore: c.respect_gitignore, max_entries: c.max_entries }
+        filetree::Opts { show_hidden: hidden.unwrap_or(c.show_hidden), respect_gitignore: c.respect_gitignore, max_entries: c.max_entries }
     }
 
     /// Launch directory of the Claude Code session running in the active pane (a terminal; None for an editor).
@@ -3844,7 +3851,12 @@ impl Workspace {
 
     /// Settings were reloaded: new options apply at once; a changed fixed root is adopted.
     fn apply_filetree_config(&mut self) {
-        let mut changed = self.tree.set_opts(Self::tree_opts());
+        let cfg_hidden = config::get().filetree.show_hidden;
+        if cfg_hidden != self.tree_cfg_hidden {
+            self.tree_cfg_hidden = cfg_hidden;
+            self.tree_hidden = None; // the config was edited: it wins again
+        }
+        let mut changed = self.tree.set_opts(Self::tree_opts(self.tree_hidden));
         if let Some(r) = config::get().filetree.root.as_ref().filter(|r| r.is_dir()) {
             if self.tree.root() != r.as_path() {
                 self.tree.set_root(r.clone());
@@ -3948,6 +3960,15 @@ impl Workspace {
             }
             _ => false,
         }
+    }
+
+    /// Show / hide dotfiles in the tree for this session.
+    fn tree_toggle_hidden(&mut self, cx: &mut Context<Self>) {
+        let now = self.tree_hidden.unwrap_or(config::get().filetree.show_hidden);
+        self.tree_hidden = Some(!now);
+        self.tree.set_opts(Self::tree_opts(self.tree_hidden));
+        self.tree_rows = None;
+        cx.notify();
     }
 
     fn tree_refresh(&mut self, cx: &mut Context<Self>) {
@@ -4166,6 +4187,11 @@ impl Workspace {
                 self.tree_activate(window, cx);
                 cx.stop_propagation();
                 cx.notify();
+                return;
+            }
+            "filetree_toggle_hidden" => {
+                self.tree_toggle_hidden(cx);
+                cx.stop_propagation();
                 return;
             }
             "filetree_focus_pane" => {
@@ -6311,6 +6337,10 @@ impl Workspace {
                     .tooltip(move |_, cx| cx.new(|_| crate::editing::editor::PathTip(root_full.clone().into())).into())
                     .child(label),
             )
+            .child(btn("ft-hidden", ".*", "ドットファイルの表示を切り替え", |t, _, cx| t.tree_toggle_hidden(cx)).when(
+                self.tree_hidden.unwrap_or(config::get().filetree.show_hidden),
+                |d| d.text_color(colors.fg),
+            ))
             .child(btn("ft-refresh", "↻", "再読み込み", |t, _, cx| t.tree_refresh(cx)))
             .child(btn("ft-sync", "⌖", "ルートをフォーカス中の場所に合わせる", |t, _, cx| t.tree_sync_root(cx)))
             .child(btn("ft-reveal", "◎", "開いているファイルをツリーで表示", |t, w, cx| t.tree_reveal(w, cx)).when(!has_active_file, |d| d.opacity(ui_tokens::DISABLED_OPACITY)));

@@ -63,6 +63,7 @@ macOS 前提です (`Cmd` = ⌘、`Ctrl` = ⌃、`Opt` = ⌥)。表のキーは�
 | `←` / `→` | 折りたたみ・親へ / 展開 | `filetree_left` / `filetree_right` |
 | `Home` / `End` | 先頭 / 末尾 | `filetree_first` / `filetree_last` |
 | `Enter` | ファイルをエディタで開く / ディレクトリの展開・折りたたみ | `filetree_activate` |
+| `Cmd+Shift+.` | ドットファイルの表示 / 非表示 | `filetree_toggle_hidden` |
 | `Esc` | アクティブなペインへフォーカスを戻す | `filetree_focus_pane` |
 
 サイドバーでグループ名をダブルクリックすると名前を変更できます (Enter で確定、Esc でキャンセル)。サイドバーの右端をドラッグすると幅を変更できます。

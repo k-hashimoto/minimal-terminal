@@ -233,6 +233,7 @@ keybindings:
   filetree_first: "home"
   filetree_last: "end"
   filetree_activate: "enter"           # open the file / toggle the directory
+  filetree_toggle_hidden: "cmd-shift-."  # show / hide dotfiles (this session; `filetree.show_hidden` is the start value)
   filetree_focus_pane: "escape"        # give the focus back to the active pane
 
 # --- theme (colors) ---

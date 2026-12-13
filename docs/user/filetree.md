@@ -36,7 +36,7 @@
 - アクティブなエディタのファイルは `theme.filetree.active_file` の色で表示します。
 - git リポジトリ内では、未コミットの変更 (変更・ステージ済み) があるファイルを `theme.filetree.git_modified` の色にして右端に `M`、新規ファイル (未追跡 `U` / ステージ済みの新規 `A`) を `theme.filetree.git_added` の色にして右端にバッジを出します。`git status` は別スレッドで取得し、約 2 秒ごとと `↻` で再取得します (保存・外部変更も次の再取得で反映)。リポジトリ外では何も出ません。アクティブなファイルは文字色が `active_file` のままでバッジだけ付きます。
 - ディレクトリは展開したときに読み込みます。読めないディレクトリは行内に `⚠ エラー内容` を出します。シンボリックリンクは辿りません (リンク先がディレクトリならディレクトリとして表示)。
-- `filetree.show_hidden: false` (既定) ではドットファイルを隠します。`filetree.respect_gitignore: true` (既定) では `.gitignore` / `.ignore` / グローバルの ignore / `.git/info/exclude` に該当するものを隠します (git リポジトリでなくても、ツリー上の `.gitignore` は有効)。
+- `filetree.show_hidden: false` (既定) ではドットファイルを隠します。ヘッダーの `.*` ボタン、またはツリーにフォーカス中の `Cmd+Shift+.` でその場で切り替えられます (起動中のみ有効。設定ファイルで `show_hidden` を変えるとそちらが優先されます)。`filetree.respect_gitignore: true` (既定) では `.gitignore` / `.ignore` / グローバルの ignore / `.git/info/exclude` に該当するものを隠します (git リポジトリでなくても、ツリー上の `.gitignore` は有効)。
 - 1 ディレクトリに表示する数は `filetree.max_entries` (既定 5000) まで。超えた分は末尾に「…他 N 件」と出ます。
 
 ## 操作
