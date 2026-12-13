@@ -16,8 +16,8 @@ Every action with its scope and default keys (override in `keybindings:`).
 | `toggle_fullscreen` | global | Toggle Full Screen | `ctrl-cmd-f` |
 | `new_tab` | global | New Tab | `cmd-t` |
 | `close_pane` | global | Close Pane / Tab | `cmd-w` |
-| `next_tab` | global | Next Tab | `shift-cmd-]`, `ctrl-tab` |
-| `prev_tab` | global | Previous Tab | `shift-cmd-[`, `ctrl-shift-tab` |
+| `next_tab` | global | Next Tab | `shift-cmd-]`, `alt-cmd-]`, `ctrl-tab` |
+| `prev_tab` | global | Previous Tab | `shift-cmd-[`, `alt-cmd-[`, `ctrl-shift-tab` |
 | `select_tab_1` | global | Tab 1 | `cmd-1` |
 | `select_tab_2` | global | Tab 2 | `cmd-2` |
 | `select_tab_3` | global | Tab 3 | `cmd-3` |
@@ -31,14 +31,27 @@ Every action with its scope and default keys (override in `keybindings:`).
 | `split_down` | global | Split Down | `shift-cmd-d` |
 | `next_pane` | global | Next Pane | `cmd-]` |
 | `prev_pane` | global | Previous Pane | `cmd-[` |
+| `focus_pane_left` | global | Focus Pane Left | `alt-cmd-left` |
+| `focus_pane_right` | global | Focus Pane Right | `alt-cmd-right` |
+| `focus_pane_up` | global | Focus Pane Above | `alt-cmd-up` |
+| `focus_pane_down` | global | Focus Pane Below | `alt-cmd-down` |
 | `toggle_minimize_pane` | global | Minimize / Restore Pane | `shift-cmd-m` |
 | `toggle_maximize_pane` | global | Maximize / Restore Pane | `shift-cmd-enter` |
 | `toggle_sidebar` | global | Toggle Sidebar | `ctrl-cmd-s` |
 | `toggle_file_tree` | global | Toggle File Tree | `shift-cmd-b` |
 | `reveal_in_tree` | global | Reveal Active File in Tree | (none) |
 | `new_group` | global | New Group | `shift-cmd-n` |
-| `next_group` | global | Next Group | `alt-cmd-down` |
-| `prev_group` | global | Previous Group | `alt-cmd-up` |
+| `next_group` | global | Next Group | `alt-cmd-.` |
+| `prev_group` | global | Previous Group | `alt-cmd-,` |
+| `select_group_1` | global | Group 1 | `alt-cmd-1` |
+| `select_group_2` | global | Group 2 | `alt-cmd-2` |
+| `select_group_3` | global | Group 3 | `alt-cmd-3` |
+| `select_group_4` | global | Group 4 | `alt-cmd-4` |
+| `select_group_5` | global | Group 5 | `alt-cmd-5` |
+| `select_group_6` | global | Group 6 | `alt-cmd-6` |
+| `select_group_7` | global | Group 7 | `alt-cmd-7` |
+| `select_group_8` | global | Group 8 | `alt-cmd-8` |
+| `select_group_9` | global | Group 9 | `alt-cmd-9` |
 | `new_editor_tab` | global | New Editor Tab | `shift-cmd-e` |
 | `split_editor_right` | global | Split Editor Right | `alt-cmd-e` |
 | `split_editor_down` | global | Split Editor Down | `alt-shift-cmd-e` |

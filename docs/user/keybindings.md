@@ -24,12 +24,13 @@ macOS 前提です (`Cmd` = ⌘、`Ctrl` = ⌃、`Opt` = ⌥)。表のキーは�
 |---|---|---|
 | `Cmd+T` | 新しいタブ | `new_tab` |
 | `Cmd+W` | アクティブなペインを閉じる (タブの最後のペインならタブを、グループの最後のタブならグループを閉じる。最後のグループが無くなると終了) | `close_pane` |
-| `Cmd+Shift+]` / `Ctrl+Tab` | 次のタブ | `next_tab` |
-| `Cmd+Shift+[` / `Ctrl+Shift+Tab` | 前のタブ | `prev_tab` |
+| `Cmd+Opt+]` / `Cmd+Shift+]` / `Ctrl+Tab` | 次のタブ | `next_tab` |
+| `Cmd+Opt+[` / `Cmd+Shift+[` / `Ctrl+Shift+Tab` | 前のタブ | `prev_tab` |
 | `Cmd+1` … `Cmd+9` | N 番目のタブへ移動 | `select_tab_1` … `select_tab_9` |
 | `Cmd+D` | 左右に分割 | `split_right` |
 | `Cmd+Shift+D` | 上下に分割 | `split_down` |
-| `Cmd+]` / `Cmd+[` | 次 / 前のペインへフォーカス移動 | `next_pane` / `prev_pane` |
+| `Cmd+]` / `Cmd+[` | 次 / 前のペインへフォーカス移動 (順送り) | `next_pane` / `prev_pane` |
+| `Cmd+Opt+←` / `→` / `↑` / `↓` | 左 / 右 / 上 / 下のペインへフォーカス移動 (端では何もしない。最小化中のペインは飛ばす) | `focus_pane_left` / `focus_pane_right` / `focus_pane_up` / `focus_pane_down` |
 | `Cmd+Shift+M` | フォーカス中のペインをバーに畳む (畳んだ状態で残りが 1 ペインのときは、畳んだペインを全部戻す) | `toggle_minimize_pane` |
 | `Cmd+Shift+Enter` | フォーカス中のペインを最大化 (同じタブの他のペインを畳む)。最大化中にもう一度押すと、最大化前の畳み状態に戻す | `toggle_maximize_pane` |
 
@@ -51,7 +52,8 @@ macOS 前提です (`Cmd` = ⌘、`Ctrl` = ⌃、`Opt` = ⌥)。表のキーは�
 | `Cmd+Shift+B` | ファイルツリーの表示切り替え (閉じていれば開いてファイルツリーに。表示中はグループ一覧に戻る。`ui.group_tabs` 有効時はサイドバーの開閉のみ) | `toggle_file_tree` |
 | (なし。メニューのみ) | アクティブなファイルをツリーで表示 | `reveal_in_tree` |
 | `Cmd+Shift+N` | 新しいグループ | `new_group` |
-| `Cmd+Opt+↓` / `Cmd+Opt+↑` | 次 / 前のグループ | `next_group` / `prev_group` |
+| `Cmd+Opt+.` / `Cmd+Opt+,` | 次 / 前のグループ (以前は `Cmd+Opt+↓/↑`。ペインの方向移動に譲った) | `next_group` / `prev_group` |
+| `Cmd+Opt+1`〜`9` | N 番目のグループへ | `select_group_1`〜`select_group_9` |
 
 ファイルツリーにフォーカス中は次のキーが使えます。詳細は [filetree.md](filetree.md)。`Shift` は無視されます。
 

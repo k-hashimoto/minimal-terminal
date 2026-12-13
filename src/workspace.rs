@@ -440,7 +440,9 @@ actions!(
         NextPane, ToggleSidebar, NewGroup, NextGroup, PrevGroup, NewEditorTab, SplitEditorRight,
         SplitEditorDown, SplitEditorLeft, SplitEditorUp, ToggleFileTree, RevealInTree, PrevPane, ShowShortcuts, HideApp,
         MinimizeWindow, ToggleFullscreen, SelectTab1, SelectTab2, SelectTab3, SelectTab4,
-        SelectTab5, SelectTab6, SelectTab7, SelectTab8, SelectTab9, PromptTab, ToggleMinimizePane, ToggleMaximizePane
+        SelectTab5, SelectTab6, SelectTab7, SelectTab8, SelectTab9, PromptTab, ToggleMinimizePane, ToggleMaximizePane,
+        FocusPaneLeft, FocusPaneRight, FocusPaneUp, FocusPaneDown,
+        SelectGroup1, SelectGroup2, SelectGroup3, SelectGroup4, SelectGroup5, SelectGroup6, SelectGroup7, SelectGroup8, SelectGroup9
     ]
 );
 
@@ -631,6 +633,41 @@ impl Node {
                 let ext: Option<Vec<f32>> = children.iter().map(|c| c.bar_extent(axis, min)).collect();
                 let ext = ext?;
                 Some(if *a == axis { ext.iter().sum() } else { ext.into_iter().fold(0.0, f32::max) })
+            }
+        }
+    }
+
+    /// The pane adjacent to leaf `id` in direction `dir` along `axis` (see `focus_pane_dir`).
+    fn neighbour(&self, id: EntityId, axis: Axis, dir: isize, min: &std::collections::HashSet<EntityId>) -> Option<Pane> {
+        let Node::Split { axis: a, children, .. } = self else { return None };
+        let ci = children.iter().position(|c| c.contains(id))?;
+        if let Some(p) = children[ci].neighbour(id, axis, dir, min) {
+            return Some(p);
+        }
+        if *a != axis {
+            return None;
+        }
+        let mut i = ci as isize + dir;
+        while i >= 0 && (i as usize) < children.len() {
+            if let Some(p) = children[i as usize].edge_leaf(dir, axis, min) {
+                return Some(p);
+            }
+            i += dir;
+        }
+        None
+    }
+
+    /// The shown leaf at the edge of this node facing the side we come from (`dir` > 0: first one).
+    fn edge_leaf(&self, dir: isize, axis: Axis, min: &std::collections::HashSet<EntityId>) -> Option<Pane> {
+        match self {
+            Node::Leaf(p) => (!min.contains(&p.id())).then(|| p.clone()),
+            Node::Split { axis: a, children, .. } => {
+                let forward = *a != axis || dir > 0;
+                if forward {
+                    children.iter().find_map(|c| c.edge_leaf(dir, axis, min))
+                } else {
+                    children.iter().rev().find_map(|c| c.edge_leaf(dir, axis, min))
+                }
             }
         }
     }
@@ -2446,6 +2483,16 @@ impl Workspace {
 
     fn next_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.step_pane(1, window, cx);
+    }
+
+    /// Move focus to the pane next to the active one in `dir` (-1 = left/up, 1 = right/down) along `axis`:
+    /// the nearest ancestor split of that axis that has a sibling on that side decides, and focus lands on
+    /// the edge pane of the sibling facing us. Minimized panes are skipped; no neighbour = nothing happens.
+    fn focus_pane_dir(&mut self, axis: Axis, dir: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let g = self.group();
+        let Some(tab) = g.tabs.get(g.active_tab) else { return };
+        let Some(target) = tab.root.neighbour(tab.active.id(), axis, dir, &self.minimized) else { return };
+        self.activate_pane(target.id(), window, cx);
     }
 
     fn step_pane(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
@@ -6896,6 +6943,19 @@ impl Render for Workspace {
                     }
                 }))
                 .on_action(cx.listener(|this, _: &PrevPane, w, cx| this.step_pane(-1, w, cx)))
+                .on_action(cx.listener(|this, _: &FocusPaneLeft, w, cx| this.focus_pane_dir(Axis::Horizontal, -1, w, cx)))
+                .on_action(cx.listener(|this, _: &FocusPaneRight, w, cx| this.focus_pane_dir(Axis::Horizontal, 1, w, cx)))
+                .on_action(cx.listener(|this, _: &FocusPaneUp, w, cx| this.focus_pane_dir(Axis::Vertical, -1, w, cx)))
+                .on_action(cx.listener(|this, _: &FocusPaneDown, w, cx| this.focus_pane_dir(Axis::Vertical, 1, w, cx)))
+                .on_action(cx.listener(|this, _: &SelectGroup1, w, cx| this.select_group(0, w, cx)))
+                .on_action(cx.listener(|this, _: &SelectGroup2, w, cx| this.select_group(1, w, cx)))
+                .on_action(cx.listener(|this, _: &SelectGroup3, w, cx| this.select_group(2, w, cx)))
+                .on_action(cx.listener(|this, _: &SelectGroup4, w, cx| this.select_group(3, w, cx)))
+                .on_action(cx.listener(|this, _: &SelectGroup5, w, cx| this.select_group(4, w, cx)))
+                .on_action(cx.listener(|this, _: &SelectGroup6, w, cx| this.select_group(5, w, cx)))
+                .on_action(cx.listener(|this, _: &SelectGroup7, w, cx| this.select_group(6, w, cx)))
+                .on_action(cx.listener(|this, _: &SelectGroup8, w, cx| this.select_group(7, w, cx)))
+                .on_action(cx.listener(|this, _: &SelectGroup9, w, cx| this.select_group(8, w, cx)))
                 .on_action(cx.listener(|this, _: &ShowShortcuts, w, cx| this.show_shortcuts(w, cx)))
                 .on_action(cx.listener(|_, _: &HideApp, _, cx| cx.hide()))
                 .on_action(cx.listener(|_, _: &MinimizeWindow, w, _| w.minimize_window()))
