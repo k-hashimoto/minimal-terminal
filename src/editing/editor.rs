@@ -1484,32 +1484,31 @@ impl EditorPane {
                 return;
             }
         }
+        let Some(name) = crate::settings::keymap::lookup(crate::settings::keymap::Ctx::Editor, ks) else { return };
         let (ext, tab) = (m.shift, self.tab());
         let page = self.rows().saturating_sub(1).max(1) as isize;
         let b = &mut self.buf;
-        match ks.key.as_str() {
-            "left" if m.platform => b.move_line_start(ext),
-            "left" if m.alt => b.move_word_left(ext),
-            "left" => b.move_left(ext),
-            "right" if m.platform => b.move_line_end(ext),
-            "right" if m.alt => b.move_word_right(ext),
-            "right" => b.move_right(ext),
-            "up" if m.platform => b.move_doc_start(ext),
-            "up" if m.alt => b.move_paragraph_up(ext),
-            "up" => b.move_vertical(-1, tab, ext),
-            "down" if m.platform => b.move_doc_end(ext),
-            "down" if m.alt => b.move_paragraph_down(ext),
-            "down" => b.move_vertical(1, tab, ext),
-            "home" => b.move_line_start(ext),
-            "end" => b.move_line_end(ext),
-            "pageup" => b.move_vertical(-page, tab, ext),
-            "pagedown" => b.move_vertical(page, tab, ext),
-            "enter" if !m.platform => b.insert_text("\n"),
-            "backspace" if m.platform => b.delete_to_line_start(),
-            "backspace" if m.alt => b.delete_word_back(),
-            "backspace" => b.backspace(),
-            "delete" if m.alt => b.delete_word_forward(),
-            "delete" => b.delete_forward(),
+        match name {
+            "editor_move_left" => b.move_left(ext),
+            "editor_move_right" => b.move_right(ext),
+            "editor_move_up" => b.move_vertical(-1, tab, ext),
+            "editor_move_down" => b.move_vertical(1, tab, ext),
+            "editor_move_word_left" => b.move_word_left(ext),
+            "editor_move_word_right" => b.move_word_right(ext),
+            "editor_move_line_start" => b.move_line_start(ext),
+            "editor_move_line_end" => b.move_line_end(ext),
+            "editor_move_doc_start" => b.move_doc_start(ext),
+            "editor_move_doc_end" => b.move_doc_end(ext),
+            "editor_move_paragraph_up" => b.move_paragraph_up(ext),
+            "editor_move_paragraph_down" => b.move_paragraph_down(ext),
+            "editor_page_up" => b.move_vertical(-page, tab, ext),
+            "editor_page_down" => b.move_vertical(page, tab, ext),
+            "editor_newline" => b.insert_text("\n"),
+            "editor_backspace" => b.backspace(),
+            "editor_delete" => b.delete_forward(),
+            "editor_delete_word_back" => b.delete_word_back(),
+            "editor_delete_word_forward" => b.delete_word_forward(),
+            "editor_delete_to_line_start" => b.delete_to_line_start(),
             _ => return,
         }
         cx.stop_propagation();

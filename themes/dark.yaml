@@ -161,6 +161,16 @@ keybindings:
   terminal_copy: "cmd-c"
   terminal_paste: "cmd-v"
   terminal_clear: "cmd-k"             # clear scrollback + redraw the prompt (sends Ctrl-L)
+  terminal_word_left: "alt-left"      # sends Esc b
+  terminal_word_right: "alt-right"    # sends Esc f
+  terminal_delete_word: "alt-backspace"  # sends Esc DEL
+  terminal_line_start: "cmd-left"     # sends Ctrl-A
+  terminal_line_end: "cmd-right"      # sends Ctrl-E
+  terminal_delete_line: "cmd-backspace"  # sends Ctrl-U
+  terminal_scroll_page_up: "shift-pageup"   # scrollback (not sent to the app)
+  terminal_scroll_page_down: "shift-pagedown"
+  terminal_scroll_top: "shift-home"
+  terminal_scroll_bottom: "shift-end"
   # -- editor pane (only while an editor has focus) --
   editor_copy: "cmd-c"
   editor_cut: "cmd-x"
@@ -181,6 +191,36 @@ keybindings:
   editor_toggle_comment: "cmd-/"
   editor_toggle_preview: "cmd-shift-v"
   editor_toggle_split: "alt-cmd-v"
+  # Keys below also take Shift to extend the selection (e.g. shift-left); Shift is otherwise ignored.
+  editor_move_left: "left"
+  editor_move_right: "right"
+  editor_move_up: "up"
+  editor_move_down: "down"
+  editor_move_word_left: "alt-left"
+  editor_move_word_right: "alt-right"
+  editor_move_line_start: ["cmd-left", "home"]
+  editor_move_line_end: ["cmd-right", "end"]
+  editor_move_doc_start: "cmd-up"
+  editor_move_doc_end: "cmd-down"
+  editor_move_paragraph_up: "alt-up"
+  editor_move_paragraph_down: "alt-down"
+  editor_page_up: "pageup"
+  editor_page_down: "pagedown"
+  editor_newline: "enter"
+  editor_backspace: "backspace"
+  editor_delete: "delete"
+  editor_delete_word_back: "alt-backspace"
+  editor_delete_word_forward: "alt-delete"
+  editor_delete_to_line_start: "cmd-backspace"
+  # -- file tree (only while the tree has focus; Shift is ignored) --
+  filetree_up: "up"
+  filetree_down: "down"
+  filetree_left: "left"                # collapse, or go to the parent
+  filetree_right: "right"              # expand
+  filetree_first: "home"
+  filetree_last: "end"
+  filetree_activate: "enter"           # open the file / toggle the directory
+  filetree_focus_pane: "escape"        # give the focus back to the active pane
 
 # --- theme (colors) ---
 theme:

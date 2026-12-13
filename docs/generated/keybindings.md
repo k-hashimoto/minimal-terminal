@@ -47,6 +47,16 @@ Every action with its scope and default keys (override in `keybindings:`).
 | `terminal_copy` | terminal | Copy | `cmd-c` |
 | `terminal_paste` | terminal | Paste | `cmd-v` |
 | `terminal_clear` | terminal | Clear Terminal | `cmd-k` |
+| `terminal_word_left` | terminal | Word Left (Esc b) | `alt-left` |
+| `terminal_word_right` | terminal | Word Right (Esc f) | `alt-right` |
+| `terminal_delete_word` | terminal | Delete Word (Esc DEL) | `alt-backspace` |
+| `terminal_line_start` | terminal | Line Start (Ctrl+A) | `cmd-left` |
+| `terminal_line_end` | terminal | Line End (Ctrl+E) | `cmd-right` |
+| `terminal_delete_line` | terminal | Delete to Line Start (Ctrl+U) | `cmd-backspace` |
+| `terminal_scroll_page_up` | terminal | Scrollback Page Up | `shift-pageup` |
+| `terminal_scroll_page_down` | terminal | Scrollback Page Down | `shift-pagedown` |
+| `terminal_scroll_top` | terminal | Scrollback Top | `shift-home` |
+| `terminal_scroll_bottom` | terminal | Scrollback Bottom | `shift-end` |
 | `editor_copy` | editor | Copy | `cmd-c` |
 | `editor_cut` | editor | Cut | `cmd-x` |
 | `editor_paste` | editor | Paste | `cmd-v` |
@@ -66,3 +76,31 @@ Every action with its scope and default keys (override in `keybindings:`).
 | `editor_toggle_regex` | editor | Regular Expression | `alt-cmd-r` |
 | `editor_toggle_word` | editor | Whole Word | `alt-cmd-w` |
 | `editor_replace_all` | editor | Replace All | `alt-cmd-enter` |
+| `editor_move_left` | editor | Move Left | `left` |
+| `editor_move_right` | editor | Move Right | `right` |
+| `editor_move_up` | editor | Move Up | `up` |
+| `editor_move_down` | editor | Move Down | `down` |
+| `editor_move_word_left` | editor | Move Word Left | `alt-left` |
+| `editor_move_word_right` | editor | Move Word Right | `alt-right` |
+| `editor_move_line_start` | editor | Move to Line Start | `cmd-left`, `home` |
+| `editor_move_line_end` | editor | Move to Line End | `cmd-right`, `end` |
+| `editor_move_doc_start` | editor | Move to Document Start | `cmd-up` |
+| `editor_move_doc_end` | editor | Move to Document End | `cmd-down` |
+| `editor_move_paragraph_up` | editor | Move Paragraph Up | `alt-up` |
+| `editor_move_paragraph_down` | editor | Move Paragraph Down | `alt-down` |
+| `editor_page_up` | editor | Page Up | `pageup` |
+| `editor_page_down` | editor | Page Down | `pagedown` |
+| `editor_newline` | editor | Insert Newline | `enter` |
+| `editor_backspace` | editor | Delete Backward | `backspace` |
+| `editor_delete` | editor | Delete Forward | `delete` |
+| `editor_delete_word_back` | editor | Delete Word Backward | `alt-backspace` |
+| `editor_delete_word_forward` | editor | Delete Word Forward | `alt-delete` |
+| `editor_delete_to_line_start` | editor | Delete to Line Start | `cmd-backspace` |
+| `filetree_up` | filetree | Select Previous | `up` |
+| `filetree_down` | filetree | Select Next | `down` |
+| `filetree_left` | filetree | Collapse / Go to Parent | `left` |
+| `filetree_right` | filetree | Expand | `right` |
+| `filetree_first` | filetree | Select First | `home` |
+| `filetree_last` | filetree | Select Last | `end` |
+| `filetree_activate` | filetree | Open / Toggle | `enter` |
+| `filetree_focus_pane` | filetree | Back to Pane | `escape` |
