@@ -1119,6 +1119,186 @@
           ],
           "default": "cmd-k"
         },
+        "terminal_word_left": {
+          "description": "Word Left (Esc b) (terminal scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "alt-left"
+        },
+        "terminal_word_right": {
+          "description": "Word Right (Esc f) (terminal scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "alt-right"
+        },
+        "terminal_delete_word": {
+          "description": "Delete Word (Esc DEL) (terminal scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "alt-backspace"
+        },
+        "terminal_line_start": {
+          "description": "Line Start (Ctrl+A) (terminal scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "cmd-left"
+        },
+        "terminal_line_end": {
+          "description": "Line End (Ctrl+E) (terminal scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "cmd-right"
+        },
+        "terminal_delete_line": {
+          "description": "Delete to Line Start (Ctrl+U) (terminal scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "cmd-backspace"
+        },
+        "terminal_scroll_page_up": {
+          "description": "Scrollback Page Up (terminal scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "shift-pageup"
+        },
+        "terminal_scroll_page_down": {
+          "description": "Scrollback Page Down (terminal scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "shift-pagedown"
+        },
+        "terminal_scroll_top": {
+          "description": "Scrollback Top (terminal scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "shift-home"
+        },
+        "terminal_scroll_bottom": {
+          "description": "Scrollback Bottom (terminal scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "shift-end"
+        },
         "editor_copy": {
           "description": "Copy (editor scope).",
           "anyOf": [
@@ -1460,6 +1640,516 @@
             }
           ],
           "default": "alt-cmd-enter"
+        },
+        "editor_move_left": {
+          "description": "Move Left (editor scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "left"
+        },
+        "editor_move_right": {
+          "description": "Move Right (editor scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "right"
+        },
+        "editor_move_up": {
+          "description": "Move Up (editor scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "up"
+        },
+        "editor_move_down": {
+          "description": "Move Down (editor scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "down"
+        },
+        "editor_move_word_left": {
+          "description": "Move Word Left (editor scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "alt-left"
+        },
+        "editor_move_word_right": {
+          "description": "Move Word Right (editor scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "alt-right"
+        },
+        "editor_move_line_start": {
+          "description": "Move to Line Start (editor scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": [
+            "cmd-left",
+            "home"
+          ]
+        },
+        "editor_move_line_end": {
+          "description": "Move to Line End (editor scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": [
+            "cmd-right",
+            "end"
+          ]
+        },
+        "editor_move_doc_start": {
+          "description": "Move to Document Start (editor scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "cmd-up"
+        },
+        "editor_move_doc_end": {
+          "description": "Move to Document End (editor scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "cmd-down"
+        },
+        "editor_move_paragraph_up": {
+          "description": "Move Paragraph Up (editor scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "alt-up"
+        },
+        "editor_move_paragraph_down": {
+          "description": "Move Paragraph Down (editor scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "alt-down"
+        },
+        "editor_page_up": {
+          "description": "Page Up (editor scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "pageup"
+        },
+        "editor_page_down": {
+          "description": "Page Down (editor scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "pagedown"
+        },
+        "editor_newline": {
+          "description": "Insert Newline (editor scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "enter"
+        },
+        "editor_backspace": {
+          "description": "Delete Backward (editor scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "backspace"
+        },
+        "editor_delete": {
+          "description": "Delete Forward (editor scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "delete"
+        },
+        "editor_delete_word_back": {
+          "description": "Delete Word Backward (editor scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "alt-backspace"
+        },
+        "editor_delete_word_forward": {
+          "description": "Delete Word Forward (editor scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "alt-delete"
+        },
+        "editor_delete_to_line_start": {
+          "description": "Delete to Line Start (editor scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "cmd-backspace"
+        },
+        "filetree_up": {
+          "description": "Select Previous (filetree scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "up"
+        },
+        "filetree_down": {
+          "description": "Select Next (filetree scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "down"
+        },
+        "filetree_left": {
+          "description": "Collapse / Go to Parent (filetree scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "left"
+        },
+        "filetree_right": {
+          "description": "Expand (filetree scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "right"
+        },
+        "filetree_first": {
+          "description": "Select First (filetree scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "home"
+        },
+        "filetree_last": {
+          "description": "Select Last (filetree scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "end"
+        },
+        "filetree_activate": {
+          "description": "Open / Toggle (filetree scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "enter"
+        },
+        "filetree_focus_pane": {
+          "description": "Back to Pane (filetree scope).",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "escape"
         }
       },
       "additionalProperties": false,

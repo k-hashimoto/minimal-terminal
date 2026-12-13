@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use gpui_kit::{Action, App, KeyBinding, KeyBindingContextPredicate, KeyBindingMetaIndex, Menu, MenuItem};
+use gpui_kit::{Action, App, KeyBinding, KeyBindingContextPredicate, KeyBindingMetaIndex, Keystroke, Menu, MenuItem};
 use serde_yaml_ng::Value;
 
 use crate::settings::config::{self, warn};
@@ -28,6 +28,8 @@ pub enum Ctx {
     Terminal,
     /// Only while an editor pane has focus (`Editor` key context).
     Editor,
+    /// Only while the sidebar file tree has focus (`FileTree` key context).
+    FileTree,
 }
 
 impl Ctx {
@@ -36,6 +38,7 @@ impl Ctx {
             Ctx::Global => None,
             Ctx::Terminal => Some("Terminal"),
             Ctx::Editor => Some("Editor"),
+            Ctx::FileTree => Some("FileTree"),
         }
     }
 
@@ -50,6 +53,7 @@ impl Ctx {
             Ctx::Global => "global",
             Ctx::Terminal => "terminal",
             Ctx::Editor => "editor",
+            Ctx::FileTree => "filetree",
         }
     }
 
@@ -58,6 +62,7 @@ impl Ctx {
             Ctx::Global => "全体",
             Ctx::Terminal => "ターミナル",
             Ctx::Editor => "エディタ",
+            Ctx::FileTree => "ファイルツリー",
         }
     }
 }
@@ -69,13 +74,42 @@ pub struct Def {
     pub ctx: Ctx,
     /// Menu / cheat-sheet label.
     pub label: &'static str,
-    make: Make,
+    /// How to build the gpui action. `None` = a "key action": the pane's own `on_key_down`
+    /// asks `lookup` which action the pressed key is bound to (used for the keys that act
+    /// on pane state or send bytes to the shell, and for IME-aware / bar-aware handling).
+    make: Option<Make>,
+    /// Key actions only: Shift is not part of the binding. `shift-<key>` falls back to a
+    /// binding of `<key>` and the handler sees Shift as "extend the selection".
+    pub shift: bool,
+}
+
+impl Def {
+    /// A key action (no gpui binding; see `lookup`).
+    pub fn is_key_action(&self) -> bool {
+        self.make.is_none()
+    }
+}
+
+const fn mk(f: Make) -> Option<Make> {
+    Some(f)
+}
+
+macro_rules! def_one {
+    ($name:literal, $ctx:ident, $label:literal, key) => {
+        Def { name: $name, ctx: Ctx::$ctx, label: $label, make: None, shift: false }
+    };
+    ($name:literal, $ctx:ident, $label:literal, key_shift) => {
+        Def { name: $name, ctx: Ctx::$ctx, label: $label, make: None, shift: true }
+    };
+    ($name:literal, $ctx:ident, $label:literal, $($act:ident)::+) => {
+        Def { name: $name, ctx: Ctx::$ctx, label: $label, make: mk(|| Box::new($($act)::+)), shift: false }
+    };
 }
 
 macro_rules! defs {
-    ($( $name:literal, $ctx:ident, $label:literal, $act:expr; )*) => {
+    ($( $name:literal, $ctx:ident, $label:literal, $($act:ident)::+; )*) => {
         pub const ACTIONS: &[Def] = &[
-            $( Def { name: $name, ctx: Ctx::$ctx, label: $label, make: || Box::new($act) }, )*
+            $( def_one!($name, $ctx, $label, $($act)::+), )*
         ];
     };
 }
@@ -123,6 +157,16 @@ defs! {
     "terminal_copy", Terminal, "Copy", terminal::CopySelection;
     "terminal_paste", Terminal, "Paste", terminal::PasteClipboard;
     "terminal_clear", Terminal, "Clear Terminal", terminal::ClearTerminal;
+    "terminal_word_left", Terminal, "Word Left (Esc b)", key;
+    "terminal_word_right", Terminal, "Word Right (Esc f)", key;
+    "terminal_delete_word", Terminal, "Delete Word (Esc DEL)", key;
+    "terminal_line_start", Terminal, "Line Start (Ctrl+A)", key;
+    "terminal_line_end", Terminal, "Line End (Ctrl+E)", key;
+    "terminal_delete_line", Terminal, "Delete to Line Start (Ctrl+U)", key;
+    "terminal_scroll_page_up", Terminal, "Scrollback Page Up", key;
+    "terminal_scroll_page_down", Terminal, "Scrollback Page Down", key;
+    "terminal_scroll_top", Terminal, "Scrollback Top", key;
+    "terminal_scroll_bottom", Terminal, "Scrollback Bottom", key;
     "editor_copy", Editor, "Copy", editor::EditCopy;
     "editor_cut", Editor, "Cut", editor::EditCut;
     "editor_paste", Editor, "Paste", editor::EditPaste;
@@ -142,6 +186,34 @@ defs! {
     "editor_toggle_regex", Editor, "Regular Expression", editor::ToggleRegex;
     "editor_toggle_word", Editor, "Whole Word", editor::ToggleWord;
     "editor_replace_all", Editor, "Replace All", editor::ReplaceAll;
+    "editor_move_left", Editor, "Move Left", key_shift;
+    "editor_move_right", Editor, "Move Right", key_shift;
+    "editor_move_up", Editor, "Move Up", key_shift;
+    "editor_move_down", Editor, "Move Down", key_shift;
+    "editor_move_word_left", Editor, "Move Word Left", key_shift;
+    "editor_move_word_right", Editor, "Move Word Right", key_shift;
+    "editor_move_line_start", Editor, "Move to Line Start", key_shift;
+    "editor_move_line_end", Editor, "Move to Line End", key_shift;
+    "editor_move_doc_start", Editor, "Move to Document Start", key_shift;
+    "editor_move_doc_end", Editor, "Move to Document End", key_shift;
+    "editor_move_paragraph_up", Editor, "Move Paragraph Up", key_shift;
+    "editor_move_paragraph_down", Editor, "Move Paragraph Down", key_shift;
+    "editor_page_up", Editor, "Page Up", key_shift;
+    "editor_page_down", Editor, "Page Down", key_shift;
+    "editor_newline", Editor, "Insert Newline", key_shift;
+    "editor_backspace", Editor, "Delete Backward", key_shift;
+    "editor_delete", Editor, "Delete Forward", key_shift;
+    "editor_delete_word_back", Editor, "Delete Word Backward", key_shift;
+    "editor_delete_word_forward", Editor, "Delete Word Forward", key_shift;
+    "editor_delete_to_line_start", Editor, "Delete to Line Start", key_shift;
+    "filetree_up", FileTree, "Select Previous", key_shift;
+    "filetree_down", FileTree, "Select Next", key_shift;
+    "filetree_left", FileTree, "Collapse / Go to Parent", key_shift;
+    "filetree_right", FileTree, "Expand", key_shift;
+    "filetree_first", FileTree, "Select First", key_shift;
+    "filetree_last", FileTree, "Select Last", key_shift;
+    "filetree_activate", FileTree, "Open / Toggle", key_shift;
+    "filetree_focus_pane", FileTree, "Back to Pane", key_shift;
 }
 
 pub fn def(name: &str) -> Option<&'static Def> {
@@ -244,26 +316,70 @@ fn parse_key(src: &str) -> Result<Parsed, String> {
     Ok(Parsed { ctrl, alt, shift, cmd, key })
 }
 
-/// Keys without Cmd would collide with what the shell receives (Ctrl+letter = control
-/// characters, Opt+key = Meta/typed characters, bare keys = typing), so they are refused.
-fn check_reserved(p: &Parsed) -> Result<(), String> {
-    let ok = p.cmd
-        || is_fkey(&p.key)
-        || (p.ctrl && matches!(p.key.as_str(), "tab" | "pageup" | "pagedown"));
-    if ok {
-        Ok(())
-    } else {
-        Err("needs Cmd (keys without Cmd, e.g. Ctrl+letter / Opt+key / plain keys, are sent to the shell or typed); \
-             only function keys and Ctrl+Tab/PageUp/PageDown are allowed without it"
-            .into())
-    }
+fn is_named(k: &str) -> bool {
+    NAMED_KEYS.contains(&k)
 }
 
-/// Validate and canonicalize one key string for a binding in `ctx`.
+/// Keys without Cmd would collide with what the shell receives (Ctrl+letter = control
+/// characters, Opt+key = Meta/typed characters, bare keys = typing), so they are refused.
+/// Key actions (`Def::is_key_action`) are handled by the pane itself and may use more:
+/// - terminal: a named key (arrows, Backspace, Home, PageUp, ...) with Opt / Shift / Ctrl;
+/// - editor / file tree: any named key, also bare (they move the cursor); no Ctrl.
+/// Single characters without Cmd are never allowed (they are typed text).
+fn check_reserved(p: &Parsed, d: Option<&Def>) -> Result<(), String> {
+    let named = is_named(&p.key);
+    let ok = p.cmd
+        || is_fkey(&p.key)
+        || match d.filter(|d| d.is_key_action()).map(|d| d.ctx) {
+            Some(Ctx::Terminal) => named && (p.ctrl || p.alt || p.shift),
+            Some(Ctx::Editor | Ctx::FileTree) => named && !p.ctrl,
+            _ => p.ctrl && matches!(p.key.as_str(), "tab" | "pageup" | "pagedown"),
+        };
+    if ok {
+        return Ok(());
+    }
+    Err(match d.filter(|d| d.is_key_action()).map(|d| d.ctx) {
+        Some(Ctx::Terminal) => "needs Cmd, or a named key (arrows, Backspace, Home, PageUp, ...) with Opt / Shift / Ctrl (Ctrl+letter, Opt+character and plain keys go to the shell)".into(),
+        Some(_) => "needs Cmd or a named key (arrows, Backspace, Enter, Home, ...) without Ctrl; a plain character is typed text".into(),
+        None => "needs Cmd (keys without Cmd, e.g. Ctrl+letter / Opt+key / plain keys, are sent to the shell or typed); \
+                 only function keys and Ctrl+Tab/PageUp/PageDown are allowed without it"
+            .into(),
+    })
+}
+
+/// Validate and canonicalize one key string, for a regular (gpui-bound) action.
+#[cfg(test)]
 pub fn normalize_key(src: &str) -> Result<String, String> {
+    normalize_key_for(None, src)
+}
+
+/// Same, for the action `d` (key actions accept more keys, see `check_reserved`).
+pub fn normalize_key_for(d: Option<&Def>, src: &str) -> Result<String, String> {
     let p = parse_key(src)?;
-    check_reserved(&p)?;
+    check_reserved(&p, d)?;
     Ok(p.canon())
+}
+
+/// Which key action is `ks` bound to in `ctx` (None = none). A `shift` action also matches
+/// `shift-<key>` when `<key>` is bound (the handler reads Shift from the keystroke).
+pub fn lookup(ctx: Ctx, ks: &Keystroke) -> Option<&'static str> {
+    let m = &ks.modifiers;
+    let mut p = Parsed { ctrl: m.control, alt: m.alt, shift: m.shift, cmd: m.platform, key: ks.key.to_ascii_lowercase() };
+    let kb = &config::get().keybindings;
+    let find = |canon: &str, shifted: bool| {
+        ACTIONS
+            .iter()
+            .filter(|d| d.is_key_action() && d.ctx == ctx && (!shifted || d.shift))
+            .find(|d| kb.keys(d.name).iter().any(|k| k == canon))
+            .map(|d| d.name)
+    };
+    find(&p.canon(), false).or_else(|| {
+        if !p.shift {
+            return None;
+        }
+        p.shift = false;
+        find(&p.canon(), true)
+    })
 }
 
 /// `cmd-shift-]` -> `Cmd+Shift+]` (for docs and the shortcut list).
@@ -345,7 +461,7 @@ pub fn read(v: Option<&Value>, out: &mut Keybindings) -> HashSet<&'static str> {
         let mut keys: Vec<String> = Vec::new();
         let mut bad = false;
         for r in raw {
-            match normalize_key(r) {
+            match normalize_key_for(Some(d), r) {
                 Ok(k) => {
                     if !keys.contains(&k) {
                         keys.push(k);
@@ -414,13 +530,14 @@ const META: KeyBindingMetaIndex = KeyBindingMetaIndex(0x4d54_4b42);
 fn build(cx: &App, kb: &Keybindings) -> Vec<KeyBinding> {
     let mut out = Vec::new();
     for d in ACTIONS {
+        let Some(make) = d.make else { continue };
         let pred = d
             .ctx
             .predicate()
             .and_then(|p| KeyBindingContextPredicate::parse(p).ok())
             .map(std::rc::Rc::new);
         for k in kb.keys(d.name) {
-            match KeyBinding::load(k, (d.make)(), pred.clone(), false, None, cx) {
+            match KeyBinding::load(k, make(), pred.clone(), false, None, cx) {
                 Ok(b) => out.push(b.with_meta(META)),
                 Err(e) => warn(format!("`keybindings.{}`: cannot bind `{k}`: {e:?}", d.name)),
             }
@@ -466,7 +583,7 @@ fn item(name: &str) -> MenuItem {
     let d = def(name).expect("menu action in table");
     MenuItem::Action {
         name: d.label.into(),
-        action: (d.make)(),
+        action: (d.make.expect("menu action is a gpui action"))(),
         os_action: None,
         checked: false,
         disabled: false,
@@ -508,7 +625,7 @@ fn set_menus(cx: &mut App) {
 pub fn cheat_sheet(kb: &Keybindings) -> String {
     let mut s = String::from("# Keyboard Shortcuts\n\n");
     s += "現在有効なショートカット (config.yaml の `keybindings:` を反映)。変更方法は `keybindings.md` を参照。\n\n";
-    for ctx in [Ctx::Global, Ctx::Terminal, Ctx::Editor] {
+    for ctx in [Ctx::Global, Ctx::Terminal, Ctx::Editor, Ctx::FileTree] {
         s += &format!("## {}\n\n| 操作 | キー | アクション名 |\n|---|---|---|\n", ctx.label());
         for d in ACTIONS.iter().filter(|d| d.ctx == ctx) {
             let keys = kb.keys(d.name);
@@ -521,7 +638,7 @@ pub fn cheat_sheet(kb: &Keybindings) -> String {
         }
         s.push('\n');
     }
-    s += "固定のキー (変更不可): `Tab` / `Shift+Tab` (ターミナル・エディタ)、`Ctrl+文字` (シェルへ送信)。\n";
+    s += "固定のキー (変更不可): `Tab` / `Shift+Tab` (ターミナル・エディタ)、`Ctrl+文字` (シェルへ送信)、文字入力、Enter / Esc / 矢印などターミナルへそのまま送るキー、検索バー・ダイアログ内のキー。エディタ・ファイルツリーの移動系は `Shift` を足すと選択を広げる (ファイルツリーでは無視)。\n";
     s
 }
 
@@ -559,6 +676,24 @@ mod tests {
         for bad in ["", "cmd-", "cmd-foo", "hyper-a", "cmd-a cmd-b", "a", "tab", "ctrl-c", "alt-left", "alt-f", "shift-x"] {
             assert!(normalize_key(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn key_actions_accept_named_keys_but_not_typed_text() {
+        let term = def("terminal_word_left");
+        let ed = def("editor_move_left");
+        assert_eq!(normalize_key_for(term, "opt-left").unwrap(), "alt-left");
+        assert_eq!(normalize_key_for(term, "shift-pageup").unwrap(), "shift-pageup");
+        assert!(normalize_key_for(term, "left").is_err()); // bare arrows are the shell's
+        assert!(normalize_key_for(term, "alt-b").is_err()); // Opt+char is typed
+        assert!(normalize_key_for(term, "ctrl-a").is_err());
+        assert_eq!(normalize_key_for(ed, "left").unwrap(), "left");
+        assert_eq!(normalize_key_for(ed, "alt-backspace").unwrap(), "alt-backspace");
+        assert!(normalize_key_for(ed, "a").is_err());
+        assert!(normalize_key_for(ed, "alt-a").is_err());
+        assert!(normalize_key_for(ed, "ctrl-left").is_err());
+        // a regular action still needs Cmd
+        assert!(normalize_key_for(def("quit"), "alt-left").is_err());
     }
 
     #[test]

@@ -53,13 +53,15 @@ macOS 前提です (`Cmd` = ⌘、`Ctrl` = ⌃、`Opt` = ⌥)。表のキーは�
 | `Cmd+Shift+N` | 新しいグループ | `new_group` |
 | `Cmd+Opt+↓` / `Cmd+Opt+↑` | 次 / 前のグループ | `next_group` / `prev_group` |
 
-ファイルツリーにフォーカス中は次のキーが使えます (固定)。詳細は [filetree.md](filetree.md)。
+ファイルツリーにフォーカス中は次のキーが使えます。詳細は [filetree.md](filetree.md)。`Shift` は無視されます。
 
-| キー | 動作 |
-|---|---|
-| `↑` `↓` / `←` `→` / `Home` `End` | 選択の移動 / 展開・折りたたみ・親へ / 先頭・末尾 |
-| `Enter` | ファイルをエディタで開く / ディレクトリの展開・折りたたみ |
-| `Esc` | アクティブなペインへフォーカスを戻す |
+| キー | 動作 | アクション名 |
+|---|---|---|
+| `↑` / `↓` | 選択を前 / 次へ | `filetree_up` / `filetree_down` |
+| `←` / `→` | 折りたたみ・親へ / 展開 | `filetree_left` / `filetree_right` |
+| `Home` / `End` | 先頭 / 末尾 | `filetree_first` / `filetree_last` |
+| `Enter` | ファイルをエディタで開く / ディレクトリの展開・折りたたみ | `filetree_activate` |
+| `Esc` | アクティブなペインへフォーカスを戻す | `filetree_focus_pane` |
 
 サイドバーでグループ名をダブルクリックすると名前を変更できます (Enter で確定、Esc でキャンセル)。サイドバーの右端をドラッグすると幅を変更できます。
 
@@ -71,15 +73,22 @@ macOS 前提です (`Cmd` = ⌘、`Ctrl` = ⌃、`Opt` = ⌥)。表のキーは�
 | `Cmd+V` | ペースト (bracketed paste 対応) | `terminal_paste` |
 | `Cmd+K` | 表示とスクロールバックを消去し、シェルに再描画させる (`Ctrl+L` を送信) | `terminal_clear` |
 
+行編集とスクロールバックのキーも変更できます。
+
+| キー | 動作 | アクション名 |
+|---|---|---|
+| `Opt+←` / `Opt+→` | 単語単位の移動 (`Esc b` / `Esc f` を送信) | `terminal_word_left` / `terminal_word_right` |
+| `Opt+Backspace` | 単語削除 (`Esc DEL`) | `terminal_delete_word` |
+| `Cmd+←` / `Cmd+→` | 行頭 / 行末 (`Ctrl+A` / `Ctrl+E`) | `terminal_line_start` / `terminal_line_end` |
+| `Cmd+Backspace` | 行頭まで削除 (`Ctrl+U`) | `terminal_delete_line` |
+| `Shift+PageUp` / `Shift+PageDown` | スクロールバックを 1 ページ戻る / 進む (アプリには送らない) | `terminal_scroll_page_up` / `terminal_scroll_page_down` |
+| `Shift+Home` / `Shift+End` | スクロールバックの先頭 / 末尾 | `terminal_scroll_top` / `terminal_scroll_bottom` |
+
 以下は固定でシェルへ送られます (設定対象外)。
 
 | キー | 送信内容 |
 |---|---|
 | `Ctrl+A` … `Ctrl+Z` | 対応する制御文字 |
-| `Opt+←` / `Opt+→` | 単語単位の移動 (`Esc b` / `Esc f`) |
-| `Opt+Backspace` | 単語削除 (`Esc DEL`) |
-| `Cmd+←` / `Cmd+→` | 行頭 / 行末 (`Ctrl+A` / `Ctrl+E`) |
-| `Cmd+Backspace` | 行頭まで削除 (`Ctrl+U`) |
 | `Opt+文字` | `Esc` + 文字 (Meta キー相当) |
 | `Tab` / `Shift+Tab` | `\t` / `Esc [ Z` (アプリのフォーカス移動ではなくシェルへ) |
 | Enter / Esc / Backspace / 矢印 / Home / End / Delete / PageUp / PageDown | 通常どおり |
@@ -106,17 +115,25 @@ macOS 前提です (`Cmd` = ⌘、`Ctrl` = ⌃、`Opt` = ⌥)。表のキーは�
 | `Cmd+Opt+C` / `Cmd+Opt+R` / `Cmd+Opt+W` | 大文字小文字 / 正規表現 / 単語単位 の切り替え | `editor_toggle_case` / `editor_toggle_regex` / `editor_toggle_word` |
 | `Cmd+Opt+Enter` | すべて置換 (1 回の `Cmd+Z` で戻る) | `editor_replace_all` |
 
+カーソル移動・削除のキーも変更できます。`Shift` を足したキー (`Shift+←` など) は選択範囲を広げます (`Shift` なしのキーを割り当てれば、`Shift` つきは自動で対応します)。削除・改行では `Shift` は無視されます。
+
+| キー | 動作 | アクション名 |
+|---|---|---|
+| `←` `→` `↑` `↓` | カーソル移動 | `editor_move_left` / `_right` / `_up` / `_down` |
+| `Opt+←` / `Opt+→` | 単語単位で移動 | `editor_move_word_left` / `editor_move_word_right` |
+| `Cmd+←` / `Home`、`Cmd+→` / `End` | 行頭 / 行末 | `editor_move_line_start` / `editor_move_line_end` |
+| `Cmd+↑` / `Cmd+↓` | 文書の先頭 / 末尾 | `editor_move_doc_start` / `editor_move_doc_end` |
+| `Opt+↑` / `Opt+↓` | 段落 (空行区切り) 単位で移動 | `editor_move_paragraph_up` / `editor_move_paragraph_down` |
+| `PageUp` / `PageDown` | 1 ページ移動 | `editor_page_up` / `editor_page_down` |
+| `Enter` | 改行 | `editor_newline` |
+| `Backspace` / `Delete` | 1 文字削除 (後ろ / 前) | `editor_backspace` / `editor_delete` |
+| `Opt+Backspace` / `Opt+Delete` | 単語単位で削除 | `editor_delete_word_back` / `editor_delete_word_forward` |
+| `Cmd+Backspace` | 行頭まで削除 | `editor_delete_to_line_start` |
+
 固定のキー (設定対象外):
 
 | キー | 動作 |
 |---|---|
-| 矢印 / `Home` / `End` / `PageUp` / `PageDown` | カーソル移動 (`Shift` で範囲選択) |
-| `Cmd+←` / `Cmd+→` | 行頭 / 行末 |
-| `Cmd+↑` / `Cmd+↓` | 文書の先頭 / 末尾 |
-| `Opt+←` / `Opt+→` | 単語単位で移動 |
-| `Opt+↑` / `Opt+↓` | 段落 (空行区切り) 単位で移動 (`Shift` で範囲選択) |
-| `Opt+Backspace` / `Opt+Delete` | 単語単位で削除 |
-| `Cmd+Backspace` | 行頭まで削除 |
 | `Tab` | タブ幅の空白 (または `\t`) を入力 (`editor.insert_spaces`)。複数行を選択中は選択行すべてをインデント |
 | `Shift+Tab` | 選択行 (なければカーソル行) のインデントを 1 段解除 |
 | マウスのドラッグ / ダブル / トリプルクリック | 範囲選択 / 単語 / 行 |
@@ -139,12 +156,13 @@ keybindings:
 ```
 
 - キーは修飾キー `cmd` / `ctrl` / `alt` (`opt` も可) / `shift` を `-` でつなぎ、最後にキーを書きます。大文字小文字は区別しません。キーは 1 文字 (`t` `]` `,` など。`-` キーは `cmd--` と書く) または名前 (`enter` `tab` `escape` `backspace` `delete` `space` `up` `down` `left` `right` `home` `end` `pageup` `pagedown` `insert` `f1`…`f20`)。例: `cmd-shift-]` `alt-cmd-down` `f5`。
-- **Cmd を含むキーだけ**指定できます。Ctrl+文字・Opt+キー・修飾なし/Shift のみのキーはシェルへ送られる (または文字入力になる) ため、衝突を避けて拒否されます。例外は関数キーと `Ctrl+Tab` / `Ctrl+PageUp` / `Ctrl+PageDown` です。
+- アプリ全体のアクション (`global` スコープとメニュー系) は **Cmd を含むキーだけ**指定できます。Ctrl+文字・Opt+キー・修飾なし/Shift のみのキーはシェルへ送られる (または文字入力になる) ため、衝突を避けて拒否されます。例外は関数キーと `Ctrl+Tab` / `Ctrl+PageUp` / `Ctrl+PageDown` です。
+- カーソル移動・行編集・スクロールなど、ペインが直接処理するアクションは、名前つきキー (`left` `backspace` `pageup` `home` `enter` など) をより自由に指定できます。ターミナルは `Opt` / `Shift` / `Ctrl` との組み合わせ (例: `alt-left`、`shift-pageup`)、エディタとファイルツリーは修飾なしも可 (Ctrl は不可)。1 文字のキー (`a` や `alt-b`) は文字入力と区別できないため、Cmd がない限り拒否されます。
 - キーの連続入力 (`cmd-k cmd-c` のようなコード) は未対応です。
 - 同じキーを重複する範囲 (全体 と ターミナル/エディタ) で 2 つのアクションに割り当てることはできません。ターミナルとエディタは同時にフォーカスされないため同じキーを使えます (`Cmd+C` など)。自分で書いたキーが既定のキーより優先され、既定の持ち主はそのキーを失います (警告が出ます)。
 - 不正なキー・未知のアクション名は警告を出してその項目だけ無視します (そのアクションは既定のまま)。
 - 設定ファイルの保存 (自動リロード) または `Cmd+Shift+R` で再適用されます。古いキーは確実に外れ、メニューのショートカット表示も更新されます。
-- `Tab` / `Shift+Tab` と `Ctrl+文字` は固定です。
+- `Tab` / `Shift+Tab`、`Ctrl+文字`、文字入力、検索バー・ダイアログ内のキーは固定です。
 
 
 ## ペインの最小化

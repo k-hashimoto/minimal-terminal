@@ -585,22 +585,23 @@ impl TerminalPane {
         let ks = &event.keystroke;
         let m = &ks.modifiers;
 
-        // Shift+PageUp/PageDown / Shift+Home/End: browse the scrollback (not sent to the app).
-        if m.shift && !m.platform && !m.control && !m.alt {
-            let rows = self.term.lock().screen_lines() as i32;
-            let scroll = match ks.key.as_str() {
-                "pageup" => Some(alacritty_terminal::grid::Scroll::Delta((rows - 1).max(1))),
-                "pagedown" => Some(alacritty_terminal::grid::Scroll::Delta(-(rows - 1).max(1))),
-                "home" => Some(alacritty_terminal::grid::Scroll::Top),
-                "end" => Some(alacritty_terminal::grid::Scroll::Bottom),
-                _ => None,
-            };
-            if let Some(sc) = scroll {
-                self.term.lock().scroll_display(sc);
-                cx.notify();
-                cx.stop_propagation();
-                return;
+        // Configurable keys (`terminal_*` actions): scrollback browsing (not sent to the app) and
+        // macOS line editing (Opt+arrows by word, Cmd+Left/Right/Backspace to line start/end / kill line).
+        let act = crate::settings::keymap::lookup(crate::settings::keymap::Ctx::Terminal, ks).and_then(key_act);
+        let scroll = match act {
+            Some(KeyAct::Page(dir)) => {
+                let rows = self.term.lock().screen_lines() as i32;
+                Some(alacritty_terminal::grid::Scroll::Delta(dir * (rows - 1).max(1)))
             }
+            Some(KeyAct::Top) => Some(alacritty_terminal::grid::Scroll::Top),
+            Some(KeyAct::Bottom) => Some(alacritty_terminal::grid::Scroll::Bottom),
+            _ => None,
+        };
+        if let Some(sc) = scroll {
+            self.term.lock().scroll_display(sc);
+            cx.notify();
+            cx.stop_propagation();
+            return;
         }
         // Typing returns to the live screen (Cmd shortcuts like copy keep the position).
         if !m.platform && self.term.lock().grid().display_offset() > 0 {
@@ -608,19 +609,7 @@ impl TerminalPane {
             cx.notify();
         }
 
-        // macOS line-editing conventions (Terminal.app / iTerm2): Opt+arrows move by word,
-        // Opt+Backspace deletes a word, Cmd+Left/Right/Backspace go to line start/end / kill the line.
-        let line_edit: Option<&'static [u8]> = match (ks.key.as_str(), m.platform, m.alt) {
-            _ if m.control || m.shift => None,
-            ("left", false, true) => Some(b"\x1bb"),
-            ("right", false, true) => Some(b"\x1bf"),
-            ("backspace", false, true) => Some(b"\x1b\x7f"),
-            ("left", true, false) => Some(b"\x01"),
-            ("right", true, false) => Some(b"\x05"),
-            ("backspace", true, false) => Some(b"\x15"),
-            _ => None,
-        };
-        if let Some(seq) = line_edit {
+        if let Some(KeyAct::Send(seq)) = act {
             self.write(seq);
             cx.stop_propagation();
             return;
@@ -685,6 +674,32 @@ impl TerminalPane {
         }
         // Plain text: handled by the input handler (IME aware).
     }
+}
+
+/// What a configurable terminal key does (see `keymap::lookup`).
+enum KeyAct {
+    /// Scrollback page: +1 up, -1 down.
+    Page(i32),
+    Top,
+    Bottom,
+    /// Bytes for the shell.
+    Send(&'static [u8]),
+}
+
+fn key_act(name: &str) -> Option<KeyAct> {
+    Some(match name {
+        "terminal_scroll_page_up" => KeyAct::Page(1),
+        "terminal_scroll_page_down" => KeyAct::Page(-1),
+        "terminal_scroll_top" => KeyAct::Top,
+        "terminal_scroll_bottom" => KeyAct::Bottom,
+        "terminal_word_left" => KeyAct::Send(b"\x1bb"),
+        "terminal_word_right" => KeyAct::Send(b"\x1bf"),
+        "terminal_delete_word" => KeyAct::Send(b"\x1b\x7f"),
+        "terminal_line_start" => KeyAct::Send(b"\x01"),
+        "terminal_line_end" => KeyAct::Send(b"\x05"),
+        "terminal_delete_line" => KeyAct::Send(b"\x15"),
+        _ => return None,
+    })
 }
 
 impl EntityInputHandler for TerminalPane {

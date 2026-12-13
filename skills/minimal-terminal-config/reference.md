@@ -17,7 +17,7 @@ window:
 
 ## キーバインド
 
-アクション名は `config actions`。既定のキーを上書きするのは書いたアクションだけ。複数割り当ては配列、`null` / `[]` で無効化。Cmd を含まないキーはシェルと衝突するため不可(関数キーと Ctrl+Tab/PageUp/PageDown は可)。同じキーの重複割り当ては後者が警告で外れる。
+アクション名は `config actions`。既定のキーを上書きするのは書いたアクションだけ。複数割り当ては配列、`null` / `[]` で無効化。アプリ全体のアクションは Cmd を含まないキーはシェルと衝突するため不可(関数キーと Ctrl+Tab/PageUp/PageDown は可)。カーソル移動・行編集・スクロール等 (`terminal_*` / `editor_move_*` / `filetree_*` など) は名前つきキー (left, backspace, pageup …) を Opt/Shift 付き (エディタ・ファイルツリーは修飾なしも可) で指定できる。1 文字キーは Cmd なしでは不可。同じキーの重複割り当ては後者が警告で外れる。
 
 ```yaml
 keybindings:

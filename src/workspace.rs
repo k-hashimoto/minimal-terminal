@@ -4104,23 +4104,24 @@ impl Workspace {
             cx.notify();
             return;
         }
-        if self.modal_active() || ks.modifiers.platform || ks.modifiers.control || ks.modifiers.alt {
+        if self.modal_active() {
             return;
         }
-        let nav = match ks.key.as_str() {
-            "up" => Nav::Up,
-            "down" => Nav::Down,
-            "left" => Nav::Left,
-            "right" => Nav::Right,
-            "home" => Nav::First,
-            "end" => Nav::Last,
-            "enter" => {
+        let Some(name) = crate::settings::keymap::lookup(crate::settings::keymap::Ctx::FileTree, ks) else { return };
+        let nav = match name {
+            "filetree_up" => Nav::Up,
+            "filetree_down" => Nav::Down,
+            "filetree_left" => Nav::Left,
+            "filetree_right" => Nav::Right,
+            "filetree_first" => Nav::First,
+            "filetree_last" => Nav::Last,
+            "filetree_activate" => {
                 self.tree_activate(window, cx);
                 cx.stop_propagation();
                 cx.notify();
                 return;
             }
-            "escape" => {
+            "filetree_focus_pane" => {
                 self.focus_active(window, cx);
                 cx.stop_propagation();
                 cx.notify();

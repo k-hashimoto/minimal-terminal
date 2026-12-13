@@ -1407,8 +1407,8 @@ startup:
             let p = props.get(d.name).unwrap_or_else(|| panic!("schema lacks action {}", d.name));
             // default keys in dark.yaml == the loader's default key table
             let want: Vec<String> = match p.get("default") {
-                Some(Value::String(s)) => vec![crate::settings::keymap::normalize_key(s).unwrap()],
-                Some(Value::Array(a)) => a.iter().map(|k| crate::settings::keymap::normalize_key(k.as_str().unwrap()).unwrap()).collect(),
+                Some(Value::String(s)) => vec![crate::settings::keymap::normalize_key_for(Some(d), s).unwrap()],
+                Some(Value::Array(a)) => a.iter().map(|k| crate::settings::keymap::normalize_key_for(Some(d), k.as_str().unwrap()).unwrap()).collect(),
                 _ => vec![],
             };
             assert_eq!(defaults.keybindings.keys(d.name), want.as_slice(), "default keys of {}", d.name);
