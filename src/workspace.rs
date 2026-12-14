@@ -1178,6 +1178,8 @@ pub struct Workspace {
     /// `ui.group_tabs`: scroll of the tab strip, the group it was last scrolled to show, and where the tab being
     /// renamed was painted (window coordinates; places the IME window).
     gtab_scroll: ScrollHandle,
+    /// Scroll of the sidebar's AGENTS rows (they scroll inside a capped area when there are many).
+    agents_scroll: ScrollHandle,
     gtab_seen: std::cell::Cell<Option<usize>>,
     gtab_rename_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
 }
@@ -1250,6 +1252,7 @@ impl Workspace {
             tree_focus: cx.focus_handle(),
             tree_scroll: UniformListScrollHandle::default(),
             gtab_scroll: ScrollHandle::new(),
+            agents_scroll: ScrollHandle::new(),
             gtab_seen: Default::default(),
             gtab_rename_bounds: Default::default(),
         };
@@ -5123,7 +5126,40 @@ impl Workspace {
                 .gap(px(2.))
                 .child(section_divider(hsla(accent_color())))
                 .child(head)
-                .children(rows)
+                .when(open, |d| {
+                    // Rows scroll inside a capped area; a thin thumb on the right edge shows the position.
+                    let max = f32::from(self.agents_scroll.max_offset().y);
+                    let off = (-f32::from(self.agents_scroll.offset().y)).clamp(0., max.max(0.));
+                    let view = f32::from(self.agents_scroll.bounds().size.height);
+                    let thumb = (max > 0. && view > 0.).then(|| {
+                        let len = (view * view / (view + max)).max(24.).min(view);
+                        let top = (view - len) * if max > 0. { off / max } else { 0. };
+                        let mut c = fg_faint;
+                        c.a = 0.45;
+                        div().absolute().top(px(top)).right(px(1.)).w(px(4.)).h(px(len)).rounded(px(2.)).bg(c)
+                    });
+                    d.child(
+                        div()
+                            .relative()
+                            .flex_shrink(1.)
+                            .min_h(px(0.))
+                            .max_h(px(280.))
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .id("agents-rows")
+                                    .track_scroll(&self.agents_scroll)
+                                    .overflow_y_scroll()
+                                    .min_h(px(0.))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.))
+                                    .children(rows),
+                            )
+                            .children(thumb),
+                    )
+                })
         });
         // Panes waiting for a permission, oldest first (nothing when none: no room is taken).
         let waiting_rows: Vec<AnyElement> = self
