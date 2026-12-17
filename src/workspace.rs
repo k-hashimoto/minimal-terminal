@@ -5136,8 +5136,10 @@ impl Workspace {
                     });
                 }
             });
+            // The section grows with its rows and shrinks once the sidebar is full; the overflow scrolls inside it.
             div()
-                .flex_none()
+                .flex_shrink(1.)
+                .min_h(px(0.))
                 .flex()
                 .flex_col()
                 .gap(px(2.))
@@ -5160,7 +5162,6 @@ impl Workspace {
                             .relative()
                             .flex_shrink(1.)
                             .min_h(px(0.))
-                            .max_h(px(280.))
                             .flex()
                             .flex_col()
                             .child(
