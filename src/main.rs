@@ -94,6 +94,9 @@ fn main() {
                 appears_transparent: true,
                 traffic_light_position: None,
             }),
+            // The top row moves the window itself (start_window_move) so that tabs can be
+            // dragged; without this AppKit drags the window from the titlebar region first.
+            app_owns_titlebar_drag: true,
             ..Default::default()
         };
         let (handle, _) = gpui_kit::open_window(options, cx, |window, cx| {
