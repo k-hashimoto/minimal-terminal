@@ -5043,8 +5043,23 @@ impl Workspace {
             let open = self.agents_open;
             let count = sessions.len();
             let two_line = meta_on;
-            let rows = sessions.into_iter().enumerate().filter(|_| open).map(|(i, s)| {
+            // Sessions come ordered by group; the first row of each group gets a group sub-heading.
+            let firsts: Vec<bool> = sessions.iter().enumerate().map(|(i, s)| i == 0 || sessions[i - 1].uid != s.uid).collect();
+            let rows = sessions.into_iter().enumerate().filter(|_| open).flat_map(|(i, s)| {
                 let t = this.clone();
+                let group_head = firsts[i].then(|| {
+                    div()
+                        .flex_none()
+                        .h(px(20.))
+                        .px(px(ui_tokens::ROW_PAD_X))
+                        .flex()
+                        .items_center()
+                        .text_size(px(10.))
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .text_color(fg_faint)
+                        .child(div().truncate().child(s.group.clone()))
+                        .into_any_element()
+                });
                 let id = s.id;
                 let focused = focused_pane == Some(id);
                 let label = format!("{} · {}", s.group, s.tab);
@@ -5062,7 +5077,7 @@ impl Workspace {
                 let tag = if s.rule.name == "antigravity" { "agy".to_string() } else { s.rule.name.clone() };
                 let brand = agent_brand_color(&s.rule.name).map(hsla).unwrap_or(fg_dim);
                 let waiting = s.activity == Some(crate::ui::activity::Activity::Waiting);
-                div()
+                let row = div()
                     .id(ElementId::Name(format!("agent-session-{i}").into()))
                     .relative()
                     .flex_none()
@@ -5093,7 +5108,7 @@ impl Workspace {
                             .min_w(px(0.))
                             .flex()
                             .flex_col()
-                            .child(div().truncate().child(label))
+                            .child(div().truncate().child(s.tab.clone()))
                             .when(two_line, |d| {
                                 d.child(
                                     div()
@@ -5109,6 +5124,8 @@ impl Workspace {
                             }),
                     )
                     .child(activity_dot(s.activity, ElementId::from(("agent-dot", i as u64)), reduce, th.attention_done))
+                    .into_any_element();
+                group_head.into_iter().chain(std::iter::once(row))
             });
             let head = section_head("agents-head", "AGENTS", count, true, open, (fg_dim, hover), None, {
                 let t = this.clone();
