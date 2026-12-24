@@ -11,7 +11,10 @@
 // Nothing calls this yet: the Issue screens (#206, #207) are its users.
 #![allow(dead_code)]
 
+use std::ffi::OsStr;
 use std::io::{Read, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
@@ -420,9 +423,38 @@ pub fn execute(req: &Request, exec: &Exec) -> Result<Response, GhError> {
     }
 }
 
+/// Where `gh` usually gets installed, tried after `PATH`. An app started from Finder / Dock only has
+/// `/usr/bin:/bin:/usr/sbin:/sbin` there.
+const GH_DIRS: [&str; 6] = [
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+    "/opt/local/bin",
+    "/run/current-system/sw/bin",
+    "/nix/var/nix/profiles/default/bin",
+    "/home/linuxbrew/.linuxbrew/bin",
+];
+/// Same, relative to the home directory.
+const GH_HOME_DIRS: [&str; 3] = [".local/bin", "bin", ".nix-profile/bin"];
+
+/// The first executable `gh` in `path` (a `PATH` value), then in `fallback`.
+fn find_gh(path: Option<&OsStr>, fallback: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
+    let from_path = path.into_iter().flat_map(std::env::split_paths);
+    from_path.chain(fallback).map(|d| d.join("gh")).find(|f| {
+        f.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    })
+}
+
+/// The `gh` to run; the bare name when none is found, so that spawning it reports `NotInstalled`.
+fn gh_program() -> PathBuf {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let in_home = home.iter().flat_map(|h| GH_HOME_DIRS.iter().map(move |d| h.join(d)));
+    let fallback = GH_DIRS.iter().map(PathBuf::from).chain(in_home);
+    find_gh(std::env::var_os("PATH").as_deref(), fallback).unwrap_or_else(|| PathBuf::from("gh"))
+}
+
 /// The real `gh`: stdin from `inv`, never a terminal prompt, killed after `timeout`.
 pub fn run_gh(inv: &Invocation, timeout: Duration) -> Result<String, GhError> {
-    let mut child = Command::new("gh")
+    let mut child = Command::new(gh_program())
         .args(&inv.args)
         .env("GH_PROMPT_DISABLED", "1")
         .env("NO_COLOR", "1")
@@ -724,6 +756,25 @@ mod tests {
         assert_eq!(got[0].id, id);
         assert!(matches!(&got[0].result, Ok(Response::List(v)) if v.len() == 2));
         assert!(!c.is_busy());
+    }
+
+    #[test]
+    fn gh_is_found_on_path_first_then_in_the_usual_places() {
+        let base = std::env::temp_dir().join(format!("mt-find-gh-{}", std::process::id()));
+        let dir = |name: &str, mode: u32| {
+            let d = base.join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("gh"), "").unwrap();
+            std::fs::set_permissions(d.join("gh"), std::fs::Permissions::from_mode(mode)).unwrap();
+            d
+        };
+        let (on_path, usual, plain) = (dir("path", 0o755), dir("usual", 0o755), dir("plain", 0o644));
+        let path = std::env::join_paths([&plain, &on_path]).unwrap();
+
+        assert_eq!(find_gh(Some(&path), [usual.clone()]), Some(on_path.join("gh")));
+        assert_eq!(find_gh(Some(OsStr::new("/nonexistent")), [usual.clone()]), Some(usual.join("gh")));
+        assert_eq!(find_gh(None, [plain]), None);
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
