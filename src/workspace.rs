@@ -1079,6 +1079,73 @@ struct TreeMenu {
     pos: Point<Pixels>,
 }
 
+/// The right-click menu of a sidebar AGENTS row: the name the row shows and where the menu was opened.
+struct AgentMenu {
+    name: String,
+    pos: Point<Pixels>,
+}
+
+/// Height of one row of a right-click menu.
+const MENU_ROW_H: f32 = 24.;
+
+/// A right-click menu at `pos` (window coords) over a full-window backdrop; a click outside it calls `on_close`.
+fn context_menu(
+    id: &'static str,
+    pos: Point<Pixels>,
+    width: f32,
+    items: Vec<(&'static str, Box<dyn Fn(&mut Window, &mut App)>)>,
+    on_close: impl Fn(&mut App) + Clone + 'static,
+) -> AnyElement {
+    let th = &config::get().theme;
+    let towards = surface_towards(th);
+    let fg = hsla(th.foreground);
+    let panel = hsla(mix(th.background, towards, ui_tokens::SURFACE_2));
+    let edge = hsla(mix(th.background, towards, ui_tokens::BORDER));
+    let hover = hsla(mix(th.background, towards, ui_tokens::SURFACE_3));
+    let list = div()
+        .absolute()
+        .left(pos.x)
+        .top(pos.y)
+        .w(px(width))
+        .py(px(4.))
+        .rounded(px(ui_tokens::radius_md()))
+        .shadow(float_shadow())
+        .bg(panel)
+        .border_1()
+        .border_color(edge)
+        .text_size(px(12.))
+        .text_color(fg)
+        .flex()
+        .flex_col()
+        .children(items.into_iter().enumerate().map(|(i, (label, pick))| {
+            div()
+                .id(ElementId::NamedInteger(id.into(), i as u64))
+                .h(px(MENU_ROW_H))
+                .px(px(10.))
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .hover(|h| h.bg(hover))
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    cx.stop_propagation();
+                    pick(window, cx);
+                })
+                .child(label)
+        }));
+    let close = on_close.clone();
+    div()
+        .id(id)
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .occlude()
+        .on_mouse_down(MouseButton::Left, move |_, _, cx| close(cx))
+        .on_mouse_down(MouseButton::Right, move |_, _, cx| on_close(cx))
+        .child(list)
+        .into_any_element()
+}
+
 pub struct Workspace {
     groups: Vec<Group>,
     cur: usize,
@@ -1097,6 +1164,7 @@ pub struct Workspace {
     confirm: Option<ConfirmState>,
     large: Option<LargeState>,
     tree_menu: Option<TreeMenu>,
+    agent_menu: Option<AgentMenu>,
     /// Startup `editor:` files left closed for their size (reported once the layout is built).
     startup_skipped: Vec<PathBuf>,
     /// Set right before quitting so the window-close hook lets it through.
@@ -1208,6 +1276,7 @@ impl Workspace {
             confirm: None,
             large: None,
             tree_menu: None,
+            agent_menu: None,
             startup_skipped: Vec::new(),
             force_quit: false,
             notice: None,
@@ -4065,71 +4134,55 @@ impl Workspace {
 
     fn render_tree_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let m = self.tree_menu.as_ref()?;
-        let th = &config::get().theme;
-        let towards = surface_towards(th);
-        let fg = hsla(th.foreground);
-        let panel = hsla(mix(th.background, towards, ui_tokens::SURFACE_2));
-        let edge = hsla(mix(th.background, towards, ui_tokens::BORDER));
-        let hover = hsla(mix(th.background, towards, ui_tokens::SURFACE_3));
         let this = cx.entity();
-        let close = this.clone();
-        let mut list = div()
-            .absolute()
-            .left(m.pos.x)
-            .top(m.pos.y)
-            .w(px(140.))
-            .py(px(4.))
-            .rounded(px(ui_tokens::radius_md()))
-            .shadow(float_shadow())
-            .bg(panel)
-            .border_1()
-            .border_color(edge)
-            .text_size(px(12.))
-            .text_color(fg)
-            .flex()
-            .flex_col();
-        for (i, (label, dir)) in [
+        let items = [
             ("右に開く", openplan::SplitAxis::Right),
             ("下に開く", openplan::SplitAxis::Down),
             ("左に開く", openplan::SplitAxis::Left),
             ("上に開く", openplan::SplitAxis::Up),
         ]
         .into_iter()
-        .enumerate()
-        {
+        .map(|(label, dir)| {
             let t = this.clone();
-            list = list.child(
-                div()
-                    .id(ElementId::NamedInteger("ft-menu".into(), i as u64))
-                    .h(px(24.))
-                    .px(px(10.))
-                    .flex()
-                    .items_center()
-                    .cursor_pointer()
-                    .hover(|h| h.bg(hover))
-                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                        cx.stop_propagation();
-                        t.update(cx, |t, cx| t.tree_menu_pick(dir, window, cx));
-                    })
-                    .child(label),
-            );
+            let pick = move |window: &mut Window, cx: &mut App| t.update(cx, |t, cx| t.tree_menu_pick(dir, window, cx));
+            (label, Box::new(pick) as Box<dyn Fn(&mut Window, &mut App)>)
+        })
+        .collect();
+        Some(context_menu("ft-menu", m.pos, 140., items, move |cx| this.update(cx, |t, cx| t.tree_menu_close(cx))))
+    }
+
+    /// Right click on an AGENTS row: show its menu, kept inside the window.
+    fn agent_menu_open(&mut self, name: String, pos: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.modal_active() {
+            return;
         }
-        Some(
-            div()
-                .id("ft-menu-backdrop")
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .occlude()
-                .on_mouse_down(MouseButton::Left, {
-                    let c = close.clone();
-                    move |_, _, cx| c.update(cx, |t, cx| t.tree_menu_close(cx))
-                })
-                .on_mouse_down(MouseButton::Right, move |_, _, cx| close.update(cx, |t, cx| t.tree_menu_close(cx)))
-                .child(list)
-                .into_any_element(),
-        )
+        self.commit_rename();
+        // Room for the one row, its padding and the border.
+        let max_y = window.viewport_size().height - px(MENU_ROW_H + 10.);
+        self.agent_menu = Some(AgentMenu { name, pos: Point { x: pos.x, y: pos.y.min(max_y) } });
+        cx.notify();
+    }
+
+    fn agent_menu_copy_name(&mut self, cx: &mut Context<Self>) {
+        if let Some(m) = self.agent_menu.take() {
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(m.name));
+        }
+        cx.notify();
+    }
+
+    fn agent_menu_close(&mut self, cx: &mut Context<Self>) {
+        if self.agent_menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn render_agent_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let m = self.agent_menu.as_ref()?;
+        let this = cx.entity();
+        let t = this.clone();
+        let copy = move |_: &mut Window, cx: &mut App| t.update(cx, |t, cx| t.agent_menu_copy_name(cx));
+        let items = vec![("エージェント名をコピー", Box::new(copy) as Box<dyn Fn(&mut Window, &mut App)>)];
+        Some(context_menu("agent-menu", m.pos, 180., items, move |cx| this.update(cx, |t, cx| t.agent_menu_close(cx))))
     }
 
     fn tree_menu_close(&mut self, cx: &mut Context<Self>) {
@@ -5100,6 +5153,13 @@ impl Workspace {
                     })
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                         t.update(cx, |t, cx| t.activate_pane(id, window, cx));
+                    })
+                    .on_mouse_down(MouseButton::Right, {
+                        let (t, name) = (this.clone(), s.tab.clone());
+                        move |e: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            t.update(cx, |t, cx| t.agent_menu_open(name.clone(), e.position, window, cx));
+                        }
                     })
                     .child(group_icon_slot(Some(s.rule), brand))
                     .child(
@@ -6981,6 +7041,13 @@ impl Render for Workspace {
             .key_context(if self.prompt.is_some() { "Workspace Prompt" } else { "Workspace" })
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
+            // Any key dismisses the AGENTS menu; captured here so it does not also reach the focused pane.
+            .capture_key_down(cx.listener(|this, _: &KeyDownEvent, _, cx| {
+                if this.agent_menu.is_some() {
+                    this.agent_menu_close(cx);
+                    cx.stop_propagation();
+                }
+            }))
             .on_action(cx.listener(|_, _: &PromptTab, _, cx| cx.propagate()))
             .when(!modal, |d| d
                 .on_action(cx.listener(|this, _: &Quit, w, cx| this.request_close(Closing::Quit, w, cx)))
@@ -7105,6 +7172,7 @@ impl Render for Workspace {
             )
             .children(modal_el)
             .children(self.render_tree_menu(cx))
+            .children(self.render_agent_menu(cx))
     }
 }
 
