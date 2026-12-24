@@ -8,6 +8,7 @@
 - GitHub へは `gh` CLI を子プロセスで実行する(`repo_clone` の `git clone` と同じ方式)。認証は環境の `gh auth` に任せ、トークンは保存しない。
 - 実行は worker スレッド(`GhClient::submit()` / `poll()`、`gitstatus` と同形)。UI を待たせない。1 回の実行は 30 秒でタイムアウトする。
 - 一覧 `gh issue list -R <owner/name> --state open|closed|all --json number,title,state,labels,assignees,updatedAt --limit N`、詳細 `gh issue view`、更新 `gh issue edit`(本文は `--body-file -` で stdin)・`close`・`reopen`。
+- `gh` は `PATH` → よくあるインストール先 (`/opt/homebrew/bin`、`/usr/local/bin` など。一覧は `gh_issues.rs` の `GH_DIRS` / `GH_HOME_DIRS`) の順に探す。Finder / Dock から起動すると `PATH` に Homebrew が入らないため。
 - 失敗は `GhError` で区別する: `NotInstalled` / `NotAuthenticated` / `PermissionDenied` / `Network` / `Timeout` / `Parse` / `Invalid` / `Failed`。メッセージは `gh` の出力のまま保持する。
 - JSON は parse の境界で検証する(未知の state は `Parse` エラー)。
 
