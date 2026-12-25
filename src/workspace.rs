@@ -1088,12 +1088,24 @@ struct AgentMenu {
 /// Height of one row of a right-click menu.
 const MENU_ROW_H: f32 = 24.;
 
+/// Height of a right-click menu besides its rows: padding and border.
+const MENU_EXTRA_H: f32 = 10.;
+
+/// One row of a right-click menu.
+enum MenuRow {
+    Item(&'static str, Box<dyn Fn(&mut Window, &mut App)>),
+    /// A caption over the `SubItem`s that follow; not clickable.
+    Heading(&'static str),
+    /// An item indented one level under a `Heading`.
+    SubItem(&'static str, Box<dyn Fn(&mut Window, &mut App)>),
+}
+
 /// A right-click menu at `pos` (window coords) over a full-window backdrop; a click outside it calls `on_close`.
 fn context_menu(
     id: &'static str,
     pos: Point<Pixels>,
     width: f32,
-    items: Vec<(&'static str, Box<dyn Fn(&mut Window, &mut App)>)>,
+    rows: Vec<MenuRow>,
     on_close: impl Fn(&mut App) + Clone + 'static,
 ) -> AnyElement {
     let th = &config::get().theme;
@@ -1117,13 +1129,21 @@ fn context_menu(
         .text_color(fg)
         .flex()
         .flex_col()
-        .children(items.into_iter().enumerate().map(|(i, (label, pick))| {
-            div()
-                .id(ElementId::NamedInteger(id.into(), i as u64))
-                .h(px(MENU_ROW_H))
-                .px(px(10.))
-                .flex()
-                .items_center()
+        .children(rows.into_iter().enumerate().map(|(i, row)| {
+            let base = div().h(px(MENU_ROW_H)).px(px(10.)).flex().items_center();
+            let (base, label, pick) = match row {
+                MenuRow::Item(label, pick) => (base, label, pick),
+                MenuRow::SubItem(label, pick) => (base.pl(px(22.)), label, pick),
+                // Swallow the click so that it does not reach the backdrop and close the menu.
+                MenuRow::Heading(label) => {
+                    return base
+                        .text_color(fg.opacity(0.55))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(label)
+                        .into_any_element();
+                }
+            };
+            base.id(ElementId::NamedInteger(id.into(), i as u64))
                 .cursor_pointer()
                 .hover(|h| h.bg(hover))
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
@@ -1131,6 +1151,7 @@ fn context_menu(
                     pick(window, cx);
                 })
                 .child(label)
+                .into_any_element()
         }));
     let close = on_close.clone();
     div()
@@ -4112,7 +4133,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Right click on a file row: select it and show the open-in-direction menu.
+    /// Right click on a file row: select it and show its menu, kept inside the window.
     fn tree_menu_open(&mut self, path: PathBuf, pos: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         if self.modal_active() {
             return;
@@ -4120,7 +4141,9 @@ impl Workspace {
         self.commit_rename();
         window.focus(&self.tree_focus, cx);
         self.tree.select(Some(path.clone()));
-        self.tree_menu = Some(TreeMenu { path, pos });
+        // Six rows: copy, heading and four directions.
+        let max_y = window.viewport_size().height - px(MENU_ROW_H * 6. + MENU_EXTRA_H);
+        self.tree_menu = Some(TreeMenu { path, pos: Point { x: pos.x, y: pos.y.min(max_y) } });
         cx.notify();
     }
 
@@ -4132,10 +4155,20 @@ impl Workspace {
         cx.notify();
     }
 
+    fn tree_menu_copy_path(&mut self, cx: &mut Context<Self>) {
+        if let Some(m) = self.tree_menu.take() {
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(m.path.to_string_lossy().into_owned()));
+        }
+        cx.notify();
+    }
+
     fn render_tree_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let m = self.tree_menu.as_ref()?;
         let this = cx.entity();
-        let items = [
+        let t = this.clone();
+        let copy = move |_: &mut Window, cx: &mut App| t.update(cx, |t, cx| t.tree_menu_copy_path(cx));
+        let mut rows = vec![MenuRow::Item("フルパスをコピー", Box::new(copy)), MenuRow::Heading("エディタで開く")];
+        let open = [
             ("右に開く", openplan::SplitAxis::Right),
             ("下に開く", openplan::SplitAxis::Down),
             ("左に開く", openplan::SplitAxis::Left),
@@ -4145,10 +4178,10 @@ impl Workspace {
         .map(|(label, dir)| {
             let t = this.clone();
             let pick = move |window: &mut Window, cx: &mut App| t.update(cx, |t, cx| t.tree_menu_pick(dir, window, cx));
-            (label, Box::new(pick) as Box<dyn Fn(&mut Window, &mut App)>)
-        })
-        .collect();
-        Some(context_menu("ft-menu", m.pos, 140., items, move |cx| this.update(cx, |t, cx| t.tree_menu_close(cx))))
+            MenuRow::SubItem(label, Box::new(pick))
+        });
+        rows.extend(open);
+        Some(context_menu("ft-menu", m.pos, 160., rows, move |cx| this.update(cx, |t, cx| t.tree_menu_close(cx))))
     }
 
     /// Right click on an AGENTS row: show its menu, kept inside the window.
@@ -4157,8 +4190,7 @@ impl Workspace {
             return;
         }
         self.commit_rename();
-        // Room for the one row, its padding and the border.
-        let max_y = window.viewport_size().height - px(MENU_ROW_H + 10.);
+        let max_y = window.viewport_size().height - px(MENU_ROW_H + MENU_EXTRA_H);
         self.agent_menu = Some(AgentMenu { name, pos: Point { x: pos.x, y: pos.y.min(max_y) } });
         cx.notify();
     }
@@ -4181,8 +4213,8 @@ impl Workspace {
         let this = cx.entity();
         let t = this.clone();
         let copy = move |_: &mut Window, cx: &mut App| t.update(cx, |t, cx| t.agent_menu_copy_name(cx));
-        let items = vec![("エージェント名をコピー", Box::new(copy) as Box<dyn Fn(&mut Window, &mut App)>)];
-        Some(context_menu("agent-menu", m.pos, 180., items, move |cx| this.update(cx, |t, cx| t.agent_menu_close(cx))))
+        let rows = vec![MenuRow::Item("エージェント名をコピー", Box::new(copy))];
+        Some(context_menu("agent-menu", m.pos, 180., rows, move |cx| this.update(cx, |t, cx| t.agent_menu_close(cx))))
     }
 
     fn tree_menu_close(&mut self, cx: &mut Context<Self>) {
